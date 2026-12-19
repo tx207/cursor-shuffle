@@ -10,8 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QEvent, QPoint, Qt
-from PySide6.QtGui import QCursor, QIcon, QImage, QPixmap
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QCursor, QIcon, QImage, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QSystemTrayIcon
 
@@ -21,6 +21,8 @@ from cursor_shuffle.ui import (
     CursorPreviewWidget,
     MainWindow,
     MissingCursorImportDialog,
+    SettingsComboBox,
+    SettingsSpinBox,
     VS_THEMES_VIVIAN_URL,
 )
 
@@ -29,6 +31,78 @@ class UiRegressionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_settings_controls_ignore_wheel_but_keep_keyboard_selection(self) -> None:
+        combo = SettingsComboBox()
+        combo.addItems(["First", "Second"])
+        spin = SettingsSpinBox()
+        spin.setRange(0, 10)
+        spin.setValue(5)
+        for control in (combo, spin):
+            control.show()
+            control.setFocus()
+            for delta in (120, -120):
+                event = QWheelEvent(
+                    QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(0, delta),
+                    Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                    Qt.ScrollPhase.NoScrollPhase, False,
+                )
+                QApplication.sendEvent(control, event)
+                self.assertFalse(event.isAccepted())
+            self.assertEqual(combo.currentIndex(), 0)
+            self.assertEqual(spin.value(), 5)
+        QTest.keyClick(combo, Qt.Key.Key_Down)
+        QTest.keyClick(spin, Qt.Key.Key_Up)
+        self.assertEqual(combo.currentIndex(), 1)
+        self.assertEqual(spin.value(), 6)
+        combo.close()
+        spin.close()
+
+    def test_save_language_and_restore_settings_use_translator(self) -> None:
+        from cursor_shuffle.i18n import get_translator, set_default_language
+        from cursor_shuffle.randomizer import default_settings, load_settings_file, save_settings_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "settings.json"
+            settings = default_settings()
+            settings.update({"language": "en", "random_included_initialized": True})
+            with (
+                patch("cursor_shuffle.ui.load_settings_file", return_value=settings),
+                patch("cursor_shuffle.ui.save_settings_file", side_effect=lambda value: save_settings_file(value, config)),
+                patch.object(MainWindow, "refresh"),
+                patch("cursor_shuffle.ui.QMessageBox.information") as message,
+            ):
+                window = MainWindow(start_hidden=True)
+                try:
+                    for combo in (window.lang_combo, window.close_behavior_combo,
+                                  window.pool_mode_combo, *window.pin_combos.values()):
+                        self.assertIsInstance(combo, SettingsComboBox)
+                    for spin in (window.interval, window.clicks_per_shuffle,
+                                 window.idle_minutes_spin, window.startup_delay_spin,
+                                 window.per_role_percent_spin, window.auto_cooldown_spin):
+                        self.assertIsInstance(spin, SettingsSpinBox)
+                    window.lang_combo.setCurrentIndex(window.lang_combo.findData("vi"))
+                    window.save_preferences()
+                    self.assertEqual(load_settings_file(config)["language"], "vi")
+                    self.assertEqual(window.i18n.lang, "vi")
+                    self.assertEqual(get_translator().lang, "vi")
+                    self.assertIn("khay hệ thống", message.call_args.args[2])
+                    self.assertEqual(Translator(load_settings_file(config)["language"]).lang, "vi")
+
+                    # Saving again should work without a language change too.
+                    with patch.object(window, "show_toast") as toast:
+                        window.save_preferences()
+                        toast.assert_called_once()
+
+                    window.settings["language"] = "en"
+                    window._apply_restored_settings_to_ui()
+                    self.assertEqual(window.i18n.lang, "en")
+                    self.assertEqual(get_translator().lang, "en")
+                finally:
+                    window._quitting = True
+                    window.close()
+                    window.deleteLater()
+                    set_default_language("auto")
 
     def test_tray_activation_toggles_window(self) -> None:
         # Release UI: Trigger/DoubleClick hide a visible window, otherwise restore it.

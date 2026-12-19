@@ -25,7 +25,7 @@ Unicode True
     !define WEBSITE "https://github.com/tx207/cursor-shuffle"
 !endif
 !ifndef VERSION
-    !define VERSION "1.1.0"
+    !define VERSION "1.1.1"
 !endif
 !ifndef ARCH
     !define ARCH "x64"
@@ -82,7 +82,7 @@ SetCompressorDictSize 32
 ; Version & Metadata (after MUI_LANGUAGE so ${LANG_ENGLISH} is defined)
 ;--------------------------------------------------------------------
 !ifndef VI_VERSION
-    !define VI_VERSION "1.1.0.0"
+    !define VI_VERSION "1.1.1.0"
 !endif
 VIProductVersion "${VI_VERSION}"
 VIFileVersion "${VI_VERSION}"

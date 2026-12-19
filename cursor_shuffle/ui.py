@@ -148,6 +148,20 @@ from .xcursor import (
     scan_themes,
 )
 
+class SettingsComboBox(QComboBox):
+    """Keep wheel scrolling on the settings page from changing selections."""
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
+class SettingsSpinBox(QSpinBox):
+    """Allow page scrolling over numeric settings without changing their value."""
+
+    def wheelEvent(self, event) -> None:
+        event.ignore()
+
+
 CURSOR_FRIENDLY_NAMES: dict[str, str] = {
     "left_ptr": "Default",
     "default": "Default",
@@ -3098,7 +3112,7 @@ class MainWindow(QMainWindow):
 
         interval_row = QHBoxLayout()
         interval_row.setSpacing(12)
-        self.interval = QSpinBox()
+        self.interval = SettingsSpinBox()
         self.interval.setRange(1, 1440)
         self.interval.setSuffix(self.tr_key("suffix_minutes"))
         self.interval.setValue(max(1, int(self.settings.get("interval_minutes", 30))))
@@ -3111,7 +3125,7 @@ class MainWindow(QMainWindow):
 
         clicks_row = QHBoxLayout()
         clicks_row.setSpacing(12)
-        self.clicks_per_shuffle = QSpinBox()
+        self.clicks_per_shuffle = SettingsSpinBox()
         self.clicks_per_shuffle.setRange(1, 100)
         self.clicks_per_shuffle.setValue(max(1, int(self.settings.get("clicks_per_shuffle", 5))))
         self.clicks_per_shuffle.valueChanged.connect(lambda _v: self._on_triggers_changed())
@@ -3135,7 +3149,7 @@ class MainWindow(QMainWindow):
 
         idle_row = QHBoxLayout()
         idle_row.setSpacing(12)
-        self.idle_minutes_spin = QSpinBox()
+        self.idle_minutes_spin = SettingsSpinBox()
         self.idle_minutes_spin.setRange(1, 480)
         self.idle_minutes_spin.setSuffix(self.tr_key("suffix_minutes"))
         self.idle_minutes_spin.setValue(max(1, int(self.settings.get("idle_minutes", 5))))
@@ -3144,7 +3158,7 @@ class MainWindow(QMainWindow):
 
         startup_delay_row = QHBoxLayout()
         startup_delay_row.setSpacing(12)
-        self.startup_delay_spin = QSpinBox()
+        self.startup_delay_spin = SettingsSpinBox()
         self.startup_delay_spin.setRange(0, 60)
         self.startup_delay_spin.setSuffix(self.tr_key("suffix_seconds"))
         self.startup_delay_spin.setValue(
@@ -3155,7 +3169,7 @@ class MainWindow(QMainWindow):
 
         per_role_row = QHBoxLayout()
         per_role_row.setSpacing(12)
-        self.per_role_percent_spin = QSpinBox()
+        self.per_role_percent_spin = SettingsSpinBox()
         self.per_role_percent_spin.setRange(10, 100)
         self.per_role_percent_spin.setSuffix(" %")
         self.per_role_percent_spin.setValue(
@@ -3169,7 +3183,7 @@ class MainWindow(QMainWindow):
 
         cooldown_row = QHBoxLayout()
         cooldown_row.setSpacing(12)
-        self.auto_cooldown_spin = QSpinBox()
+        self.auto_cooldown_spin = SettingsSpinBox()
         self.auto_cooldown_spin.setRange(0, 600)
         self.auto_cooldown_spin.setSuffix(self.tr_key("suffix_seconds"))
         self.auto_cooldown_spin.setValue(
@@ -3182,7 +3196,7 @@ class MainWindow(QMainWindow):
         self.conflict_lbl.setWordWrap(True)
         self.conflict_lbl.setStyleSheet("color: #e8a33d; font-weight: 600;")
 
-        self.pool_mode_combo = QComboBox()
+        self.pool_mode_combo = SettingsComboBox()
         self.pool_mode_combo.addItem(self.tr_key("pool_selected"), "selected")
         self.pool_mode_combo.addItem(self.tr_key("pool_user_only"), "user_only")
         self.pool_mode_combo.addItem(self.tr_key("pool_all"), "all")
@@ -3252,7 +3266,7 @@ class MainWindow(QMainWindow):
         self._populating_pins = False
         for row_idx, role in enumerate(CANONICAL_ROLES, start=1):
             pin_grid.addWidget(QLabel(role), row_idx, 0)
-            combo = QComboBox()
+            combo = SettingsComboBox()
             combo.currentIndexChanged.connect(lambda _i, _r=role: self._on_pin_changed(_r))
             self.pin_combos[role] = combo
             pin_grid.addWidget(combo, row_idx, 1)
@@ -3321,7 +3335,7 @@ class MainWindow(QMainWindow):
         tray_info = QLabel(f"{self.tr_key('lbl_tray_status')}: {self.tray_status_msg}")
         tray_info.setStyleSheet("color: #54b882;" if self.tray_supported else "color: #d8b46c;")
 
-        self.close_behavior_combo = QComboBox()
+        self.close_behavior_combo = SettingsComboBox()
         self.close_behavior_combo.addItem(self.tr_key("close_auto"), "auto")
         self.close_behavior_combo.addItem(self.tr_key("close_tray"), "tray")
         self.close_behavior_combo.addItem(self.tr_key("close_minimize"), "minimize")
@@ -3330,7 +3344,7 @@ class MainWindow(QMainWindow):
         if cb_idx >= 0:
             self.close_behavior_combo.setCurrentIndex(cb_idx)
 
-        self.lang_combo = QComboBox()
+        self.lang_combo = SettingsComboBox()
         self.lang_combo.addItem(self.tr_key("lang_auto"), "auto")
         self.lang_combo.addItem("Tiếng Việt", "vi")
         self.lang_combo.addItem("English", "en")
@@ -4845,10 +4859,10 @@ class MainWindow(QMainWindow):
         self._update_status_indicator()
         self._tick_countdown()
         set_default_language(new_lang)
-        self.i18n.set_preference(new_lang)
+        self.i18n.set_language(new_lang)
         msg = self.tr_key("msg_saved_body")
         if new_lang != old_lang:
-            msg += "\n(Restart app to apply interface language change)"
+            msg += "\n" + self.tr_key("msg_language_restart")
             QMessageBox.information(self, self.tr_key("msg_saved_title"), msg)
         else:
             self.show_toast(f"{self.tr_key('msg_saved_title')}: {msg}", kind="success")
@@ -5270,7 +5284,7 @@ class MainWindow(QMainWindow):
             if idx >= 0:
                 self.lang_combo.setCurrentIndex(idx)
                 set_default_language(self.settings.get("language", "auto"))
-                self.i18n.set_preference(self.settings.get("language", "auto"))
+                self.i18n.set_language(self.settings.get("language", "auto"))
         if hasattr(self, "trigger_checks"):
             active_triggers = set(sanitize_triggers(self.settings.get("shuffle_triggers")))
             for tid, chk in self.trigger_checks.items():

@@ -7,7 +7,7 @@
 #>
 
 param(
-    [string]$Version = "1.1.0",
+    [string]$Version = "1.1.1",
     [ValidateSet("x64")][string]$Arch = "x64",
     [switch]$SkipPyInstaller,
     [switch]$SkipNSIS,
@@ -26,14 +26,14 @@ if ($versionParts.Count -ge 1 -and $versionParts.Count -le 4) {
     }
     $ViVersion = ($versionParts[0..3]) -join '.'
 } else {
-    $ViVersion = "1.1.0.0"
+    $ViVersion = "1.1.1.0"
 }
 
 if ($SkipNSIS -and $SkipPortable) {
     throw "Nothing to package: enable at least one of portable ZIP or NSIS."
 }
 if ($Version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
-    throw "Version must be numeric, for example 1.1.0 or 1.1.0.0 (without a leading v)."
+    throw "Version must be numeric, for example 1.1.1 or 1.1.1.0 (without a leading v)."
 }
 
 $ROOT = $PSScriptRoot

@@ -252,6 +252,14 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(release.attrib["version"], APP_VERSION)  # type: ignore[union-attr]
         flatpak = (ROOT / "flatpak" / "io.github.tx207.cursor-shuffle.yml").read_text(encoding="utf-8")
         self.assertIn(f"tag: v{APP_VERSION}", flatpak)
+        windows_build = (ROOT / "build-windows.ps1").read_text(encoding="utf-8")
+        self.assertIn(f'[string]$Version = "{APP_VERSION}"', windows_build)
+        self.assertIn(f'$ViVersion = "{APP_VERSION}.0"', windows_build)
+        installer = (ROOT / "installer.nsi").read_text(encoding="utf-8")
+        self.assertIn(f'!define VERSION "{APP_VERSION}"', installer)
+        self.assertIn(f'!define VI_VERSION "{APP_VERSION}.0"', installer)
+        workflow = (ROOT / ".github" / "workflows" / "release-windows.yml").read_text(encoding="utf-8")
+        self.assertIn(f"default: '{APP_VERSION}'", workflow)
 
     def test_distro_setup_key_uses_other_for_unknown(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

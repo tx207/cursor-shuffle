@@ -230,10 +230,18 @@ def parse_xcursor_images(
     *,
     should_cancel: Callable[[], bool] | None = None,
 ) -> list[CursorFrame]:
-    """Compatibility name for :func:`parse_xcursor`."""
+    """Decode a cursor file for the preview, including native Windows files."""
+    filepath = Path(filepath)
+    if should_cancel is not None and should_cancel():
+        return []
+    if filepath.suffix.lower() in (".cur", ".ani"):
+        from .cur_image import parse_windows_cursor
+
+        frames = parse_windows_cursor(filepath, preferred_size)
+        return [] if should_cancel is not None and should_cancel() else frames
     if should_cancel is None:
-        return parse_xcursor(Path(filepath), preferred_size)
-    return parse_xcursor(Path(filepath), preferred_size, should_cancel=should_cancel)
+        return parse_xcursor(filepath, preferred_size)
+    return parse_xcursor(filepath, preferred_size, should_cancel=should_cancel)
 
 
 def load_theme_info(theme_dir: Path, *, include_missing: bool = True) -> dict[str, Any] | None:

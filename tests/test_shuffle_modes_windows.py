@@ -1040,6 +1040,36 @@ class TestMixedThemeAndCursorFix(unittest.TestCase):
             self.assertIn("16x16", preview._tiles[0][0].toolTip())
             preview.close()
 
+    def test_imported_windows_cursors_populate_preview(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "pack"
+            source.mkdir()
+            make_dib_cur(source / "Arrow.cur")
+            make_ani(source / "Wait.ani", frames=2)
+            result = build_windows_theme(source, root / "icons", native=True)
+            preview = CursorPreviewWidget(Translator("en"), inherit_enabled=False)
+            try:
+                preview.resize(500, 400)
+                preview.load_theme(result.theme_path, preferred_size=16)
+                preview.show()
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline:
+                    self.app.processEvents()
+                    if len(preview._tiles) == 2 and all(
+                        tile._pixmap is not None and not tile._pixmap.isNull()
+                        for tile, _ in preview._tiles
+                    ):
+                        break
+                    QTest.qWait(10)
+                self.assertEqual(set(preview._tile_cursor_names), {"default.cur", "wait.ani"})
+                self.assertTrue(all(tile._pixmap is not None and not tile._pixmap.isNull()
+                                    for tile, _ in preview._tiles))
+                self.assertEqual(len(parse_xcursor_images(result.theme_path / "cursors" / "wait.ani", 16)), 2)
+            finally:
+                preview.shutdown()
+                preview.close()
+
     def test_thumbnail_cache_miss_returns_none_not_crash(self):
         with tempfile.TemporaryDirectory() as tmp:
             theme = Path(tmp) / "ColdTheme"
