@@ -81,37 +81,32 @@ class UiRegressionTests(unittest.TestCase):
             window.close()
             window.deleteLater()
 
-    def test_language_selection_persists_without_save_all_button(self) -> None:
+    def test_language_selection_waits_for_save(self) -> None:
         from cursor_shuffle.i18n import get_translator, set_default_language
-        from cursor_shuffle.randomizer import default_settings, load_settings_file, save_settings_file
+        from cursor_shuffle.randomizer import default_settings
 
-        with tempfile.TemporaryDirectory() as tmp:
-            config = Path(tmp) / "settings.json"
-            settings = default_settings()
-            settings.update({"language": "en", "random_included_initialized": True})
-            with (
-                patch("cursor_shuffle.ui.load_settings_file", return_value=settings),
-                patch(
-                    "cursor_shuffle.ui.save_settings_file",
-                    side_effect=lambda value: save_settings_file(value, config),
-                ),
-                patch.object(MainWindow, "refresh"),
-            ):
-                window = MainWindow(start_hidden=True)
-                try:
-                    vi_index = window.lang_combo.findData("vi")
-                    window.lang_combo.activated.emit(vi_index)
-                    self.assertEqual(load_settings_file(config)["language"], "vi")
-                    self.assertEqual(window.settings["language"], "vi")
-                    self.assertEqual(window.i18n.lang, "vi")
-                    self.assertEqual(get_translator().lang, "vi")
-                finally:
-                    window._quitting = True
-                    window.close()
-                    window.deleteLater()
-                    set_default_language("auto")
+        settings = default_settings()
+        settings.update({"language": "en", "random_included_initialized": True})
+        with (
+            patch("cursor_shuffle.ui.load_settings_file", return_value=settings),
+            patch("cursor_shuffle.ui.save_settings_file") as save_file,
+            patch.object(MainWindow, "refresh"),
+        ):
+            window = MainWindow(start_hidden=True)
+            try:
+                window.lang_combo.setCurrentIndex(window.lang_combo.findData("vi"))
+                self.assertEqual(window.lang_combo.currentData(), "vi")
+                self.assertEqual(window.settings["language"], "en")
+                self.assertEqual(window.i18n.lang, "en")
+                self.assertEqual(get_translator().lang, "en")
+                save_file.assert_not_called()
+            finally:
+                window._quitting = True
+                window.close()
+                window.deleteLater()
+                set_default_language("auto")
 
-    def test_save_language_and_restore_settings_use_translator(self) -> None:
+    def test_save_language_retranslates_existing_ui_and_restore_updates_translator(self) -> None:
         from cursor_shuffle.i18n import get_translator, set_default_language
         from cursor_shuffle.randomizer import default_settings, load_settings_file, save_settings_file
 
@@ -123,7 +118,6 @@ class UiRegressionTests(unittest.TestCase):
                 patch("cursor_shuffle.ui.load_settings_file", return_value=settings),
                 patch("cursor_shuffle.ui.save_settings_file", side_effect=lambda value: save_settings_file(value, config)),
                 patch.object(MainWindow, "refresh"),
-                patch("cursor_shuffle.ui.QMessageBox.information") as message,
             ):
                 window = MainWindow(start_hidden=True)
                 try:
@@ -134,15 +128,44 @@ class UiRegressionTests(unittest.TestCase):
                                  window.idle_minutes_spin, window.startup_delay_spin,
                                  window.per_role_percent_spin, window.auto_cooldown_spin):
                         self.assertIsInstance(spin, SettingsSpinBox)
+
+                    central_widget = window.centralWidget()
+                    save_button = window.save_btn
+                    self.assertEqual(window.view_tab_buttons[0].text(), "Library")
+                    self.assertEqual(window.save_btn.text(), "Save Settings")
+                    self.assertEqual(window.preview.title_lbl.text(), "Preview")
+                    self.assertEqual(window.search.placeholderText(), "Search themes...")
+
                     window.lang_combo.setCurrentIndex(window.lang_combo.findData("vi"))
-                    window.save_preferences()
+                    with patch.object(window, "show_toast") as toast:
+                        window.save_preferences()
                     self.assertEqual(load_settings_file(config)["language"], "vi")
+                    self.assertEqual(window.settings["language"], "vi")
+                    self.assertEqual(window.lang_combo.currentData(), "vi")
                     self.assertEqual(window.i18n.lang, "vi")
                     self.assertEqual(get_translator().lang, "vi")
-                    self.assertIn("khay hệ thống", message.call_args.args[2])
-                    self.assertEqual(Translator(load_settings_file(config)["language"]).lang, "vi")
+                    self.assertEqual(window.centralWidget(), central_widget)
+                    self.assertIs(window.save_btn, save_button)
 
-                    # Saving again should work without a language change too.
+                    self.assertEqual(window.view_tab_buttons[0].text(), "Thư viện")
+                    self.assertEqual(window.view_tab_buttons[1].text(), "Tự động")
+                    self.assertEqual(window.save_btn.text(), "Lưu thiết lập")
+                    self.assertEqual(window.default_cursor_btn.text(), "Mặc định hệ thống")
+                    self.assertEqual(window.preview.title_lbl.text(), "Xem trước")
+                    if not window.themes:
+                        self.assertEqual(window.title.text(), "Chọn một cursor pack")
+                        self.assertEqual(window.info.text(), "Không tìm thấy theme hợp lệ.")
+                    self.assertEqual(window.search.placeholderText(), "Tìm theme...")
+                    self.assertEqual(window.close_behavior_combo.itemText(0), "Tự động (khay nếu có, nếu không thu nhỏ)")
+                    self.assertEqual(window.pool_mode_combo.itemText(0), "Theme đã tick")
+                    self.assertEqual(window.pin_combos["default"].itemText(0), "— Không ghim —")
+                    self.assertEqual(window.interval.suffix(), " phút")
+                    self.assertIn("Nền tảng:", window.status_right_lbl.text())
+                    self.assertIn("Lưu thiết lập", window.save_btn.text())
+                    self.assertEqual(Translator(load_settings_file(config)["language"]).lang, "vi")
+                    self.assertEqual(toast.call_args.args[0].split(":", 1)[0], "Đã lưu")
+
+                    # A second save without changing language remains successful.
                     with patch.object(window, "show_toast") as toast:
                         window.save_preferences()
                         toast.assert_called_once()
@@ -151,6 +174,7 @@ class UiRegressionTests(unittest.TestCase):
                     window._apply_restored_settings_to_ui()
                     self.assertEqual(window.i18n.lang, "en")
                     self.assertEqual(get_translator().lang, "en")
+                    self.assertEqual(window.save_btn.text(), "Save Settings")
                 finally:
                     window._quitting = True
                     window.close()
@@ -626,6 +650,7 @@ class MixedRotationPreviewTests(unittest.TestCase):
                     new_id = window.current_id
                     new_path = Path(window.selected()["path"])
                     self.assertNotEqual(new_id, old_id)
+                    self.assertFalse(old_path.exists())
                     self.assertEqual(window.list.currentRow(), 0)
                     self.assertEqual(window.selected()["id"], new_id)
                     self._wait_for_preview_color(window, new_path, "#00ff00")

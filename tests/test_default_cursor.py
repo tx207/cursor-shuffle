@@ -483,14 +483,19 @@ class HeadlessRandomCliTests(unittest.TestCase):
         settings = default_settings()
         themes = [{"id": "Demo", "name": "Demo", "path": "/tmp/Demo", "user": True}]
         plan = self._plan(assignments={"default": "Demo", "pointer": "Demo"})
-        with patch(
-            "cursor_shuffle.cursor_customization.generate_mixed_cursor_theme",
-            return_value=("CursorShuffleMixed-test", Path("/tmp/CursorShuffleMixed-test")),
-        ) as generate:
+        with (
+            patch(
+                "cursor_shuffle.cursor_customization.generate_mixed_cursor_theme",
+                return_value=("CursorShuffleMixed-test", Path("/tmp/CursorShuffleMixed-test")),
+            ) as generate,
+            patch("cursor_shuffle.cursor_customization.cleanup_stale_mixed_cursor_themes") as cleanup,
+        ):
             result, output, _save = self._run_random(plan, settings, themes, backend)
         self.assertEqual(result, 0)
         self.assertEqual(output, "APPLIED:CursorShuffleMixed-test")
         generate.assert_called_once()
+        cleanup.assert_called_once()
+        self.assertEqual(cleanup.call_args.args[1], Path("/tmp/CursorShuffleMixed-test"))
         backend.apply_theme.assert_called_once_with("CursorShuffleMixed-test", 24)
         self.assertEqual(settings["active_theme"], "CursorShuffleMixed-test")
         self.assertEqual(settings["custom_cursor_base_id"], "Demo")

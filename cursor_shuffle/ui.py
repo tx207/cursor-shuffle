@@ -100,7 +100,11 @@ from .platform_backend import (
     unregister_gnome_custom_shortcut,
     update_ini_section,
 )
-from .cursor_customization import generate_custom_cursor_theme, generate_mixed_cursor_theme
+from .cursor_customization import (
+    cleanup_stale_mixed_cursor_themes,
+    generate_custom_cursor_theme,
+    generate_mixed_cursor_theme,
+)
 from .randomizer import (
     CANONICAL_ROLES,
     CONFIG_DIR,
@@ -198,6 +202,44 @@ CURSOR_FRIENDLY_NAMES: dict[str, str] = {
     "copy": "Copy",
     "link": "Link",
     "alias": "Link",
+}
+
+CURSOR_FRIENDLY_TRANSLATION_KEYS = {
+    "left_ptr": "role_default",
+    "default": "role_default",
+    "hand2": "role_pointer",
+    "hand1": "role_pointer",
+    "pointer": "role_pointer",
+    "question_arrow": "role_help",
+    "help": "role_help",
+    "watch": "cursor_working",
+    "left_ptr_watch": "cursor_working",
+    "progress": "cursor_working",
+    "wait": "cursor_busy",
+    "xterm": "role_text",
+    "text": "role_text",
+    "cross": "cursor_precision",
+    "crosshair": "cursor_precision",
+    "pencil": "cursor_handwriting",
+    "not-allowed": "cursor_unavailable",
+    "crossed_circle": "cursor_unavailable",
+    "sb_v_double_arrow": "role_size_ver",
+    "ns-resize": "role_size_ver",
+    "sb_h_double_arrow": "role_size_hor",
+    "ew-resize": "role_size_hor",
+    "fd_double_arrow": "cursor_diagonal_1",
+    "nesw-resize": "cursor_diagonal_1",
+    "bd_double_arrow": "cursor_diagonal_2",
+    "nwse-resize": "cursor_diagonal_2",
+    "fleur": "role_fleur",
+    "move": "role_fleur",
+    "all-scroll": "role_fleur",
+    "grab": "cursor_grab",
+    "grabbing": "cursor_grabbing",
+    "dnd-move": "cursor_grabbing",
+    "copy": "cursor_copy",
+    "link": "cursor_link",
+    "alias": "cursor_link",
 }
 
 CURSOR_SHUFFLE_STYLESHEET = """
@@ -769,10 +811,12 @@ class ThemeItemDelegate(QStyledItemDelegate):
             badges.append((mixed_tag, "mixed"))
         if missing_tag:
             badges.append((missing_tag, "missing"))
+        active_tag = str(index.data(Qt.ItemDataRole.UserRole + 12) or "ACTIVE")
+        pool_tag = str(index.data(Qt.ItemDataRole.UserRole + 13) or "Pool")
         if is_active:
-            badges.append(("ACTIVE", "active"))
+            badges.append((active_tag, "active"))
         elif is_checked:
-            badges.append(("Pool", "pool"))
+            badges.append((pool_tag, "pool"))
 
         badge_space = 0
         if badges:
@@ -914,6 +958,7 @@ class BlzGuideDialog(QDialog):
     def __init__(self, parent=None, i18n=None):
         super().__init__(parent)
         self.i18n = i18n
+        self._translation_bindings: list[tuple[object, str]] = []
         self.setWindowTitle(self._tr("blz_guide_title"))
         self.setModal(False)
         self.resize(560, 0)
@@ -921,38 +966,46 @@ class BlzGuideDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
 
-        intro = QLabel(self._tr("blz_guide_intro"))
+        intro = self._track_translation(QLabel(self._tr("blz_guide_intro")), "blz_guide_intro")
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
-        ownership_note = QLabel(self._tr("blz_guide_ownership_note"))
+        ownership_note = self._track_translation(
+            QLabel(self._tr("blz_guide_ownership_note")), "blz_guide_ownership_note"
+        )
         ownership_note.setObjectName("mutedText")
         ownership_note.setWordWrap(True)
         layout.addWidget(ownership_note)
 
         def _section(key: str) -> None:
-            lbl = QLabel(self._tr(key))
+            lbl = self._track_translation(QLabel(self._tr(key)), key)
             lbl.setStyleSheet("font-weight: 600;")
             layout.addWidget(lbl)
 
         def _link_row(name_key: str, url: str) -> None:
             row = QHBoxLayout()
             text_col = QVBoxLayout()
-            name_lbl = QLabel(self._tr(name_key))
+            name_lbl = self._track_translation(QLabel(self._tr(name_key)), name_key)
             name_lbl.setStyleSheet("font-weight: 600;")
-            desc_lbl = QLabel(self._tr(f"{name_key}_desc"))
+            desc_key = f"{name_key}_desc"
+            desc_lbl = self._track_translation(QLabel(self._tr(desc_key)), desc_key)
             desc_lbl.setObjectName("mutedText")
             desc_lbl.setWordWrap(True)
             text_col.addWidget(name_lbl)
             text_col.addWidget(desc_lbl)
             row.addLayout(text_col, 1)
-            btn_open = QPushButton(self._tr("blz_guide_open"))
+            button_key = "blz_guide_open"
             if name_key == "blz_link_vsthemes":
-                btn_open.setText(self._tr("blz_link_vsthemes_button"))
+                button_key = "blz_link_vsthemes_button"
+                btn_open = QPushButton(self._tr(button_key))
                 btn_open.setObjectName("accentGhostBtn")
             elif name_key in BLZ_KOFI_LINK_KEYS:
-                btn_open.setText(self._tr(f"{name_key}_button"))
+                button_key = f"{name_key}_button"
+                btn_open = QPushButton(self._tr(button_key))
                 btn_open.setObjectName("primaryBtn" if name_key == "blz_link_kofi_shop" else "accentGhostBtn")
+            else:
+                btn_open = QPushButton(self._tr(button_key))
+            self._track_translation(btn_open, button_key)
             btn_open.setToolTip(url)
             btn_open.clicked.connect(lambda _checked=False, u=url: QDesktopServices.openUrl(QUrl(u)))
             row.addWidget(btn_open)
@@ -968,11 +1021,13 @@ class BlzGuideDialog(QDialog):
                 if name_key in keys:
                     _link_row(name_key, url)
 
-        howto = QLabel(self._tr("blz_howto"))
+        howto = self._track_translation(QLabel(self._tr("blz_howto")), "blz_howto")
         howto.setWordWrap(True)
         layout.addWidget(howto)
 
-        btn_close = QPushButton(self._tr("blz_guide_close"))
+        btn_close = self._track_translation(
+            QPushButton(self._tr("blz_guide_close")), "blz_guide_close"
+        )
         btn_close.setObjectName("accentGhostBtn")
         btn_close.clicked.connect(self.accept)
         btn_row = QHBoxLayout()
@@ -983,6 +1038,15 @@ class BlzGuideDialog(QDialog):
         # Give word-wrapped descriptions enough initial height. With a zero
         # height, Qt can show the guide at minimumSizeHint and clip the text.
         self.resize(560, self.sizeHint().height())
+
+    def _track_translation(self, widget, key: str):
+        self._translation_bindings.append((widget, key))
+        return widget
+
+    def retranslate_ui(self) -> None:
+        self.setWindowTitle(self._tr("blz_guide_title"))
+        for widget, key in self._translation_bindings:
+            widget.setText(self._tr(key))
 
     def _tr(self, key: str, **kwargs) -> str:
         return self.i18n.tr(key, **kwargs) if self.i18n is not None else key
@@ -1579,10 +1643,10 @@ class CursorPreviewWidget(QFrame):
 
         header_row = QHBoxLayout()
         header_row.setSpacing(12)
-        title_lbl = QLabel(i18n.tr("preview_title"))
-        title_lbl.setObjectName("sectionTitle")
+        self.title_lbl = QLabel(i18n.tr("preview_title"))
+        self.title_lbl.setObjectName("sectionTitle")
 
-        self.anim_badge = QLabel("Animated")
+        self.anim_badge = QLabel(i18n.tr("preview_anim_badge"))
         self.anim_badge.setObjectName("animatedBadge")
         self.anim_badge.setVisible(False)
 
@@ -1594,12 +1658,12 @@ class CursorPreviewWidget(QFrame):
         self._bg_group = QButtonGroup(self)
         self._bg_group.setExclusive(True)
 
-        self.btn_bg_dark = QPushButton("Dark")
+        self.btn_bg_dark = QPushButton(i18n.tr("dark"))
         self.btn_bg_dark.setObjectName("segBtn")
         self.btn_bg_dark.setCheckable(True)
         self.btn_bg_dark.setChecked(True)
 
-        self.btn_bg_light = QPushButton("Light")
+        self.btn_bg_light = QPushButton(i18n.tr("preview_light_bg"))
         self.btn_bg_light.setObjectName("segBtn")
         self.btn_bg_light.setCheckable(True)
 
@@ -1618,7 +1682,7 @@ class CursorPreviewWidget(QFrame):
         self.restore_btn.setToolTip(i18n.tr("preview_restore_hint"))
         self.restore_btn.clicked.connect(self.restore_original)
 
-        header_row.addWidget(title_lbl)
+        header_row.addWidget(self.title_lbl)
         header_row.addWidget(self.anim_badge)
         header_row.addStretch()
         header_row.addWidget(self.restore_btn)
@@ -1639,8 +1703,8 @@ class CursorPreviewWidget(QFrame):
         target_col = QVBoxLayout()
         target_col.setSpacing(6)
         target_col.addStretch(1)
-        target_label = QLabel(i18n.tr("preview_cursor_type"))
-        target_label.setStyleSheet("font-size: 11px; color: #7f8794;")
+        self.target_label = QLabel(i18n.tr("preview_cursor_type"))
+        self.target_label.setStyleSheet("font-size: 11px; color: #7f8794;")
         self.target_selector = QComboBox()
         self.target_selector.setEditable(True)
         self.target_selector.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
@@ -1658,7 +1722,7 @@ class CursorPreviewWidget(QFrame):
         self.target_selector.lineEdit().setPlaceholderText(i18n.tr("preview_search"))
         self.target_selector.setToolTip(i18n.tr("preview_cursor_type_hint"))
         self.target_selector.currentIndexChanged.connect(self._on_target_changed)
-        target_col.addWidget(target_label)
+        target_col.addWidget(self.target_label)
         target_col.addWidget(self.target_selector)
         target_col.addStretch(1)
         selection_row.addLayout(target_col, 1)
@@ -1666,8 +1730,8 @@ class CursorPreviewWidget(QFrame):
         source_col = QVBoxLayout()
         source_col.setSpacing(6)
         source_col.addStretch(1)
-        source_label = QLabel(i18n.tr("preview_use_cursor"))
-        source_label.setStyleSheet("font-size: 11px; color: #7f8794;")
+        self.source_label = QLabel(i18n.tr("preview_use_cursor"))
+        self.source_label.setStyleSheet("font-size: 11px; color: #7f8794;")
         self.source_selector = QComboBox()
         self.source_selector.setEditable(True)
         self.source_selector.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
@@ -1685,7 +1749,7 @@ class CursorPreviewWidget(QFrame):
         self.source_selector.lineEdit().setPlaceholderText(i18n.tr("preview_search"))
         self.source_selector.setToolTip(i18n.tr("preview_use_cursor_hint"))
         self.source_selector.currentIndexChanged.connect(self._on_source_changed)
-        source_col.addWidget(source_label)
+        source_col.addWidget(self.source_label)
         source_col.addWidget(self.source_selector)
         source_col.addStretch(1)
         selection_row.addLayout(source_col, 1)
@@ -1716,10 +1780,10 @@ class CursorPreviewWidget(QFrame):
         )
         well_lay.addWidget(self._preview_scroll, 1)
 
-        hint_lbl = QLabel(i18n.tr("preview_hint"))
-        hint_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hint_lbl.setStyleSheet("font-size: 11px; color: #6e7685; padding: 4px 0;")
-        well_lay.addWidget(hint_lbl)
+        self.hint_lbl = QLabel(i18n.tr("preview_hint"))
+        self.hint_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.hint_lbl.setStyleSheet("font-size: 11px; color: #6e7685; padding: 4px 0;")
+        well_lay.addWidget(self.hint_lbl)
 
         outer.addWidget(well, 1)
 
@@ -1734,6 +1798,48 @@ class CursorPreviewWidget(QFrame):
 
         self._anim_timer = QTimer(self)
         self._anim_timer.timeout.connect(self._advance_animation)
+
+    def retranslate_ui(self) -> None:
+        """Refresh preview controls and labels without rebuilding decoded frames."""
+        self.title_lbl.setText(self.i18n.tr("preview_title"))
+        self.anim_badge.setText(self.i18n.tr("preview_anim_badge"))
+        self.btn_bg_dark.setText(self.i18n.tr("dark"))
+        self.btn_bg_light.setText(self.i18n.tr("preview_light_bg"))
+        self.inherit_toggle.setText(self.i18n.tr("preview_inherit_chk"))
+        self.restore_btn.setText(self.i18n.tr("preview_restore"))
+        self.restore_btn.setToolTip(self.i18n.tr("preview_restore_hint"))
+        self.target_label.setText(self.i18n.tr("preview_cursor_type"))
+        self.source_label.setText(self.i18n.tr("preview_use_cursor"))
+        self.hint_lbl.setText(self.i18n.tr("preview_hint"))
+        self.target_selector.setToolTip(self.i18n.tr("preview_cursor_type_hint"))
+        self.source_selector.setToolTip(self.i18n.tr("preview_use_cursor_hint"))
+        self.target_selector.lineEdit().setPlaceholderText(self.i18n.tr("preview_search"))
+        self.source_selector.lineEdit().setPlaceholderText(self.i18n.tr("preview_search"))
+        self.default_btn.setText(self.i18n.tr("preview_default"))
+        self.default_btn.setToolTip(self.i18n.tr("preview_default_hint"))
+
+        for selector in (self.target_selector, self.source_selector):
+            current_data = selector.currentData()
+            line_text = selector.lineEdit().text()
+            index = selector.currentIndex()
+            selected_item_text = selector.itemText(index) if index >= 0 else ""
+            is_editing_search = line_text != selected_item_text
+            was_blocked = selector.blockSignals(True)
+            for index in range(selector.count()):
+                name = selector.itemData(index)
+                if isinstance(name, str):
+                    selector.setItemText(index, self._cursor_option_label(name))
+            if is_editing_search:
+                selector.lineEdit().setText(line_text)
+            elif isinstance(current_data, str):
+                current_index = selector.findData(current_data)
+                if current_index >= 0:
+                    selector.setCurrentIndex(current_index)
+            selector.blockSignals(was_blocked)
+            selector.lineEdit().setCursorPosition(0)
+
+        for name, (_canvas, label) in zip(self._tile_cursor_names, self._tiles):
+            label.setText(self._cursor_option_label(name))
 
     def _arrange_preview_tiles(self) -> None:
         """Wrap tiles for the available preview width without losing widgets."""
@@ -1963,9 +2069,9 @@ class CursorPreviewWidget(QFrame):
         self.default_btn.setEnabled(bool(self._cursor_files))
         self._restart_animation()
 
-    @staticmethod
-    def _cursor_option_label(name: str) -> str:
-        friendly = CURSOR_FRIENDLY_NAMES.get(name, name)
+    def _cursor_option_label(self, name: str) -> str:
+        key = CURSOR_FRIENDLY_TRANSLATION_KEYS.get(name)
+        friendly = self.i18n.tr(key) if key else CURSOR_FRIENDLY_NAMES.get(name, name)
         return friendly if friendly == name else f"{friendly} ({name})"
 
     def _on_target_changed(self, _index: int) -> None:
@@ -2313,6 +2419,120 @@ class MainWindow(QMainWindow):
 
     def tr_key(self, key: str, **kwargs) -> str:
         return self.i18n.tr(key, **kwargs)
+
+    def _bind_translation(self, target, key: str, *, setter: str = "setText", formatter=None):
+        """Remember an explicit translation key for an already-created widget."""
+        if not hasattr(self, "_translation_bindings"):
+            self._translation_bindings = []
+        self._translation_bindings.append((target, key, setter, formatter))
+        return target
+
+    def _bind_combo_item_translation(self, combo: QComboBox, index: int, key: str) -> None:
+        if not hasattr(self, "_combo_translation_bindings"):
+            self._combo_translation_bindings = []
+        self._combo_translation_bindings.append((combo, index, key))
+
+    def _translated_label(self, key: str, parent=None) -> QLabel:
+        return self._bind_translation(QLabel(self.tr_key(key), parent), key)
+
+    def _translated_section_title(self, key: str) -> QLabel:
+        return self._bind_translation(_make_section_title(self.tr_key(key)), key)
+
+    def _translated_button(self, key: str, parent=None) -> QPushButton:
+        return self._bind_translation(QPushButton(self.tr_key(key), parent), key)
+
+    def _translated_checkbox(self, key: str, parent=None) -> QCheckBox:
+        return self._bind_translation(QCheckBox(self.tr_key(key), parent), key)
+
+    def _add_translated_form_row(self, form: QFormLayout, key: str, field) -> QLabel:
+        label = self._translated_label(key, form.parentWidget())
+        form.addRow(label, field)
+        return label
+
+    def _retranslate_ui(self) -> None:
+        """Retranslate existing widgets after the selected language is applied."""
+        for target, key, setter, formatter in getattr(self, "_translation_bindings", ()):
+            try:
+                value = self.tr_key(key)
+                if formatter is not None:
+                    value = formatter(value)
+                getattr(target, setter)(value)
+            except RuntimeError:
+                # Ignore a widget that was already deleted by Qt during teardown.
+                continue
+
+        for combo, index, key in getattr(self, "_combo_translation_bindings", ()):
+            if index < combo.count():
+                was_blocked = combo.blockSignals(True)
+                combo.setItemText(index, self.tr_key(key))
+                combo.blockSignals(was_blocked)
+
+        if hasattr(self, "view_tab_buttons"):
+            for button, key in zip(
+                self.view_tab_buttons, ("tab_library", "tab_automation", "tab_about")
+            ):
+                button.setText(self.tr_key(key))
+        if hasattr(self, "size_title_lbl"):
+            self.size_title_lbl.setText(self._format_size_title(self.size.value()))
+        if hasattr(self, "_preset_buttons") and 32 in self._preset_buttons:
+            self._preset_buttons[32].setText(self.tr_key("size_default_preset", size=32))
+        for name in ("interval", "idle_minutes_spin"):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                widget.setSuffix(self.tr_key("suffix_minutes"))
+        for name in ("startup_delay_spin", "auto_cooldown_spin"):
+            widget = getattr(self, name, None)
+            if widget is not None:
+                widget.setSuffix(self.tr_key("suffix_seconds"))
+        # The platform capability is still valid, but the stored status detail
+        # was formatted by the previous global translator at startup.
+        self.tray_status_msg = self.tr_key(
+            "tray_available" if self.tray_supported else "tray_unavailable"
+        )
+        if hasattr(self, "tray_info_lbl"):
+            self.tray_info_lbl.setText(
+                f"{self.tr_key('lbl_tray_status')}: {self.tray_status_msg}"
+            )
+        if hasattr(self, "about_flatpak_value_lbl"):
+            self.about_flatpak_value_lbl.setText(
+                self.tr_key(self._about_flatpak_value_key)
+            )
+        if hasattr(self, "about_tray_value_lbl"):
+            self.about_tray_value_lbl.setText(self.tray_status_msg)
+        if hasattr(self, "pin_role_labels"):
+            for role, label in self.pin_role_labels.items():
+                label.setText(self._role_display_name(role))
+        if hasattr(self, "pin_combos"):
+            for combo in self.pin_combos.values():
+                if combo.count():
+                    combo.setItemText(0, self.tr_key("pin_none"))
+        if hasattr(self, "btn_desktop_launcher") and not IS_FLATPAK:
+            key = "btn_remove_desktop" if is_desktop_launcher_installed() else "btn_install_desktop"
+            self.btn_desktop_launcher.setText(self.tr_key(key))
+
+        self.setWindowTitle(self.tr_key("app_name"))
+        self.hide_toast()
+        if hasattr(self, "preview"):
+            self.preview.retranslate_ui()
+        guide = getattr(self, "_blz_guide_dialog", None)
+        if guide is not None:
+            try:
+                guide.retranslate_ui()
+            except RuntimeError:
+                pass
+        self._retranslate_tray_menu()
+        self.statusBar().clearMessage()
+        if hasattr(self, "themes") and hasattr(self, "list"):
+            for theme in self.themes:
+                if theme.get("virtual"):
+                    theme["name"] = self.tr_key("mixed_pack_name")
+                    theme["comment"] = self.tr_key("mixed_pack_hint")
+            # Rebuild just the existing library records so item badges,
+            # summaries, tooltips, and selected-pack details use the new locale.
+            self._populate_themes(self.themes)
+        else:
+            self._update_status_indicator()
+        self._tick_countdown()
 
     def _t(self, key: str, fallback: str, **kwargs) -> str:
         res = self.tr_key(key, **kwargs)
@@ -2775,13 +2995,11 @@ class MainWindow(QMainWindow):
 
         self.view_group = QButtonGroup(self)
         self.view_group.setExclusive(True)
-        tab_labels = (
-            self.tr_key("tab_library"),
-            self.tr_key("tab_automation"),
-            self.tr_key("tab_about"),
-        )
-        for idx, text in enumerate(tab_labels):
-            btn = QPushButton(text)
+        self.view_tab_buttons = []
+        tab_keys = ("tab_library", "tab_automation", "tab_about")
+        for idx, key in enumerate(tab_keys):
+            btn = self._translated_button(key)
+            self.view_tab_buttons.append(btn)
             btn.setObjectName("viewTabBtn")
             btn.setCheckable(True)
             btn.setChecked(idx == 0)
@@ -2794,12 +3012,15 @@ class MainWindow(QMainWindow):
         self.active_badge = QLabel(f"{self.tr_key('active_prefix')}: —")
         self.active_badge.setObjectName("activeBadge")
 
-        hdr_rand_btn = QPushButton(self.tr_key("btn_random_now"))
+        hdr_rand_btn = self._translated_button("btn_random_now")
         hdr_rand_btn.setObjectName("accentGhostBtn")
         hdr_rand_btn.clicked.connect(self.randomize)
         self.header_random_btn = hdr_rand_btn
 
-        self.default_cursor_btn = QPushButton(self.tr_key("btn_default_cursor"))
+        self.default_cursor_btn = self._translated_button("btn_default_cursor")
+        self._bind_translation(
+            self.default_cursor_btn, "default_cursor_hint", setter="setToolTip"
+        )
         self.default_cursor_btn.setToolTip(self.tr_key("default_cursor_hint"))
         self.default_cursor_btn.clicked.connect(self.apply_default_cursor)
 
@@ -2820,7 +3041,8 @@ class MainWindow(QMainWindow):
         self.toast_lbl.setWordWrap(True)
         self.toast_close_btn = QPushButton("\u00d7")
         self.toast_close_btn.setObjectName("toastCloseBtn")
-        self.toast_close_btn.setToolTip("Dismiss")
+        self._bind_translation(self.toast_close_btn, "close", setter="setToolTip")
+        self.toast_close_btn.setToolTip(self.tr_key("close"))
         self.toast_close_btn.clicked.connect(self.hide_toast)
         toast_layout.addWidget(self.toast_lbl, 1)
         toast_layout.addWidget(self.toast_close_btn)
@@ -2847,25 +3069,22 @@ class MainWindow(QMainWindow):
         left.setContentsMargins(20, 20, 20, 18)
         left.setSpacing(14)
 
-        lib_heading = _make_section_title(self._t("library_heading", "Theme Library"))
+        lib_heading = self._translated_section_title("theme_library")
         left.addWidget(lib_heading)
 
         filter_row = QHBoxLayout()
         filter_row.setSpacing(10)
         self.search = QLineEdit()
         self.search.setPlaceholderText(self.tr_key("search_placeholder"))
+        self._bind_translation(self.search, "search_placeholder", setter="setPlaceholderText")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.filter_themes)
 
         self.source_filter = QComboBox()
-        self.source_filter.addItems(
-            [
-                self.tr_key("filter_all"),
-                self.tr_key("filter_user"),
-                self.tr_key("filter_system"),
-                self.tr_key("filter_pool"),
-            ]
-        )
+        filter_keys = ("filter_all", "filter_user", "filter_system", "filter_pool")
+        self.source_filter.addItems([self.tr_key(key) for key in filter_keys])
+        for index, key in enumerate(filter_keys):
+            self._bind_combo_item_translation(self.source_filter, index, key)
         self.source_filter.currentIndexChanged.connect(lambda _: self.filter_themes(self.search.text()))
         filter_row.addWidget(self.search, 3)
         filter_row.addWidget(self.source_filter, 2)
@@ -2883,37 +3102,58 @@ class MainWindow(QMainWindow):
         row1 = QHBoxLayout()
         row1.setSpacing(10)
         btn_import = QPushButton(f"+ {self.tr_key('btn_import')}")
+        self._bind_translation(
+            btn_import, "btn_import", formatter=lambda text: f"+ {text}"
+        )
         btn_import.setObjectName("accentGhostBtn")
         import_menu = QMenu(btn_import)
         if sys.platform != "win32":
-            import_menu.addSection(self.tr_key("import_section_xcursor"))
-            import_menu.addAction(self.tr_key("act_import_archive"), self.import_pack_archive)
-            import_menu.addAction(self.tr_key("act_import_folder"), self.import_pack_folder)
-        import_menu.addSection(self.tr_key("import_section_windows"))
+            section = import_menu.addSection(self.tr_key("import_section_xcursor"))
+            self._bind_translation(section, "import_section_xcursor")
+            action = import_menu.addAction(
+                self.tr_key("act_import_archive"), self.import_pack_archive
+            )
+            self._bind_translation(action, "act_import_archive")
+            action = import_menu.addAction(
+                self.tr_key("act_import_folder"), self.import_pack_folder
+            )
+            self._bind_translation(action, "act_import_folder")
+        section = import_menu.addSection(self.tr_key("import_section_windows"))
+        self._bind_translation(section, "import_section_windows")
         for kind in ("zip", "folder", "file"):
-            import_menu.addAction(
-                self.tr_key(f"act_import_windows_{kind}"),
+            key = f"act_import_windows_{kind}"
+            action = import_menu.addAction(
+                self.tr_key(key),
                 lambda _checked=False, source_kind=kind: self.import_windows_pack(kind=source_kind),
             )
+            self._bind_translation(action, key)
         btn_import.setMenu(import_menu)
 
-        btn_backup = QPushButton(self.tr_key("btn_backup"))
+        btn_backup = self._translated_button("btn_backup")
         backup_menu = QMenu(btn_backup)
-        backup_menu.addAction(self.tr_key("act_backup_create"), self.create_backup_archive)
-        backup_menu.addAction(self.tr_key("act_backup_restore"), self.restore_backup_archive)
+        action = backup_menu.addAction(
+            self.tr_key("act_backup_create"), self.create_backup_archive
+        )
+        self._bind_translation(action, "act_backup_create")
+        action = backup_menu.addAction(
+            self.tr_key("act_backup_restore"), self.restore_backup_archive
+        )
+        self._bind_translation(action, "act_backup_restore")
         btn_backup.setMenu(backup_menu)
 
-        btn_blz = QPushButton(self.tr_key("blz_guide_menu"))
+        btn_blz = self._translated_button("blz_guide_menu")
         btn_blz.clicked.connect(lambda _checked=False: self.show_blz_guide())
 
-        btn_refresh = QPushButton(self.tr_key("btn_refresh"))
+        btn_refresh = self._translated_button("btn_refresh")
         btn_refresh.clicked.connect(self.refresh)
 
-        btn_pool = QPushButton(self.tr_key("btn_pool_menu"))
+        btn_pool = self._translated_button("btn_pool_menu")
         pool_menu = QMenu(btn_pool)
-        act_check_user = QAction(self.tr_key("btn_select_all_user"), self)
+        act_check_user = QAction(self.tr_key("btn_select_all_user"), pool_menu)
+        self._bind_translation(act_check_user, "btn_select_all_user")
         act_check_user.triggered.connect(self._select_all_user_in_pool)
-        act_uncheck_all = QAction(self.tr_key("btn_uncheck_all"), self)
+        act_uncheck_all = QAction(self.tr_key("btn_uncheck_all"), pool_menu)
+        self._bind_translation(act_uncheck_all, "btn_uncheck_all")
         act_uncheck_all.triggered.connect(self._clear_all_in_pool)
         pool_menu.addAction(act_check_user)
         pool_menu.addAction(act_uncheck_all)
@@ -2951,15 +3191,18 @@ class MainWindow(QMainWindow):
 
         title_row = QHBoxLayout()
         title_row.setSpacing(12)
-        self.title = QLabel(self.tr_key("select_pack_title"))
+        self.title = self._translated_label("select_pack_title")
         self.title.setStyleSheet("font-size: 20px; font-weight: 700; color: #f8fafc;")
-        self.btn_pack_info = _make_info_btn("Pack metadata & file path", self._show_pack_details_dialog)
+        self.btn_pack_info = _make_info_btn(
+            self.tr_key("pack_info_hint"), self._show_pack_details_dialog
+        )
+        self._bind_translation(self.btn_pack_info, "pack_info_hint", setter="setToolTip")
         self.btn_pack_info.setEnabled(False)
         title_row.addWidget(self.title, 1)
         title_row.addWidget(self.btn_pack_info)
         header_block.addLayout(title_row)
 
-        self.info = QLabel(self.tr_key("scan_hint"))
+        self.info = self._translated_label("scan_hint")
         self.info.setWordWrap(True)
         self.info.setStyleSheet("color: #8b94a5; font-size: 12px;")
         header_block.addWidget(self.info)
@@ -2968,26 +3211,27 @@ class MainWindow(QMainWindow):
         pack_actions.setSpacing(10)
         pack_actions.setContentsMargins(0, 10, 0, 0)
         self._pack_actions_layout = pack_actions
-        self.btn_open_dir = QPushButton(self.tr_key("btn_open_dir"))
+        self.btn_open_dir = self._translated_button("btn_open_dir")
         self.btn_open_dir.setStyleSheet("padding: 7px 13px; font-size: 12px;")
         self.btn_open_dir.clicked.connect(self.open_selected_folder)
 
-        self.btn_mixed_random = QPushButton(self.tr_key("btn_mixed_random"))
+        self.btn_mixed_random = self._translated_button("btn_mixed_random")
         self.btn_mixed_random.setObjectName("accentGhostBtn")
         self.btn_mixed_random.setStyleSheet("padding: 7px 13px; font-size: 12px;")
         self.btn_mixed_random.setToolTip(self.tr_key("mixed_pack_hint"))
+        self._bind_translation(self.btn_mixed_random, "mixed_pack_hint", setter="setToolTip")
         self.btn_mixed_random.clicked.connect(self.randomize_mixed)
         self.btn_mixed_random.setVisible(False)
 
-        self.btn_rename = QPushButton(self.tr_key("btn_rename"))
+        self.btn_rename = self._translated_button("btn_rename")
         self.btn_rename.setStyleSheet("padding: 7px 13px; font-size: 12px;")
         self.btn_rename.clicked.connect(self.rename_pack)
 
-        self.btn_export = QPushButton(self.tr_key("btn_export"))
+        self.btn_export = self._translated_button("btn_export")
         self.btn_export.setStyleSheet("padding: 7px 13px; font-size: 12px;")
         self.btn_export.clicked.connect(self.export_pack)
 
-        self.btn_delete = QPushButton(self.tr_key("btn_delete"))
+        self.btn_delete = self._translated_button("btn_delete")
         self.btn_delete.setObjectName("dangerBtn")
         self.btn_delete.setStyleSheet("padding: 7px 13px; font-size: 12px;")
         self.btn_delete.clicked.connect(self.delete_pack)
@@ -3020,7 +3264,7 @@ class MainWindow(QMainWindow):
 
         size_hdr = QHBoxLayout()
         self.size_title_lbl = _make_section_title(self._format_size_title(int(self.settings.get("size", 24))))
-        self.instant_size_chk = QCheckBox(self.tr_key("chk_instant_size"))
+        self.instant_size_chk = self._translated_checkbox("chk_instant_size")
         self.instant_size_chk.setStyleSheet("font-size: 12px; color: #9ca3af;")
         self.instant_size_chk.setChecked(bool(self.settings.get("instant_size_apply", True)))
         self.instant_size_chk.toggled.connect(self._on_instant_size_toggled)
@@ -3040,7 +3284,9 @@ class MainWindow(QMainWindow):
         preset_row = QHBoxLayout()
         preset_row.setSpacing(8)
         self._preset_buttons: dict[int, QPushButton] = {}
-        for px_val, label in ((16, "16px"), (24, "24px"), (32, "32px (Default)"), (48, "48px"), (64, "64px")):
+        for px_val, label in ((16, "16px"), (24, "24px"), (32, ""), (48, "48px"), (64, "64px")):
+            if px_val == 32:
+                label = self.tr_key("size_default_preset", size=px_val)
             pbtn = QPushButton(label)
             pbtn.setObjectName("presetBtn")
             pbtn.setCheckable(True)
@@ -3051,7 +3297,7 @@ class MainWindow(QMainWindow):
 
         preset_row.addStretch()
 
-        self.btn_apply_size = QPushButton(self.tr_key("btn_apply_size"))
+        self.btn_apply_size = self._translated_button("btn_apply_size")
         self.btn_apply_size.setStyleSheet("padding: 7px 14px; font-size: 12px;")
         self.btn_apply_size.clicked.connect(self._apply_current_size_now)
         preset_row.addWidget(self.btn_apply_size)
@@ -3066,10 +3312,15 @@ class MainWindow(QMainWindow):
 
         hotkey_str = self.settings.get("hotkey", "Ctrl+Alt+R")
         self.random_btn = QPushButton(f"{self.tr_key('btn_random_now')} ({hotkey_str})")
+        self._bind_translation(
+            self.random_btn,
+            "btn_random_now",
+            formatter=lambda text: f"{text} ({self.settings.get('hotkey', 'Ctrl+Alt+R')})",
+        )
         self.random_btn.setMinimumHeight(40)
         self.random_btn.clicked.connect(self.randomize)
 
-        self.apply_btn = QPushButton(self.tr_key("btn_apply_selected"))
+        self.apply_btn = self._translated_button("btn_apply_selected")
         self.apply_btn.setObjectName("primaryBtn")
         self.apply_btn.setMinimumHeight(40)
         self.apply_btn.clicked.connect(self.apply_selected)
@@ -3089,7 +3340,7 @@ class MainWindow(QMainWindow):
         # === PAGE 2: AUTOMATION & SYSTEM INTEGRATION TOGGLES ===
         auto_scroll, auto_vbox = _make_clamped_scroll(760)
 
-        auto_vbox.addWidget(_make_section_title(self.tr_key("grp_shuffle")))
+        auto_vbox.addWidget(self._translated_section_title("grp_shuffle"))
         g_rand = _make_card()
         f_rand = QFormLayout(g_rand)
         f_rand.setContentsMargins(22, 20, 22, 20)
@@ -3099,14 +3350,14 @@ class MainWindow(QMainWindow):
         self.trigger_checks: dict[str, QCheckBox] = {}
 
         def _trig_row(trig_id: str, label_key: str) -> QCheckBox:
-            chk = QCheckBox(self.tr_key(label_key))
+            chk = self._translated_checkbox(label_key)
             if trig_id in sanitize_triggers(self.settings.get("shuffle_triggers")):
                 chk.setChecked(True)
             chk.toggled.connect(lambda _on, _tid=trig_id: self._on_triggers_changed())
             self.trigger_checks[trig_id] = chk
             return chk
 
-        hint_lbl = QLabel(self.tr_key("lbl_triggers_hint"))
+        hint_lbl = self._translated_label("lbl_triggers_hint")
         hint_lbl.setObjectName("mutedText")
         hint_lbl.setWordWrap(True)
 
@@ -3115,6 +3366,7 @@ class MainWindow(QMainWindow):
         self.interval = SettingsSpinBox()
         self.interval.setRange(1, 1440)
         self.interval.setSuffix(self.tr_key("suffix_minutes"))
+        self._bind_translation(self.interval, "suffix_minutes", setter="setSuffix")
         self.interval.setValue(max(1, int(self.settings.get("interval_minutes", 30))))
         self.interval.valueChanged.connect(lambda _v: self._on_triggers_changed())
         self.countdown_lbl = QLabel(self.tr_key("status_off"))
@@ -3134,8 +3386,8 @@ class MainWindow(QMainWindow):
         self.clicks_unsupported_lbl = QLabel("")
         self.clicks_unsupported_lbl.setObjectName("mutedText")
         clicks_supported, _ = can_listen_global_mouse_clicks()
-        if not clicks_supported:
-            self.clicks_unsupported_lbl.setText(self.tr_key("clicks_unsupported_note"))
+        self._bind_translation(self.clicks_unsupported_lbl, "clicks_unsupported_note")
+        self.clicks_unsupported_lbl.setText(self.tr_key("clicks_unsupported_note"))
         clicks_row.addWidget(self.clicks_per_shuffle)
         clicks_row.addWidget(self.click_counter_lbl)
         clicks_row.addStretch()
@@ -3151,6 +3403,7 @@ class MainWindow(QMainWindow):
         self.idle_minutes_spin = SettingsSpinBox()
         self.idle_minutes_spin.setRange(1, 480)
         self.idle_minutes_spin.setSuffix(self.tr_key("suffix_minutes"))
+        self._bind_translation(self.idle_minutes_spin, "suffix_minutes", setter="setSuffix")
         self.idle_minutes_spin.setValue(max(1, int(self.settings.get("idle_minutes", 5))))
         idle_row.addWidget(self.idle_minutes_spin)
         idle_row.addStretch()
@@ -3160,6 +3413,7 @@ class MainWindow(QMainWindow):
         self.startup_delay_spin = SettingsSpinBox()
         self.startup_delay_spin.setRange(0, 60)
         self.startup_delay_spin.setSuffix(self.tr_key("suffix_seconds"))
+        self._bind_translation(self.startup_delay_spin, "suffix_seconds", setter="setSuffix")
         self.startup_delay_spin.setValue(
             max(0, min(60, int(self.settings.get("startup_delay_seconds", 1))))
         )
@@ -3177,7 +3431,7 @@ class MainWindow(QMainWindow):
         per_role_row.addWidget(self.per_role_percent_spin)
         per_role_row.addStretch()
 
-        self.per_role_avoid_check = QCheckBox(self.tr_key("chk_per_role_avoid_last"))
+        self.per_role_avoid_check = self._translated_checkbox("chk_per_role_avoid_last")
         self.per_role_avoid_check.setChecked(bool(self.settings.get("per_role_avoid_last", True)))
 
         cooldown_row = QHBoxLayout()
@@ -3185,6 +3439,7 @@ class MainWindow(QMainWindow):
         self.auto_cooldown_spin = SettingsSpinBox()
         self.auto_cooldown_spin.setRange(0, 600)
         self.auto_cooldown_spin.setSuffix(self.tr_key("suffix_seconds"))
+        self._bind_translation(self.auto_cooldown_spin, "suffix_seconds", setter="setSuffix")
         self.auto_cooldown_spin.setValue(
             max(0, min(600, int(self.settings.get("auto_cooldown_seconds", 20))))
         )
@@ -3196,9 +3451,15 @@ class MainWindow(QMainWindow):
         self.conflict_lbl.setStyleSheet("color: #e8a33d; font-weight: 600;")
 
         self.pool_mode_combo = SettingsComboBox()
-        self.pool_mode_combo.addItem(self.tr_key("pool_selected"), "selected")
-        self.pool_mode_combo.addItem(self.tr_key("pool_user_only"), "user_only")
-        self.pool_mode_combo.addItem(self.tr_key("pool_all"), "all")
+        for key, data in (
+            ("pool_selected", "selected"),
+            ("pool_user_only", "user_only"),
+            ("pool_all", "all"),
+        ):
+            self.pool_mode_combo.addItem(self.tr_key(key), data)
+            self._bind_combo_item_translation(
+                self.pool_mode_combo, self.pool_mode_combo.count() - 1, key
+            )
         saved_mode = self.settings.get("random_pool_mode", "selected")
         idx_mode = self.pool_mode_combo.findData(saved_mode)
         if idx_mode >= 0:
@@ -3208,66 +3469,69 @@ class MainWindow(QMainWindow):
         bag_row.setSpacing(10)
         self.bag_status_lbl = QLabel("Shuffle Bag: \u2014")
         self.bag_status_lbl.setObjectName("mutedText")
-        btn_reset_bag = QPushButton(self.tr_key("btn_reset_bag"))
+        btn_reset_bag = self._translated_button("btn_reset_bag")
         btn_reset_bag.setStyleSheet("padding: 5px 12px; font-size: 12px;")
         btn_reset_bag.clicked.connect(self._reset_shuffle_bag)
         bag_row.addWidget(self.bag_status_lbl, 1)
         bag_row.addWidget(btn_reset_bag)
 
-        self.reset_on_manual_check = QCheckBox(self.tr_key("chk_reset_manual"))
+        self.reset_on_manual_check = self._translated_checkbox("chk_reset_manual")
         self.reset_on_manual_check.setChecked(bool(self.settings.get("reset_timer_on_manual", True)))
 
         f_rand.addRow(hint_lbl)
         f_rand.addRow(_trig_row("timer", "trig_timer"))
-        f_rand.addRow(self.tr_key("lbl_interval"), interval_row)
+        self._add_translated_form_row(f_rand, "lbl_interval", interval_row)
         f_rand.addRow(_trig_row("clicks", "trig_clicks"))
-        f_rand.addRow(self.tr_key("lbl_clicks_per"), clicks_row)
+        self._add_translated_form_row(f_rand, "lbl_clicks_per", clicks_row)
         if not clicks_supported:
             self.clicks_unsupported_lbl.setWordWrap(True)
             f_rand.addRow(self.clicks_unsupported_lbl)
         f_rand.addRow(_trig_row("startup", "trig_startup"))
-        f_rand.addRow(self.tr_key("lbl_startup_delay"), startup_delay_row)
+        self._add_translated_form_row(f_rand, "lbl_startup_delay", startup_delay_row)
         f_rand.addRow(_trig_row("schedule", "trig_schedule"))
-        f_rand.addRow(self.tr_key("lbl_schedule_times"), schedule_row)
+        self._add_translated_form_row(f_rand, "lbl_schedule_times", schedule_row)
         f_rand.addRow(_trig_row("per_role", "trig_per_role"))
-        f_rand.addRow(self.tr_key("lbl_per_role_percent"), per_role_row)
+        self._add_translated_form_row(f_rand, "lbl_per_role_percent", per_role_row)
         f_rand.addRow(self.per_role_avoid_check)
         idle_chk = _trig_row("idle", "trig_idle")
         f_rand.addRow(idle_chk)
         if not idle_supported():
             idle_chk.setChecked(False)
             idle_chk.setEnabled(False)
-            idle_note = QLabel(self.tr_key("trig_idle_unavailable"))
+            idle_note = self._translated_label("trig_idle_unavailable")
             idle_note.setObjectName("mutedText")
             idle_note.setWordWrap(True)
             f_rand.addRow(idle_note)
-        f_rand.addRow(self.tr_key("lbl_idle_minutes"), idle_row)
-        f_rand.addRow(self.tr_key("lbl_cooldown"), cooldown_row)
+        self._add_translated_form_row(f_rand, "lbl_idle_minutes", idle_row)
+        self._add_translated_form_row(f_rand, "lbl_cooldown", cooldown_row)
         f_rand.addRow(self.conflict_lbl)
-        f_rand.addRow(self.tr_key("lbl_pool_source"), self.pool_mode_combo)
-        f_rand.addRow(self.tr_key("lbl_bag_progress"), bag_row)
+        self._add_translated_form_row(f_rand, "lbl_pool_source", self.pool_mode_combo)
+        self._add_translated_form_row(f_rand, "lbl_bag_progress", bag_row)
         f_rand.addRow(self.reset_on_manual_check)
         auto_vbox.addWidget(g_rand)
 
         # --- Pin a fixed pack per cursor role ---
-        auto_vbox.addWidget(_make_section_title(self.tr_key("grp_pin_roles")))
+        auto_vbox.addWidget(self._translated_section_title("grp_pin_roles"))
         g_pin = _make_card()
         f_pin = QFormLayout(g_pin)
         f_pin.setContentsMargins(22, 20, 22, 20)
         f_pin.setSpacing(16)
-        pin_hint = QLabel(self.tr_key("lbl_pin_hint"))
+        pin_hint = self._translated_label("lbl_pin_hint")
         pin_hint.setObjectName("mutedText")
         pin_hint.setWordWrap(True)
         f_pin.addRow(pin_hint)
         pin_grid = QGridLayout()
         pin_grid.setHorizontalSpacing(16)
         pin_grid.setVerticalSpacing(10)
-        pin_grid.addWidget(QLabel(self.tr_key("lbl_pin_role")), 0, 0)
-        pin_grid.addWidget(QLabel(self.tr_key("lbl_pin_theme")), 0, 1)
+        pin_grid.addWidget(self._translated_label("lbl_pin_role"), 0, 0)
+        pin_grid.addWidget(self._translated_label("lbl_pin_theme"), 0, 1)
         self.pin_combos: dict[str, QComboBox] = {}
+        self.pin_role_labels: dict[str, QLabel] = {}
         self._populating_pins = False
         for row_idx, role in enumerate(CANONICAL_ROLES, start=1):
-            pin_grid.addWidget(QLabel(self._role_display_name(role)), row_idx, 0)
+            role_label = self._translated_label(self._role_translation_key(role))
+            self.pin_role_labels[role] = role_label
+            pin_grid.addWidget(role_label, row_idx, 0)
             combo = SettingsComboBox()
             combo.currentIndexChanged.connect(lambda _i, _r=role: self._on_pin_changed(_r))
             self.pin_combos[role] = combo
@@ -3280,29 +3544,29 @@ class MainWindow(QMainWindow):
 
         self._on_triggers_changed()
 
-        auto_vbox.addWidget(_make_section_title(self.tr_key("grp_toggles")))
+        auto_vbox.addWidget(self._translated_section_title("grp_toggles"))
         g_toggles = _make_card()
         f_toggles = QFormLayout(g_toggles)
         f_toggles.setContentsMargins(22, 20, 22, 20)
         f_toggles.setSpacing(16)
 
-        self.autostart_toggle = QCheckBox(self.tr_key("chk_autostart"))
+        self.autostart_toggle = self._translated_checkbox("chk_autostart")
         self.autostart_toggle.toggled.connect(self._on_autostart_toggled)
 
-        self.gnome_shortcut_toggle = QCheckBox(self.tr_key("chk_global_shortcut"))
+        self.gnome_shortcut_toggle = self._translated_checkbox("chk_global_shortcut")
         self.gnome_shortcut_toggle.toggled.connect(self._on_gnome_shortcut_toggled)
 
         gnome_sc_row = QHBoxLayout()
         gnome_sc_row.setSpacing(8)
         self.gnome_accel = QLineEdit(self.settings.get("gnome_shortcut", "<Primary><Alt>r"))
         self.gnome_accel.setPlaceholderText("<Primary><Alt>r")
-        btn_update_gnome = QPushButton(self.tr_key("btn_update_accel"))
+        btn_update_gnome = self._translated_button("btn_update_accel")
         btn_update_gnome.setObjectName("accentGhostBtn")
         btn_update_gnome.clicked.connect(self._on_update_gnome_accel)
         gnome_sc_row.addWidget(self.gnome_accel, 1)
         gnome_sc_row.addWidget(btn_update_gnome)
 
-        self.flatpak_override_toggle = QCheckBox(self.tr_key("chk_flatpak_override"))
+        self.flatpak_override_toggle = self._translated_checkbox("chk_flatpak_override")
         self.flatpak_override_toggle.setEnabled(is_flatpak_override_supported())
         self.flatpak_override_toggle.toggled.connect(self._on_flatpak_override_toggled)
 
@@ -3314,7 +3578,7 @@ class MainWindow(QMainWindow):
         cli_hint = QLineEdit(build_cli_command("--random"))
         cli_hint.setReadOnly(True)
         cli_hint.setStyleSheet("color: #8b94a5; font-family: monospace; font-size: 12px;")
-        self.btn_desktop_launcher = QPushButton(self.tr_key("btn_install_desktop"))
+        self.btn_desktop_launcher = self._translated_button("btn_install_desktop")
         self.btn_desktop_launcher.setVisible(not IS_FLATPAK)
         self.btn_desktop_launcher.clicked.connect(self._on_toggle_desktop_launcher)
         cli_row.addWidget(cli_hint, 1)
@@ -3322,53 +3586,56 @@ class MainWindow(QMainWindow):
 
         f_toggles.addRow(self.autostart_toggle)
         f_toggles.addRow(self.gnome_shortcut_toggle)
-        f_toggles.addRow(self.tr_key("lbl_gnome_accel"), gnome_sc_row)
+        self._add_translated_form_row(f_toggles, "lbl_gnome_accel", gnome_sc_row)
         f_toggles.addRow(self.flatpak_override_toggle)
-        f_toggles.addRow(self.tr_key("lbl_app_hotkey"), self.hotkey)
-        f_toggles.addRow(self.tr_key("lbl_cli_cmd"), cli_row)
+        self._add_translated_form_row(f_toggles, "lbl_app_hotkey", self.hotkey)
+        self._add_translated_form_row(f_toggles, "lbl_cli_cmd", cli_row)
         auto_vbox.addWidget(g_toggles)
 
-        auto_vbox.addWidget(_make_section_title(self.tr_key("grp_tray")))
+        auto_vbox.addWidget(self._translated_section_title("grp_tray"))
         g_tray = _make_card()
         f_tray = QFormLayout(g_tray)
         f_tray.setContentsMargins(22, 20, 22, 20)
         f_tray.setSpacing(16)
 
-        tray_info = QLabel(f"{self.tr_key('lbl_tray_status')}: {self.tray_status_msg}")
-        tray_info.setStyleSheet("color: #54b882;" if self.tray_supported else "color: #d8b46c;")
+        self.tray_info_lbl = QLabel(f"{self.tr_key('lbl_tray_status')}: {self.tray_status_msg}")
+        self.tray_info_lbl.setStyleSheet("color: #54b882;" if self.tray_supported else "color: #d8b46c;")
 
         self.close_behavior_combo = SettingsComboBox()
-        self.close_behavior_combo.addItem(self.tr_key("close_auto"), "auto")
-        self.close_behavior_combo.addItem(self.tr_key("close_tray"), "tray")
-        self.close_behavior_combo.addItem(self.tr_key("close_minimize"), "minimize")
-        self.close_behavior_combo.addItem(self.tr_key("close_quit"), "quit")
+        for key, data in (
+            ("close_auto", "auto"),
+            ("close_tray", "tray"),
+            ("close_minimize", "minimize"),
+            ("close_quit", "quit"),
+        ):
+            self.close_behavior_combo.addItem(self.tr_key(key), data)
+            self._bind_combo_item_translation(
+                self.close_behavior_combo, self.close_behavior_combo.count() - 1, key
+            )
         cb_idx = self.close_behavior_combo.findData(self.settings.get("close_behavior", "auto"))
         if cb_idx >= 0:
             self.close_behavior_combo.setCurrentIndex(cb_idx)
 
         self.lang_combo = SettingsComboBox()
         self.lang_combo.addItem(self.tr_key("lang_auto"), "auto")
+        self._bind_combo_item_translation(self.lang_combo, 0, "lang_auto")
         self.lang_combo.addItem("Tiếng Việt", "vi")
         self.lang_combo.addItem("English", "en")
         l_idx = self.lang_combo.findData(self.settings.get("language", "auto"))
         if l_idx >= 0:
             self.lang_combo.setCurrentIndex(l_idx)
-        # Language is a standalone preference: commit it as soon as the user
-        # selects an option instead of requiring the separate Save button.
-        self.lang_combo.activated.connect(lambda _index: self._on_language_selected())
-
-        f_tray.addRow(tray_info)
-        f_tray.addRow(self.tr_key("lbl_close_action"), self.close_behavior_combo)
-        f_tray.addRow(self.tr_key("lbl_language"), self.lang_combo)
+        f_tray.addRow(self.tray_info_lbl)
+        self._add_translated_form_row(f_tray, "lbl_close_action", self.close_behavior_combo)
+        self._add_translated_form_row(f_tray, "lbl_language", self.lang_combo)
         auto_vbox.addWidget(g_tray)
 
         save_row = QHBoxLayout()
-        save_btn = QPushButton(self.tr_key("btn_save_all"))
-        save_btn.setObjectName("primaryBtn")
-        save_btn.setMinimumHeight(40)
-        save_btn.clicked.connect(self.save_preferences)
+        self.save_btn = self._translated_button("btn_save_all")
+        self.save_btn.setObjectName("primaryBtn")
+        self.save_btn.setMinimumHeight(40)
+        self.save_btn.clicked.connect(self.save_preferences)
         save_row.addStretch()
-        save_row.addWidget(save_btn)
+        save_row.addWidget(self.save_btn)
         auto_vbox.addLayout(save_row)
         auto_vbox.addStretch()
 
@@ -3393,31 +3660,37 @@ class MainWindow(QMainWindow):
         ver_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hero_vbox.addWidget(ver_pill, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        sub_about = QLabel(self.tr_key("app_subtitle"))
+        sub_about = self._translated_label("app_subtitle")
         sub_about.setObjectName("mutedText")
         sub_about.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hero_vbox.addWidget(sub_about)
         al.addWidget(hero)
 
-        al.addWidget(_make_section_title(self.tr_key("about_diag_title")))
+        al.addWidget(self._translated_section_title("about_diag_title"))
         diag_box = _make_card()
         df = QFormLayout(diag_box)
         df.setContentsMargins(22, 20, 22, 20)
         df.setSpacing(14)
-        df.addRow(self.tr_key("about_diag_distro"), QLabel(distro_label()))
-        df.addRow(self.tr_key("about_diag_desktop"), QLabel(f"{self.de_name} ({self.display_proto})"))
-        df.addRow(
-            self.tr_key("about_diag_flatpak"),
-            QLabel(self.tr_key("about_flatpak_active") if IS_FLATPAK else self.tr_key("about_host_native")),
+        self._add_translated_form_row(df, "about_diag_distro", QLabel(distro_label()))
+        self._add_translated_form_row(
+            df, "about_diag_desktop", QLabel(f"{self.de_name} ({self.display_proto})")
         )
-        df.addRow(self.tr_key("about_diag_tray"), QLabel(self.tray_status_msg))
-        df.addRow(self.tr_key("about_diag_user_dirs"), QLabel(", ".join(str(path) for path in get_user_theme_dirs())))
-        df.addRow(self.tr_key("about_diag_system_dirs"), QLabel(", ".join(str(p) for p in get_system_theme_dirs())))
-        df.addRow(self.tr_key("about_diag_config"), QLabel(str(CONFIG_FILE)))
+        self._about_flatpak_value_key = "about_flatpak_active" if IS_FLATPAK else "about_host_native"
+        self.about_flatpak_value_lbl = QLabel(self.tr_key(self._about_flatpak_value_key))
+        self._add_translated_form_row(df, "about_diag_flatpak", self.about_flatpak_value_lbl)
+        self.about_tray_value_lbl = QLabel(self.tray_status_msg)
+        self._add_translated_form_row(df, "about_diag_tray", self.about_tray_value_lbl)
+        self._add_translated_form_row(
+            df, "about_diag_user_dirs", QLabel(", ".join(str(path) for path in get_user_theme_dirs()))
+        )
+        self._add_translated_form_row(
+            df, "about_diag_system_dirs", QLabel(", ".join(str(p) for p in get_system_theme_dirs()))
+        )
+        self._add_translated_form_row(df, "about_diag_config", QLabel(str(CONFIG_FILE)))
         al.addWidget(diag_box)
 
         how_row = QHBoxLayout()
-        btn_how = QPushButton(self.tr_key("how_it_works_btn"))
+        btn_how = self._translated_button("how_it_works_btn")
         btn_how.clicked.connect(self._show_how_it_works_dialog)
         how_row.addStretch()
         how_row.addWidget(btn_how)
@@ -3579,14 +3852,14 @@ class MainWindow(QMainWindow):
     # --- Size & Status Helpers ---
     def _format_size_title(self, px: int) -> str:
         if px <= 24:
-            scale = "Compact"
+            scale_key = "size_scale_compact"
         elif px <= 36:
-            scale = "Standard"
+            scale_key = "size_scale_standard"
         elif px <= 48:
-            scale = "Large"
+            scale_key = "size_scale_large"
         else:
-            scale = "Extra Large"
-        return f"{self.tr_key('size_group')}: {px} px ({scale})"
+            scale_key = "size_scale_extra_large"
+        return f"{self.tr_key('size_group')}: {px} px ({self.tr_key(scale_key)})"
 
     def _sync_preset_buttons(self, px: int) -> None:
         for val, btn in self._preset_buttons.items():
@@ -3658,7 +3931,9 @@ class MainWindow(QMainWindow):
         if "per_role" in triggers:
             assignments = self.settings.get("per_role_last_assignments", {}) or {}
             distinct = len(set(assignments.values())) if isinstance(assignments, dict) else 0
-            parts.append(f"{distinct} theme(s) mixed" if distinct else "\u2014")
+            parts.append(
+                self.tr_key("mixed_theme_count", count=distinct) if distinct else "\u2014"
+            )
         parts.append(self.tr_key("bag_remaining", n=len(bag)))
         return " \u00b7 ".join(parts)
 
@@ -3679,7 +3954,8 @@ class MainWindow(QMainWindow):
             self.settings.get("random_included", [])
         )
         self._set_label_if_changed(
-            self.library_summary_lbl, f"{total_packs} packs found ({pool_count} in shuffle pool)"
+            self.library_summary_lbl,
+            self.tr_key("library_summary", total=total_packs, in_pool=pool_count),
         )
 
         if hasattr(self, "source_filter") and self.source_filter.count() > 0:
@@ -3696,14 +3972,28 @@ class MainWindow(QMainWindow):
             cd_str = self._format_countdown_short()
             status_text = (
                 f"● {self.tr_key('active_prefix')}: {theme_txt} ({px} px)   |   "
-                f"{self._shuffle_status_text()}   |   Next rotation: {cd_str}"
+                f"{self._shuffle_status_text()}   |   "
+                f"{self.tr_key('status_next_rotation', time=cd_str)}"
             )
         self._set_label_if_changed(self.status_left_lbl, status_text)
-        autostart_str = "Enabled" if is_autostart_enabled() else "Disabled"
+        autostart_key = (
+            "status_autostart_enabled"
+            if is_autostart_enabled()
+            else "status_autostart_disabled"
+        )
+        autostart_str = self.tr_key(autostart_key)
         hotkey_str = self.tr_key("status_off") if paused else self.settings.get("hotkey", "Ctrl+Alt+R")
         self._set_label_if_changed(
             self.status_right_lbl,
-            f"Platform: {self.de_name} ({self.display_proto})   |   Autostart: {autostart_str}   |   Hotkey: {hotkey_str}",
+            "   |   ".join(
+                (
+                    self.tr_key(
+                        "status_platform", name=self.de_name, protocol=self.display_proto
+                    ),
+                    self.tr_key("status_autostart", state=autostart_str),
+                    self.tr_key("status_hotkey", hotkey=hotkey_str),
+                )
+            ),
         )
 
     def _tick_countdown(self) -> None:
@@ -3729,9 +4019,10 @@ class MainWindow(QMainWindow):
         self.show_toast(self.tr_key("toast_bag_reshuffled"), kind="info", timeout_ms=3000)
 
     # --- Pinned roles: one fixed pack per cursor function ---
-    def _role_display_name(self, role: str) -> str:
-        """Return the translated, human-readable name for a canonical cursor role."""
-        role_keys = {
+    @staticmethod
+    def _role_translation_key(role: str) -> str:
+        """Return the explicit i18n key for a canonical cursor role."""
+        return {
             "default": "role_default",
             "help": "role_help",
             "progress": "role_progress",
@@ -3747,8 +4038,11 @@ class MainWindow(QMainWindow):
             "fleur": "role_fleur",
             "up-arrow": "role_up_arrow",
             "pointer": "role_pointer",
-        }
-        key = role_keys.get(role)
+        }.get(role, "")
+
+    def _role_display_name(self, role: str) -> str:
+        """Return the translated, human-readable name for a canonical cursor role."""
+        key = self._role_translation_key(role)
         return self.tr_key(key) if key else role
 
     def _rebuild_pin_combos(self) -> None:
@@ -3840,9 +4134,10 @@ class MainWindow(QMainWindow):
         self.tray.setToolTip(APP_NAME)
         self.tray.activated.connect(self._on_tray_activated)
 
-        self.tray_menu = QMenu()
-        act_show = QAction(f"Open {APP_NAME}", self)
+        self.tray_menu = QMenu(self)
+        act_show = QAction(self.tr_key("tray_open_app"), self)
         act_show.triggered.connect(self._restore_from_tray)
+        self.tray_show_action = act_show
 
         act_rand = QAction(self.tr_key("btn_random_now"), self)
         act_rand.triggered.connect(self.randomize)
@@ -3852,16 +4147,18 @@ class MainWindow(QMainWindow):
         act_default.triggered.connect(self.apply_default_cursor)
         self.tray_default_action = act_default
 
-        self.tray_quick_menu = QMenu("Quick Apply", self.tray_menu)
+        self.tray_quick_menu = QMenu(self.tr_key("tray_quick_apply"), self.tray_menu)
 
-        act_quit = QAction("Quit", self)
+        act_quit = QAction(self.tr_key("tray_quit"), self)
         act_quit.triggered.connect(self._quit_application)
+        self.tray_quit_action = act_quit
 
         self.tray_menu.addAction(act_show)
         self.tray_menu.addAction(act_rand)
         self.tray_menu.addAction(act_default)
         act_blz_guide = QAction(self.tr_key("blz_guide_menu"), self)
         act_blz_guide.triggered.connect(lambda _checked=False: self.show_blz_guide())
+        self.tray_blz_action = act_blz_guide
         self.tray_menu.addAction(act_blz_guide)
         self.tray_menu.addMenu(self.tray_quick_menu)
         self.tray_menu.addSeparator()
@@ -3869,6 +4166,22 @@ class MainWindow(QMainWindow):
 
         self.tray.setContextMenu(self.tray_menu)
         self.tray.show()
+
+    def _retranslate_tray_menu(self) -> None:
+        """Update tray-only actions when the interface language changes."""
+        for attribute, key in (
+            ("tray_show_action", "tray_open_app"),
+            ("tray_random_action", "btn_random_now"),
+            ("tray_default_action", "btn_default_cursor"),
+            ("tray_blz_action", "blz_guide_menu"),
+            ("tray_quit_action", "tray_quit"),
+        ):
+            action = getattr(self, attribute, None)
+            if action is not None:
+                action.setText(self.tr_key(key))
+        quick_menu = getattr(self, "tray_quick_menu", None)
+        if quick_menu is not None:
+            quick_menu.setTitle(self.tr_key("tray_quick_apply"))
 
     def _build_tray_icon(self) -> QIcon:
         if self.current_id and not getattr(self, "_default_mode", False):
@@ -4216,6 +4529,8 @@ class MainWindow(QMainWindow):
                     count=t["count"],
                 ),
             )
+            item.setData(Qt.ItemDataRole.UserRole + 12, self.tr_key("tag_active"))
+            item.setData(Qt.ItemDataRole.UserRole + 13, self.tr_key("tag_pool"))
             if is_generated_theme(t):
                 # A generated mix is an output, never another shuffle source.
                 item.setCheckState(Qt.CheckState.Unchecked)
@@ -4668,6 +4983,7 @@ class MainWindow(QMainWindow):
         old_paths: list[Path],
     ) -> None:
         """Update only the generated Mixed record, not the whole theme scan."""
+        self._cancel_thumbnail_priming()
         for old_path in old_paths:
             evict_theme_cache(old_path)
         info = load_theme_info(Path(mixed_path))
@@ -4675,6 +4991,8 @@ class MainWindow(QMainWindow):
             # Fall back to a full scan for an unusual generated layout.
             self.refresh(preview_force=True)
             return
+        for stale_path in cleanup_stale_mixed_cursor_themes(USER_THEMES, Path(mixed_path)):
+            evict_theme_cache(stale_path)
         records = [theme for theme in self.themes if not is_mixed_theme(theme)]
         records.append(info)
         self._populate_themes(records, preview_force=True)
@@ -4831,9 +5149,10 @@ class MainWindow(QMainWindow):
             self.settings["mixed_theme_id"] = mixed_id
             base_id = plan["choice"]["id"] if plan.get("choice") else ""
             record_shuffle_outcome(self.settings, mixed_id)
-            self._apply_by_id(
+            if not self._apply_by_id(
                 mixed_id, show_dialog=False, custom_base_id=base_id, defer_preview=True
-            )
+            ):
+                return False
             self._refresh_mixed_after_rotation(mixed_id, _mixed_path, old_mixed_paths)
             choice_name = mixed_id
         else:
@@ -4878,23 +5197,9 @@ class MainWindow(QMainWindow):
         self._update_status_indicator()
         self._tick_countdown()
 
-    def _on_language_selected(self) -> None:
-        """Persist language changes immediately and tell the user a restart is needed."""
-        new_lang = self.lang_combo.currentData()
-        if new_lang not in {"auto", "vi", "en"}:
-            return
-        if new_lang == self.settings.get("language", "auto"):
-            return
-
-        self.settings["language"] = new_lang
-        self.save_settings()
-        set_default_language(new_lang)
-        self.i18n.set_language(new_lang)
-        message = f"{self.tr_key('msg_saved_body')}\n{self.tr_key('msg_language_restart')}"
-        self.show_toast(message, kind="info", timeout_ms=8000)
-
     def save_preferences(self) -> None:
         old_lang = self.settings.get("language", "auto")
+        old_effective_lang = self.i18n.lang
         new_lang = self.lang_combo.currentData()
         new_hotkey = self.hotkey.text().strip() or "Ctrl+Alt+R"
         new_triggers = self._collect_triggers()
@@ -4924,6 +5229,9 @@ class MainWindow(QMainWindow):
         if triggers_changed:
             self.settings["shuffle_click_counter"] = 0
         self.save_settings()
+        set_default_language(new_lang)
+        self.i18n.set_language(new_lang)
+        language_changed = new_lang != old_lang or self.i18n.lang != old_effective_lang
         self.random_btn.setText(f"{self.tr_key('btn_random_now')} ({new_hotkey})")
 
         if self._default_mode:
@@ -4935,17 +5243,18 @@ class MainWindow(QMainWindow):
             self.shortcut.setKey(QKeySequence(self.settings["hotkey"]))
         except Exception:
             pass
-        self._update_status_indicator()
-        self._tick_countdown()
-        set_default_language(new_lang)
-        self.i18n.set_language(new_lang)
-        msg = self.tr_key("msg_saved_body")
-        if new_lang != old_lang:
-            msg += "\n" + self.tr_key("msg_language_restart")
-            QMessageBox.information(self, self.tr_key("msg_saved_title"), msg)
+
+        if language_changed:
+            self._retranslate_ui()
         else:
-            self.show_toast(f"{self.tr_key('msg_saved_title')}: {msg}", kind="success")
-        self._on_triggers_changed()
+            self._update_status_indicator()
+            self._tick_countdown()
+            self._on_triggers_changed()
+
+        msg = self.tr_key("msg_saved_body")
+        if language_changed:
+            msg += "\n" + self.tr_key("msg_language_applied")
+        self.show_toast(f"{self.tr_key('msg_saved_title')}: {msg}", kind="success")
 
     # --- Import / Rename / Delete / Export ---
     def _install_theme_dirs(
@@ -5379,6 +5688,7 @@ class MainWindow(QMainWindow):
             self.preview._inherit_enabled = bool(
                 self.settings.get("preview_inherit_parent", True)
             )
+        self._retranslate_ui()
 
     def restore_backup_archive(self) -> None:
         chosen, _filter = QFileDialog.getOpenFileName(

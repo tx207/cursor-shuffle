@@ -24,7 +24,10 @@ import sys
 sys.path.insert(0, str(ROOT))
 
 from cursor_shuffle import APP_NAME, APP_VERSION
-from cursor_shuffle.cursor_customization import generate_mixed_cursor_theme
+from cursor_shuffle.cursor_customization import (
+    cleanup_stale_mixed_cursor_themes,
+    generate_mixed_cursor_theme,
+)
 from cursor_shuffle.gnome_cursor_theme import ensure_scalable_cursor_theme
 from cursor_shuffle.i18n import Translator
 from cursor_shuffle.platform_backend import LinuxBackend
@@ -484,6 +487,58 @@ class TestCursorShuffle(unittest.TestCase):
             )
             self.assertTrue(mixed_id.startswith("CursorShuffleMixed-"))
             self.assertIn("Name=Cursor Shuffle - Pinned", (mixed_path / "index.theme").read_text(encoding="utf-8"))
+
+    def test_cleanup_stale_mixed_themes_preserves_active_pinned_and_user_themes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "icons"
+            sources: dict[str, Path] = {}
+            for name, data in (("PackA", b"A"), ("PackB", b"B")):
+                theme = root / name
+                (theme / "cursors").mkdir(parents=True)
+                (theme / "index.theme").write_text(
+                    f"[Icon Theme]\nName={name}\n", encoding="utf-8"
+                )
+                (theme / "cursors" / "default").write_bytes(data)
+                sources[name] = theme
+
+            _old_id, old_path = generate_mixed_cursor_theme(
+                sources, {"default": "PackA"}, output, display_label="Mixed"
+            )
+            _older_id, older_path = generate_mixed_cursor_theme(
+                sources,
+                {"default": "PackA", "wait": "PackB"},
+                output,
+                display_label="Mixed",
+            )
+            _pinned_id, pinned_path = generate_mixed_cursor_theme(
+                sources,
+                {"default": "PackA", "pointer": "PackB"},
+                output,
+                display_label="Pinned",
+            )
+            _current_id, current_path = generate_mixed_cursor_theme(
+                sources, {"default": "PackB"}, output, display_label="Mixed"
+            )
+
+            # A reserved-looking prefix alone must not make a user theme
+            # eligible for automatic deletion.
+            lookalike = output / "CursorShuffleMixed-user-theme"
+            (lookalike / "cursors").mkdir(parents=True)
+            (lookalike / "index.theme").write_text(
+                "[Icon Theme]\nName=My Theme\nX-CursorShuffle-Customized=true\n",
+                encoding="utf-8",
+            )
+            (lookalike / "cursors" / "default").write_bytes(b"user data")
+
+            removed = cleanup_stale_mixed_cursor_themes(output, current_path)
+
+            self.assertEqual(set(removed), {old_path.resolve(), older_path.resolve()})
+            self.assertFalse(old_path.exists())
+            self.assertFalse(older_path.exists())
+            self.assertTrue(current_path.is_dir())
+            self.assertTrue(pinned_path.is_dir())
+            self.assertTrue(lookalike.is_dir())
 
     def test_gnome_shortcut_accepts_entry_script_and_cleans_list(self) -> None:
         from cursor_shuffle import platform_backend as pb

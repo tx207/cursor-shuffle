@@ -189,12 +189,16 @@ def run_headless_cli(args: list[str]) -> int:
         assignments = plan.get("role_assignments") or {}
         applied_id = choice["id"]
         custom_base_id = ""
+        mixed_path = None
         if assignments:
             # Match the GUI's per-role path: materialise a real mixed pack
             # before handing its id to the platform backend.
             from pathlib import Path
 
-            from .cursor_customization import generate_mixed_cursor_theme
+            from .cursor_customization import (
+                cleanup_stale_mixed_cursor_themes,
+                generate_mixed_cursor_theme,
+            )
             from .randomizer import is_generated_theme
             from .xcursor import USER_THEMES
 
@@ -209,7 +213,7 @@ def run_headless_cli(args: list[str]) -> int:
                 if theme_id in by_id
             }
             try:
-                applied_id, _mixed_path = generate_mixed_cursor_theme(
+                applied_id, mixed_path = generate_mixed_cursor_theme(
                     sources, assignments, USER_THEMES, display_label="Mixed"
                 )
             except (OSError, ValueError) as exc:
@@ -224,6 +228,8 @@ def run_headless_cli(args: list[str]) -> int:
                 detail = "; ".join(errors) or "unknown error"
                 print(f"APPLY_ERROR:{detail}", file=sys.stderr)
                 return 1
+        if mixed_path is not None:
+            cleanup_stale_mixed_cursor_themes(USER_THEMES, mixed_path)
         settings["active_theme"] = applied_id
         settings["custom_cursor_base_id"] = custom_base_id
         settings["shuffle_bag"] = plan["shuffle_bag"]

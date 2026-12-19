@@ -1053,16 +1053,20 @@ class TestMixedThemeAndCursorFix(unittest.TestCase):
                 preview.resize(500, 400)
                 preview.load_theme(result.theme_path, preferred_size=16)
                 preview.show()
+                expected_names = {
+                    f"{role}{'.ani' if role == 'wait' else '.cur'}"
+                    for role in CANONICAL_ROLES
+                }
                 deadline = time.monotonic() + 5.0
                 while time.monotonic() < deadline:
                     self.app.processEvents()
-                    if len(preview._tiles) == 2 and all(
+                    if len(preview._tiles) == len(CANONICAL_ROLES) and all(
                         tile._pixmap is not None and not tile._pixmap.isNull()
                         for tile, _ in preview._tiles
                     ):
                         break
                     QTest.qWait(10)
-                self.assertEqual(set(preview._tile_cursor_names), {"default.cur", "wait.ani"})
+                self.assertEqual(set(preview._tile_cursor_names), expected_names)
                 self.assertTrue(all(tile._pixmap is not None and not tile._pixmap.isNull()
                                     for tile, _ in preview._tiles))
                 self.assertEqual(len(parse_xcursor_images(result.theme_path / "cursors" / "wait.ani", 16)), 2)
