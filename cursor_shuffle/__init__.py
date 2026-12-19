@@ -5,7 +5,7 @@ from __future__ import annotations
 APP_ID = "io.github.tx207.cursor-shuffle"
 APP_NAME = "Cursor Shuffle"
 APP_SLUG = "cursor-shuffle"
-_FALLBACK_VERSION = "1.1.1"
+_FALLBACK_VERSION = "1.1.0.1"
 # Release workflows replace this value explicitly.  Source builds must not
 # silently report an older nearby Git tag after the source has changed.
 _RELEASE_VERSION = ""

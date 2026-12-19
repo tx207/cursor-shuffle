@@ -79,6 +79,11 @@ from .archive_safe import export_theme_zip, extract_themes_safely, validate_inte
 from .backup import create_backup, inspect_backup, restore_backup
 from .distro_info import distro_label, distro_setup_key
 from .i18n import Translator, set_default_language
+from .update_checker import (
+    check_latest_release,
+    download_release_installer,
+    launch_windows_installer,
+)
 from .platform_backend import (
     GlobalMouseClickListener,
     IPC_SERVER_NAME,
@@ -1410,6 +1415,49 @@ class _BackgroundTask(QThread):
         self.succeeded.emit(result)
 
 
+class _UpdateCheckTask(QThread):
+    """Perform the GitHub release request without blocking the UI thread."""
+
+    succeeded = Signal(object)
+    failed = Signal(str)
+
+    def run(self) -> None:
+        try:
+            self.succeeded.emit(check_latest_release())
+        except Exception as exc:  # network errors should never crash the app
+            self.failed.emit(str(exc))
+
+
+class _UpdateDownloadTask(QThread):
+    """Download and verify a GitHub installer without blocking the UI."""
+
+    succeeded = Signal(object)
+    failed = Signal(str)
+    progress = Signal(int, int)
+
+    def __init__(self, asset: dict):
+        super().__init__()
+        self._asset = asset
+
+    def run(self) -> None:
+        try:
+            path = download_release_installer(
+                self._asset, progress=lambda received, total: self.progress.emit(received, total)
+            )
+            self.succeeded.emit(str(path))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+_ACTIVE_UPDATE_TASKS: set[QThread] = set()
+
+
+def _release_update_check_task(task: QThread) -> None:
+    # Keep a task alive if the main window is closed during its bounded request.
+    _ACTIVE_UPDATE_TASKS.discard(task)
+    task.deleteLater()
+
+
 class _PreviewDecodeSignals(QObject):
     # (generation, index, payload-dict, [(QImage, xhot, yhot, delay), ...])
     decoded = Signal(int, int, object, object)
@@ -2371,6 +2419,11 @@ class MainWindow(QMainWindow):
         self._next_random_ts: float = 0.0
         self._start_hidden = start_hidden
         self._compact_mode: bool | None = None
+        self._update_check_task: _UpdateCheckTask | None = None
+        self._update_download_task: _UpdateDownloadTask | None = None
+        self._update_progress_dialog: QProgressDialog | None = None
+        self._update_check_manual = False
+        self._pending_update = None
 
         self.de_name, self.display_proto = session_display_info()
         self.tray_supported, self.tray_status_msg = detect_gnome_tray_support()
@@ -2416,9 +2469,195 @@ class MainWindow(QMainWindow):
         self._blz_guide_dialog = None
         self.restore_schedule()
         QTimer.singleShot(600, self._maybe_show_blz_guide_first_run)
+        if sys.platform == "win32":
+            QTimer.singleShot(2500, lambda: self.check_for_updates(manual=False))
 
     def tr_key(self, key: str, **kwargs) -> str:
         return self.i18n.tr(key, **kwargs)
+
+    def check_for_updates(self, *, manual: bool = True) -> None:
+        """Check GitHub Releases on Windows without blocking the interface."""
+        if sys.platform != "win32":
+            return
+        if self._update_check_task is not None:
+            if manual:
+                self._update_check_manual = True
+            return
+
+        self._update_check_manual = manual
+        if hasattr(self, "check_updates_btn"):
+            self.check_updates_btn.setEnabled(False)
+        if hasattr(self, "update_status_lbl"):
+            self.update_status_lbl.setText(self.tr_key("update_checking"))
+        task = _UpdateCheckTask()
+        _ACTIVE_UPDATE_TASKS.add(task)
+        self._update_check_task = task
+        task.succeeded.connect(self._on_update_check_succeeded)
+        task.failed.connect(self._on_update_check_failed)
+        task.finished.connect(lambda task=task: _release_update_check_task(task))
+        task.finished.connect(lambda: self._finish_update_check(task))
+        task.start()
+
+    def _finish_update_check(self, task: _UpdateCheckTask) -> None:
+        if self._update_check_task is task:
+            self._update_check_task = None
+        if hasattr(self, "check_updates_btn"):
+            self.check_updates_btn.setEnabled(True)
+
+    def _on_update_check_succeeded(self, release) -> None:
+        manual = self._update_check_manual
+        self._update_check_manual = False
+        if not release:
+            if hasattr(self, "update_status_lbl"):
+                self.update_status_lbl.setText(self.tr_key("update_up_to_date"))
+            if manual:
+                QMessageBox.information(self, self.tr_key("update_dialog_title"),
+                                        self.tr_key("update_up_to_date"))
+            return
+
+        self._pending_update = release
+        if hasattr(self, "update_status_lbl"):
+            self.update_status_lbl.setText(
+                self.tr_key("update_available_status", version=release["version"])
+            )
+        if self.isVisible():
+            self._show_update_available(release)
+        elif self.tray is not None and self.tray.isVisible():
+            self.tray.showMessage(
+                self.tr_key("update_notification_title"),
+                self.tr_key("update_notification_body", version=release["version"]),
+                QSystemTrayIcon.MessageIcon.Information,
+                10000,
+            )
+        else:
+            self._show_update_available(release)
+
+    def _on_update_check_failed(self, error: str) -> None:
+        manual = self._update_check_manual
+        self._update_check_manual = False
+        if hasattr(self, "update_status_lbl"):
+            self.update_status_lbl.setText(self.tr_key("update_check_failed"))
+        if manual:
+            QMessageBox.warning(
+                self, self.tr_key("update_dialog_title"),
+                self.tr_key("update_check_failed_detail", error=error),
+            )
+
+    def _show_update_available(self, release: dict) -> None:
+        dialog = QMessageBox(self)
+        dialog.setIcon(QMessageBox.Icon.Information)
+        dialog.setWindowTitle(self.tr_key("update_dialog_title"))
+        dialog.setText(self.tr_key("update_available_body", version=release["version"]))
+        installer_asset = release.get("installer_asset")
+        if installer_asset:
+            update_now = dialog.addButton(
+                self.tr_key("update_install_now"), QMessageBox.ButtonRole.AcceptRole
+            )
+        else:
+            update_now = None
+        dialog.addButton(self.tr_key("update_later"), QMessageBox.ButtonRole.RejectRole)
+        if not installer_asset:
+            dialog.setInformativeText(self.tr_key("update_installer_unavailable"))
+        dialog.exec()
+        if update_now is not None and dialog.clickedButton() is update_now:
+            self._download_and_install_update(release)
+
+    def _offer_pending_update(self) -> None:
+        if self._pending_update:
+            self._show_update_available(self._pending_update)
+
+    def _download_and_install_update(self, release: dict) -> None:
+        asset = release.get("installer_asset")
+        if not asset:
+            QMessageBox.warning(
+                self, self.tr_key("update_dialog_title"),
+                self.tr_key("update_installer_unavailable"),
+            )
+            return
+        if self._update_download_task is not None:
+            return
+        progress = QProgressDialog(
+            self.tr_key("update_download_progress"), "", 0, 100, self
+        )
+        progress.setWindowTitle(self.tr_key("update_dialog_title"))
+        progress.setWindowModality(Qt.WindowModality.ApplicationModal)
+        progress.setCancelButton(None)
+        progress.setMinimumDuration(0)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.show()
+        self._update_progress_dialog = progress
+
+        task = _UpdateDownloadTask(asset)
+        _ACTIVE_UPDATE_TASKS.add(task)
+        self._update_download_task = task
+        task.progress.connect(self._on_update_download_progress)
+        task.succeeded.connect(self._on_update_download_succeeded)
+        task.failed.connect(self._on_update_download_failed)
+        task.finished.connect(lambda task=task: _release_update_check_task(task))
+        task.finished.connect(lambda: self._finish_update_download(task))
+        task.start()
+
+    def _on_update_download_progress(self, received: int, total: int) -> None:
+        dialog = self._update_progress_dialog
+        if dialog is None:
+            return
+        if total > 0:
+            dialog.setRange(0, total)
+            dialog.setValue(min(received, total))
+            dialog.setLabelText(
+                self.tr_key("update_download_progress_size", received=received, total=total)
+            )
+        else:
+            dialog.setRange(0, 0)
+
+    def _finish_update_download(self, task: _UpdateDownloadTask) -> None:
+        if self._update_download_task is task:
+            self._update_download_task = None
+        if self._update_progress_dialog is not None:
+            self._update_progress_dialog.close()
+            self._update_progress_dialog.deleteLater()
+            self._update_progress_dialog = None
+
+    def _on_update_download_succeeded(self, installer_path: str) -> None:
+        try:
+            app_executable = self._get_update_target_executable()
+            launch_windows_installer(installer_path, os.getpid(), app_executable)
+        except Exception as exc:
+            Path(installer_path).unlink(missing_ok=True)
+            QMessageBox.warning(
+                self, self.tr_key("update_dialog_title"),
+                self.tr_key("update_install_launch_failed", error=str(exc)),
+            )
+            return
+        if hasattr(self, "update_status_lbl"):
+            self.update_status_lbl.setText(self.tr_key("update_install_started"))
+        QTimer.singleShot(400, self._quit_application)
+
+    @staticmethod
+    def _get_update_target_executable() -> Path:
+        running_executable = Path(sys.executable)
+        if getattr(sys, "frozen", False) and running_executable.name.lower() == "cursor-shuffle.exe":
+            return running_executable.resolve()
+
+        local_app_data = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        install_dir = local_app_data / APP_NAME
+        try:
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"Software\{APP_ID}") as key:
+                configured_dir, _ = winreg.QueryValueEx(key, "InstallDir")
+            if configured_dir:
+                install_dir = Path(configured_dir)
+        except (ImportError, OSError, ValueError):
+            pass
+        return install_dir / "cursor-shuffle.exe"
+
+    def _on_update_download_failed(self, error: str) -> None:
+        QMessageBox.warning(
+            self, self.tr_key("update_dialog_title"),
+            self.tr_key("update_download_failed", error=error),
+        )
 
     def _bind_translation(self, target, key: str, *, setter: str = "setText", formatter=None):
         """Remember an explicit translation key for an already-created widget."""
@@ -2963,6 +3202,9 @@ class MainWindow(QMainWindow):
             elif cmd == "SHOW":
                 self._restore_from_tray()
                 reply = "SHOWN"
+            elif cmd == "QUIT":
+                reply = "QUIT"
+                QTimer.singleShot(250, self._quit_application)
             sock.write(reply.encode("utf-8"))
             sock.flush()
             sock.disconnectFromServer()
@@ -3660,6 +3902,17 @@ class MainWindow(QMainWindow):
         ver_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hero_vbox.addWidget(ver_pill, alignment=Qt.AlignmentFlag.AlignCenter)
 
+        self.check_updates_btn = self._translated_button("check_for_updates")
+        self.check_updates_btn.setVisible(sys.platform == "win32")
+        self.check_updates_btn.clicked.connect(lambda: self.check_for_updates(manual=True))
+        self.update_status_lbl = QLabel("")
+        self.update_status_lbl.setObjectName("mutedText")
+        self.update_status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.update_status_lbl.setWordWrap(True)
+        self.update_status_lbl.setVisible(sys.platform == "win32")
+        hero_vbox.addWidget(self.check_updates_btn, alignment=Qt.AlignmentFlag.AlignCenter)
+        hero_vbox.addWidget(self.update_status_lbl)
+
         sub_about = self._translated_label("app_subtitle")
         sub_about.setObjectName("mutedText")
         sub_about.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -4133,6 +4386,7 @@ class MainWindow(QMainWindow):
         self.tray = QSystemTrayIcon(self._build_tray_icon(), self)
         self.tray.setToolTip(APP_NAME)
         self.tray.activated.connect(self._on_tray_activated)
+        self.tray.messageClicked.connect(self._offer_pending_update)
 
         self.tray_menu = QMenu(self)
         act_show = QAction(self.tr_key("tray_open_app"), self)

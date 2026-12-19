@@ -31,7 +31,8 @@ def run_headless_cli(args: list[str]) -> int:
     Flags: ``--version/-v``, ``--status``, ``--random`` (respecting the
     clicks trigger), ``--shuffle-force``, ``--apply <id>``, ``--size <px>``,
     ``--list-triggers``, ``--set-triggers <id,id,...>``,
-    ``--set-mode <legacy-mode-id>`` (compat shim), ``--default``, ``--background`` (GUI only).
+    ``--set-mode <legacy-mode-id>`` (compat shim), ``--default``, ``--quit``
+    (gracefully close the running GUI), ``--background`` (GUI only).
     Returns -1 when the arguments mean "start the GUI".
     """
     # Fast paths that do not need a platform backend or Qt.
@@ -44,6 +45,19 @@ def run_headless_cli(args: list[str]) -> int:
         return 0
 
     backend = get_backend()
+
+    if "--quit" in args:
+        sent, _response = backend.send_ipc_command("QUIT")
+        if not sent:
+            return 0  # The GUI is not running.
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            still_running, _status = backend.send_ipc_command("STATUS")
+            if not still_running:
+                return 0
+            time.sleep(0.2)
+        print("Timed out waiting for Cursor Shuffle to close", file=sys.stderr)
+        return 1
 
     if "--default" in args:
         sent, resp = backend.send_ipc_command("DEFAULT")

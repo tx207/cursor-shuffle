@@ -25,7 +25,7 @@ Unicode True
     !define WEBSITE "https://github.com/tx207/cursor-shuffle"
 !endif
 !ifndef VERSION
-    !define VERSION "1.1.1"
+    !define VERSION "1.1.0.1"
 !endif
 !ifndef ARCH
     !define ARCH "x64"
@@ -37,6 +37,9 @@ Unicode True
 !ifndef SOURCEDIR
     !define SOURCEDIR "dist"
 !endif
+
+Var UninstallRestoreDefault
+Var UninstallShowKeepInstructions
 
 ;--------------------------------------------------------------------
 ; Basic Installer Settings
@@ -82,7 +85,7 @@ SetCompressorDictSize 32
 ; Version & Metadata (after MUI_LANGUAGE so ${LANG_ENGLISH} is defined)
 ;--------------------------------------------------------------------
 !ifndef VI_VERSION
-    !define VI_VERSION "1.1.1.0"
+    !define VI_VERSION "1.1.0.1"
 !endif
 VIProductVersion "${VI_VERSION}"
 VIFileVersion "${VI_VERSION}"
@@ -101,6 +104,17 @@ Section "Main" SecMain
     SectionIn RO
 
     CreateDirectory "$INSTDIR"
+
+    ; Keep a rollback copy of the previous PyInstaller payload until the new
+    ; files and installer sections all succeed. User data lives outside $INSTDIR.
+    SetOutPath "$TEMP"
+    Delete "$INSTDIR\cursor-shuffle.exe.previous"
+    RMDir /r "$INSTDIR\_internal.previous"
+    IfFileExists "$INSTDIR\cursor-shuffle.exe" 0 +2
+    Rename "$INSTDIR\cursor-shuffle.exe" "$INSTDIR\cursor-shuffle.exe.previous"
+    IfFileExists "$INSTDIR\_internal" 0 +2
+    Rename "$INSTDIR\_internal" "$INSTDIR\_internal.previous"
+
     SetOutPath "$INSTDIR"
     File /r "${SOURCEDIR}\*"
 
@@ -196,15 +210,77 @@ Function .onInit
 FunctionEnd
 
 Function .onInstSuccess
+    ; The new payload is fully installed; now remove the previous app version.
+    Delete "$INSTDIR\cursor-shuffle.exe.previous"
+    RMDir /r "$INSTDIR\_internal.previous"
+
     ; Refresh shell icons and shortcuts
     System::Call 'shell32.dll::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+FunctionEnd
+
+Function .onInstFailed
+    ; Remove a partial new payload and restore the old app if installation fails.
+    SetOutPath "$TEMP"
+    Delete "$INSTDIR\cursor-shuffle.exe"
+    RMDir /r "$INSTDIR\_internal"
+    IfFileExists "$INSTDIR\cursor-shuffle.exe.previous" 0 +2
+    Rename "$INSTDIR\cursor-shuffle.exe.previous" "$INSTDIR\cursor-shuffle.exe"
+    IfFileExists "$INSTDIR\_internal.previous" 0 +2
+    Rename "$INSTDIR\_internal.previous" "$INSTDIR\_internal"
 FunctionEnd
 
 ;--------------------------------------------------------------------
 ; Uninstaller
 ;--------------------------------------------------------------------
+Function un.onInit
+    SetShellVarContext current
+    StrCpy $UninstallRestoreDefault "0"
+    StrCpy $UninstallShowKeepInstructions "0"
+
+    ; Quiet uninstall keeps the current cursor by default and never prompts.
+    IfSilent unSilentUninstall
+    MessageBox MB_YESNO|MB_ICONQUESTION \
+        "Before uninstalling, restore the Windows default cursor scheme? / Khôi phục con trỏ mặc định của Windows trước khi gỡ cài đặt?$\n$\nYes / Có: restore the system default cursor. / Khôi phục con trỏ mặc định.$\nNo / Không: keep the current cursor pack; instructions will appear after uninstall. / Giữ pack hiện tại; hướng dẫn sẽ hiện sau khi gỡ." \
+        /SD IDNO IDYES unRestoreDefault IDNO unKeepCurrent
+unRestoreDefault:
+    StrCpy $UninstallRestoreDefault "1"
+    Goto unInitDone
+unKeepCurrent:
+    StrCpy $UninstallShowKeepInstructions "1"
+    Goto unInitDone
+unSilentUninstall:
+    StrCpy $UninstallRestoreDefault "0"
+unInitDone:
+FunctionEnd
+
+Function un.onUninstSuccess
+    ${If} $UninstallShowKeepInstructions == "1"
+        MessageBox MB_OK|MB_ICONINFORMATION \
+            "Your current cursor pack was kept. To restore the Windows default later: open Settings > Bluetooth & devices > Mouse > Additional mouse settings > Pointers, choose Windows Default from the Scheme list, then select Apply.$\n$\nĐã giữ cursor pack hiện tại. Để quay về mặc định Windows: mở Settings > Bluetooth & devices > Mouse > Additional mouse settings > Pointers, chọn Windows Default trong Scheme, rồi chọn Apply."
+    ${EndIf}
+FunctionEnd
+
 Section "Uninstall"
     SetShellVarContext current
+
+    ; Restore defaults only on the user's explicit choice.
+    ${If} $UninstallRestoreDefault == "1"
+        ExecWait '"$INSTDIR\cursor-shuffle.exe" --default' $0
+        ${If} $0 != 0
+            MessageBox MB_OK|MB_ICONEXCLAMATION \
+                "Windows could not restore the default cursor automatically. Restore it later from Settings > Bluetooth & devices > Mouse > Additional mouse settings > Pointers > Windows Default. / Không thể tự khôi phục con trỏ mặc định. Hãy vào Settings > Bluetooth & devices > Mouse > Additional mouse settings > Pointers > Windows Default để khôi phục."
+        ${EndIf}
+    ${EndIf}
+
+    ; Gracefully close the app before removing its executable and runtime.
+    IfFileExists "$INSTDIR\cursor-shuffle.exe" 0 unNoRunningApp
+    ExecWait '"$INSTDIR\cursor-shuffle.exe" --quit' $0
+    ${If} $0 != 0
+        MessageBox MB_OK|MB_ICONEXCLAMATION \
+            "Cursor Shuffle could not close safely. Close it manually, then run the uninstaller again. / Không thể đóng Cursor Shuffle an toàn. Hãy tự đóng ứng dụng rồi chạy lại trình gỡ cài đặt."
+        Abort
+    ${EndIf}
+unNoRunningApp:
 
     ; Remove ONLY this app's autostart entry (do NOT use DeleteRegKey on Run!)
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_ID}"

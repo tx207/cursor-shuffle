@@ -7,7 +7,7 @@
 #>
 
 param(
-    [string]$Version = "1.1.1",
+    [string]$Version = "1.1.0.1",
     [ValidateSet("x64")][string]$Arch = "x64",
     [switch]$SkipPyInstaller,
     [switch]$SkipNSIS,
@@ -26,7 +26,7 @@ if ($versionParts.Count -ge 1 -and $versionParts.Count -le 4) {
     }
     $ViVersion = ($versionParts[0..3]) -join '.'
 } else {
-    $ViVersion = "1.1.1.0"
+    $ViVersion = "1.1.0.1"
 }
 
 if ($SkipNSIS -and $SkipPortable) {

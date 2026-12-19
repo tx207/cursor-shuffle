@@ -14,7 +14,7 @@ import zipfile
 from contextlib import redirect_stdout
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
 from cursor_shuffle import APP_VERSION
@@ -48,6 +48,30 @@ def _symlink(target, link) -> None:
 
 
 class HeadlessCliTests(unittest.TestCase):
+    def test_quit_cli_waits_for_running_gui_to_stop(self) -> None:
+        backend = Mock()
+        backend.send_ipc_command.side_effect = [
+            (True, "QUIT"),
+            (True, "STATUS"),
+            (False, ""),
+        ]
+        with (
+            patch("cursor_shuffle.app.get_backend", return_value=backend),
+            patch("cursor_shuffle.app.time.sleep"),
+        ):
+            self.assertEqual(run_headless_cli(["--quit"]), 0)
+        self.assertEqual(
+            [call.args[0] for call in backend.send_ipc_command.call_args_list],
+            ["QUIT", "STATUS", "STATUS"],
+        )
+
+    def test_quit_cli_is_noop_if_gui_is_not_running(self) -> None:
+        backend = Mock()
+        backend.send_ipc_command.return_value = (False, "")
+        with patch("cursor_shuffle.app.get_backend", return_value=backend):
+            self.assertEqual(run_headless_cli(["--quit"]), 0)
+        backend.send_ipc_command.assert_called_once_with("QUIT")
+
     def test_list_triggers_does_not_construct_platform_backend(self) -> None:
         output = io.StringIO()
         with patch("cursor_shuffle.app.get_backend", side_effect=AssertionError("backend should stay lazy")):
@@ -254,10 +278,25 @@ class MetadataTests(unittest.TestCase):
         self.assertIn(f"tag: v{APP_VERSION}", flatpak)
         windows_build = (ROOT / "build-windows.ps1").read_text(encoding="utf-8")
         self.assertIn(f'[string]$Version = "{APP_VERSION}"', windows_build)
-        self.assertIn(f'$ViVersion = "{APP_VERSION}.0"', windows_build)
+        vi_version = ".".join((APP_VERSION.split(".") + ["0"] * 4)[:4])
+        self.assertIn(f'$ViVersion = "{vi_version}"', windows_build)
         installer = (ROOT / "installer.nsi").read_text(encoding="utf-8")
         self.assertIn(f'!define VERSION "{APP_VERSION}"', installer)
-        self.assertIn(f'!define VI_VERSION "{APP_VERSION}.0"', installer)
+        self.assertIn(f'!define VI_VERSION "{vi_version}"', installer)
+        self.assertIn('Delete "$INSTDIR\\cursor-shuffle.exe.previous"', installer)
+        self.assertIn('RMDir /r "$INSTDIR\\_internal.previous"', installer)
+        self.assertIn('Function .onInstFailed', installer)
+        self.assertIn('Function un.onInit', installer)
+        self.assertIn('restore the Windows default cursor scheme?', installer)
+        self.assertIn('keep the current cursor pack', installer)
+        self.assertIn('--default', installer)
+        self.assertIn('--quit', installer)
+        self.assertIn('Function un.onUninstSuccess', installer)
+        self.assertIn('Windows Default from the Scheme list', installer)
+
+        success_handler = installer.split("Function .onInstSuccess", 1)[1].split("FunctionEnd", 1)[0]
+        self.assertIn('cursor-shuffle.exe.previous', success_handler)
+        self.assertIn('_internal.previous', success_handler)
         workflow = (ROOT / ".github" / "workflows" / "release-windows.yml").read_text(encoding="utf-8")
         self.assertIn(f"default: '{APP_VERSION}'", workflow)
 

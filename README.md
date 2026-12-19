@@ -67,6 +67,7 @@
 | **System Default** | Restore the OS cursor and temporarily pause shuffle/hotkey triggers without changing the theme library |
 | **Live animated previews** | Preview animated frames and exact click hotspots before applying any theme |
 | **Portable, scriptable & bilingual** | No-admin Windows Portable ZIP, Linux AppImage, CLI with JSON `--status`, ZIP backup/restore, and English / Vietnamese UI |
+| **Windows updates** | Checks GitHub Releases in the background, downloads and verifies the official installer, then installs it directly without opening a browser |
 
 ### Windows `.cur`/`.ani` & Linux Xcursor Import
 Open **Import** → **Windows cursors (.cur / .ani)** and select a **ZIP archive**, an **extracted folder** (with or without `install.inf`), or a **single `.cur`/`.ani` file**.

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Numeric version to build (for example 1.1.1)'
+        description: 'Numeric version to build (for example 1.1.0.1)'
         required: true
-        default: '1.1.1'
+        default: '1.1.0.1'
         type: string
 
 permissions:
@@ -55,7 +55,7 @@ jobs:
           REQUESTED_VERSION: ${{ inputs.version || github.ref_name }}
         run: |
           $version = $env:REQUESTED_VERSION.TrimStart('v')
-          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+          if ($version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
             Write-Error "Invalid numeric version: $version"
             exit 1
           }
