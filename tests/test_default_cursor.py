@@ -248,7 +248,8 @@ class DefaultCursorUiTests(unittest.TestCase):
                 self.assertIn(window.tr_key("toast_default_applied"), window.toast_lbl.text())
                 self.assertFalse(window.randomize())
 
-                window.apply_selected()
+                # Exercise the same clicked(bool) signal path used by the UI.
+                window.apply_btn.click()
                 self.assertEqual(window.current_id, "Demo")
                 self.assertFalse(window._default_mode)
                 self.assertFalse(window.settings["default_mode"])
@@ -266,12 +267,23 @@ class DefaultCursorUiTests(unittest.TestCase):
                 # A backend exception while leaving Default must be reported,
                 # not escape the Qt slot and terminate the application.
                 apply.side_effect = RuntimeError("apply boom")
-                with patch.object(window, "_cursor_mappings_for", return_value={}):
-                    window.apply_selected()
+                with (
+                    patch.object(window, "_cursor_mappings_for", return_value={}),
+                    patch("cursor_shuffle.ui.QMessageBox.warning"),
+                ):
+                    window.apply_btn.click()
                 self.assertTrue(window._default_mode)
                 self.assertTrue(window.settings["default_mode"])
                 self.assertEqual(window.settings["active_theme"], "Demo")
                 self.assertIn("apply boom", window.toast_lbl.text())
+
+                # Failures elsewhere in the clicked handler are surfaced as a
+                # toast too, rather than escaping the Qt callback.
+                with patch.object(
+                    window, "_cursor_mappings_for", side_effect=RuntimeError("mapping boom")
+                ):
+                    window.apply_btn.click()
+                self.assertIn("mapping boom", window.toast_lbl.text())
             finally:
                 self._close(window)
 

@@ -4622,38 +4622,44 @@ class MainWindow(QMainWindow):
             self.show_toast(self.tr_key("toast_applied", name=theme_id), kind="success")
         return True
 
-    def apply_selected(self) -> None:
-        t = self.selected()
-        if not t:
-            return
-        if (t.get("virtual") or t["id"] == MIXED_THEME_ID) and is_mixed_theme(t):
-            # The placeholder has no on-disk theme to apply yet.  Materialise
-            # a real mixed pack first, just like the pack's Random button.
-            self.randomize_mixed(allow_default_exit=True)
-            return
-        mappings = self._cursor_mappings_for(t["id"])
-        if mappings:
-            try:
+    def apply_selected(self, *_args) -> None:
+        """Apply the selected pack without letting a Qt slot exception escape.
+
+        QPushButton.clicked includes a checked-state argument on some Qt
+        bindings.  Accept it explicitly, and report unexpected failures at
+        this UI boundary so a malformed pack or settings value cannot close
+        the application from a button callback.
+        """
+        try:
+            t = self.selected()
+            if not t:
+                return
+            if (t.get("virtual") or t["id"] == MIXED_THEME_ID) and is_mixed_theme(t):
+                # The placeholder has no on-disk theme to apply yet.  Materialise
+                # a real mixed pack first, just like the pack's Random button.
+                self.randomize_mixed(allow_default_exit=True)
+                return
+            mappings = self._cursor_mappings_for(t["id"])
+            if mappings:
                 custom_id, _custom_path = generate_custom_cursor_theme(
                     Path(t["path"]),
                     mappings,
                     USER_THEMES,
                     CONFIG_DIR / "cursor-originals",
                 )
-            except Exception as exc:
-                self.show_toast(
-                    f"{self.tr_key('theme_apply_failed')}: {exc}",
-                    kind="error",
-                    timeout_ms=7000,
+                self._apply_by_id(
+                    custom_id,
+                    show_dialog=True,
+                    custom_base_id=t["id"],
                 )
-                return
-            self._apply_by_id(
-                custom_id,
-                show_dialog=True,
-                custom_base_id=t["id"],
+            else:
+                self._apply_by_id(t["id"], show_dialog=True)
+        except Exception as exc:
+            self.show_toast(
+                f"{self.tr_key('theme_apply_failed')}: {exc}",
+                kind="error",
+                timeout_ms=7000,
             )
-        else:
-            self._apply_by_id(t["id"], show_dialog=True)
 
     def _refresh_mixed_after_rotation(
         self,
