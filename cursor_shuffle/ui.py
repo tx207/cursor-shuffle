@@ -68,6 +68,7 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QStyle,
     QStyledItemDelegate,
+    QStyleOptionSpinBox,
     QStyleOptionViewItem,
     QSystemTrayIcon,
     QVBoxLayout,
@@ -165,10 +166,44 @@ class SettingsComboBox(QComboBox):
 
 
 class SettingsSpinBox(QSpinBox):
-    """Allow page scrolling over numeric settings without changing their value."""
+    """Allow page scrolling over numeric settings and show clear +/- controls."""
 
     def wheelEvent(self, event) -> None:
         event.ignore()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+
+        option = QStyleOptionSpinBox()
+        self.initStyleOption(option)
+        style = self.style()
+        plus_rect = style.subControlRect(
+            QStyle.ComplexControl.CC_SpinBox,
+            option,
+            QStyle.SubControl.SC_SpinBoxUp,
+            self,
+        )
+        minus_rect = style.subControlRect(
+            QStyle.ComplexControl.CC_SpinBox,
+            option,
+            QStyle.SubControl.SC_SpinBoxDown,
+            self,
+        )
+
+        painter = QPainter(self)
+        color = QColor("#cbd5e1" if self.isEnabled() else "#626b79")
+        painter.setPen(QPen(color, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        half_length = 4
+        for rect, draw_vertical in ((plus_rect, True), (minus_rect, False)):
+            if not rect.isValid():
+                continue
+            center = rect.center()
+            painter.drawLine(center.x() - half_length, center.y(),
+                             center.x() + half_length, center.y())
+            if draw_vertical:
+                painter.drawLine(center.x(), center.y() - half_length,
+                                 center.x(), center.y() + half_length)
+        painter.end()
 
 
 CURSOR_FRIENDLY_NAMES: dict[str, str] = {
@@ -400,6 +435,30 @@ QLineEdit, QComboBox, QSpinBox {
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
     border: 1px solid #4c8ed9;
     background-color: #272c36;
+}
+QSpinBox::up-button, QSpinBox::down-button {
+    subcontrol-origin: border;
+    width: 25px;
+    background-color: #2a3039;
+    border-left: 1px solid #353b48;
+}
+QSpinBox::up-button {
+    subcontrol-position: right top;
+    border-top-right-radius: 7px;
+    border-bottom: 1px solid #353b48;
+}
+QSpinBox::down-button {
+    subcontrol-position: right bottom;
+    border-bottom-right-radius: 7px;
+}
+QSpinBox::up-button:hover, QSpinBox::down-button:hover {
+    background-color: #384252;
+}
+QSpinBox::up-button:pressed, QSpinBox::down-button:pressed {
+    background-color: #1e2c3e;
+}
+QSpinBox::up-arrow, QSpinBox::down-arrow {
+    image: none;
 }
 QComboBox::drop-down {
     border: none;

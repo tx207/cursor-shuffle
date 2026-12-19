@@ -682,8 +682,6 @@ def build_windows_theme(
             if native:
                 fallback_role = "default" if "default" in role_to_file else ordered_roles[0]
                 fallback_source = role_to_file[fallback_role]
-                if fallback_role != "default":
-                    warnings.append(tr("win_import_missing_default", fallback=fallback_role))
                 for role in CANONICAL_ROLES:
                     destination = cursors_dir / f"{role}{fallback_source.suffix.lower()}"
                     if role in role_to_file or destination.exists():
@@ -692,19 +690,23 @@ def build_windows_theme(
                     # missing roles inherit the fallback file and suffix.
                     shutil.copy2(fallback_source, destination)
                     copied += 1
-                    warnings.append(tr("win_import_missing_role", role=role, fallback=fallback_role))
+                    if role != "default":
+                        warnings.append(
+                            tr("win_import_missing_role", role=role, fallback=fallback_role)
+                        )
             else:
                 anchored = [role for role in CANONICAL_ROLES if (cursors_dir / role).exists()]
                 if not anchored:
                     raise ValueError(tr("win_import_no_cursor_created"))
                 fallback = "default" if "default" in anchored else anchored[0]
-                if fallback != "default":
-                    warnings.append(tr("win_import_missing_default", fallback=fallback))
                 for role in CANONICAL_ROLES:
                     link = cursors_dir / role
                     if not link.exists() and not link.is_symlink():
                         _link_or_copy(fallback, link)
-                        warnings.append(tr("win_import_missing_role", role=role, fallback=fallback))
+                        if role != "default":
+                            warnings.append(
+                                tr("win_import_missing_role", role=role, fallback=fallback)
+                            )
                 for anchor, aliases in SYMLINK_ALIASES.items():
                     if not (cursors_dir / anchor).exists():
                         continue

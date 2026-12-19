@@ -1,4 +1,4 @@
-; Cursor Shuffle NSIS Installer Script
+﻿; Cursor Shuffle NSIS Installer Script
 ; Builds a modern Windows installer with per-user installation (NSIS 3+)
 
 Unicode True
@@ -7,6 +7,8 @@ Unicode True
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
 !include "Sections.nsh"
+!include "StrFunc.nsh"
+${UnStrStr}
 
 ;--------------------------------------------------------------------
 ; Configuration
@@ -38,8 +40,10 @@ Unicode True
     !define SOURCEDIR "dist"
 !endif
 
-Var UninstallRestoreDefault
 Var UninstallShowKeepInstructions
+Var UninstallQuestion
+Var UninstallRemovalGuide
+Var UninstallKeepGuide
 
 ;--------------------------------------------------------------------
 ; Basic Installer Settings
@@ -234,43 +238,59 @@ FunctionEnd
 ;--------------------------------------------------------------------
 Function un.onInit
     SetShellVarContext current
-    StrCpy $UninstallRestoreDefault "0"
     StrCpy $UninstallShowKeepInstructions "0"
 
-    ; Quiet uninstall keeps the current cursor by default and never prompts.
-    IfSilent unSilentUninstall
+    ; Read the language selected in Automation from the app's JSON settings.
+    ; Missing/unreadable settings, including the default "auto", use English.
+    IfFileExists "$APPDATA\cursor-shuffle\settings.json" 0 unSetEnglish
+    ClearErrors
+    FileOpen $0 "$APPDATA\cursor-shuffle\settings.json" r
+    IfErrors unSetEnglish
+unReadLanguage:
+    ClearErrors
+    FileRead $0 $1
+    IfErrors unLanguageFileDone
+    ${UnStrStr} $2 $1 '"language": "vi"'
+    StrCmp $2 "" unReadLanguage
+    FileClose $0
+    Goto unSetVietnamese
+unLanguageFileDone:
+    FileClose $0
+    Goto unSetEnglish
+unSetVietnamese:
+    StrCpy $UninstallQuestion "Mở cài đặt Chuột của Windows để bỏ con trỏ tùy chỉnh trước khi gỡ ứng dụng?$\n$\nCó: Chọn Windows Default rồi Apply trong Pointers.$\nKhông: Giữ con trỏ hiện tại; hướng dẫn sẽ hiện sau khi gỡ ứng dụng."
+    StrCpy $UninstallRemovalGuide "Cài đặt Chuột của Windows đã mở. Chọn Additional mouse settings > Pointers > Windows Default, rồi chọn Apply. Nhấn OK để tiếp tục gỡ ứng dụng."
+    StrCpy $UninstallKeepGuide "Đã giữ con trỏ tùy chỉnh hiện tại. Để bỏ nó sau, mở Settings > Bluetooth & devices > Mouse > Additional mouse settings > Pointers, chọn Windows Default trong Scheme, rồi chọn Apply."
+    Goto unLanguageReady
+unSetEnglish:
+    StrCpy $UninstallQuestion "Open Windows Mouse settings to remove the custom cursor before uninstalling?$\n$\nYes: Select Windows Default and Apply in Pointers.$\nNo: Keep the current cursor; instructions will appear after uninstall."
+    StrCpy $UninstallRemovalGuide "Windows Mouse settings is open. Choose Additional mouse settings > Pointers > Windows Default, then select Apply. Click OK to continue uninstalling."
+    StrCpy $UninstallKeepGuide "Your current custom cursor was kept. To remove it later, open Settings > Bluetooth & devices > Mouse > Additional mouse settings > Pointers, choose Windows Default from the Scheme list, then select Apply."
+unLanguageReady:
+    ; Quiet uninstall keeps the custom cursor and never opens UI.
+    IfSilent unInitDone
+    ; The app cannot access protected system cursor files. Let Windows Settings
+    ; switch the per-user scheme without requesting administrator privileges.
     MessageBox MB_YESNO|MB_ICONQUESTION \
-        "Before uninstalling, restore the Windows default cursor scheme? / Khôi phục con trỏ mặc định của Windows trước khi gỡ cài đặt?$\n$\nYes / Có: restore the system default cursor. / Khôi phục con trỏ mặc định.$\nNo / Không: keep the current cursor pack; instructions will appear after uninstall. / Giữ pack hiện tại; hướng dẫn sẽ hiện sau khi gỡ." \
-        /SD IDNO IDYES unRestoreDefault IDNO unKeepCurrent
-unRestoreDefault:
-    StrCpy $UninstallRestoreDefault "1"
+        "$UninstallQuestion" /SD IDNO IDYES unRemoveCustomCursor IDNO unKeepCurrent
+unRemoveCustomCursor:
+    ExecShell "open" "ms-settings:mouse"
+    MessageBox MB_OK|MB_ICONINFORMATION "$UninstallRemovalGuide"
     Goto unInitDone
 unKeepCurrent:
     StrCpy $UninstallShowKeepInstructions "1"
-    Goto unInitDone
-unSilentUninstall:
-    StrCpy $UninstallRestoreDefault "0"
 unInitDone:
 FunctionEnd
 
 Function un.onUninstSuccess
     ${If} $UninstallShowKeepInstructions == "1"
-        MessageBox MB_OK|MB_ICONINFORMATION \
-            "Your current cursor pack was kept. To restore the Windows default later: open Settings > Bluetooth & devices > Mouse > Additional mouse settings > Pointers, choose Windows Default from the Scheme list, then select Apply.$\n$\nĐã giữ cursor pack hiện tại. Để quay về mặc định Windows: mở Settings > Bluetooth & devices > Mouse > Additional mouse settings > Pointers, chọn Windows Default trong Scheme, rồi chọn Apply."
+        MessageBox MB_OK|MB_ICONINFORMATION "$UninstallKeepGuide"
     ${EndIf}
 FunctionEnd
 
 Section "Uninstall"
     SetShellVarContext current
 
-    ; Restore defaults only on the user's explicit choice.
-    ${If} $UninstallRestoreDefault == "1"
-        ExecWait '"$INSTDIR\cursor-shuffle.exe" --default' $0
-        ${If} $0 != 0
-            MessageBox MB_OK|MB_ICONEXCLAMATION \
-                "Windows could not restore the default cursor automatically. Restore it later from Settings > Bluetooth & devices > Mouse > Additional mouse settings > Pointers > Windows Default. / Không thể tự khôi phục con trỏ mặc định. Hãy vào Settings > Bluetooth & devices > Mouse > Additional mouse settings > Pointers > Windows Default để khôi phục."
-        ${EndIf}
-    ${EndIf}
 
     ; Gracefully close the app before removing its executable and runtime.
     IfFileExists "$INSTDIR\cursor-shuffle.exe" 0 unNoRunningApp

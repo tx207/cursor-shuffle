@@ -42,11 +42,6 @@
         <p>Add direct Windows update downloads and automatic installation from GitHub Releases.</p>
       </description>
     </release>
-    <release version="1.1.1" date="2026-12-19">
-      <description>
-        <p>Fix Windows CUR/ANI previews and language settings; prevent accidental changes while scrolling through settings.</p>
-      </description>
-    </release>
     <release version="1.1.0" date="2026-12-18">
       <description>
         <p>Native Windows cursor themes, asynchronous CUR/ANI/Xcursor previews, reliable triggers, safe backup/restore, and reproducible Windows packaging.</p>

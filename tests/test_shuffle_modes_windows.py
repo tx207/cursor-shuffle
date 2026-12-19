@@ -644,6 +644,29 @@ class TestWindowsCursorImport(unittest.TestCase):
             frames = wc_module.parse_windows_cursor(result.theme_path / "cursors" / "wait.ani", 16)
             self.assertEqual(len(frames), 2)
 
+    def test_import_silently_fills_a_missing_default_cursor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "pack"
+            src.mkdir()
+            make_dib_cur(src / "Hand.cur")
+            fake = make_fake_win2xcur(root / "bin")
+
+            for native in (True, False):
+                with self.subTest(native=native), patch.object(
+                    wc_module, "find_win2xcur", return_value=fake
+                ):
+                    result = build_windows_theme(
+                        src, root / f"icons-{native}", native=native
+                    )
+                cursors = result.theme_path / "cursors"
+                self.assertTrue(list(cursors.glob("default*")))
+                self.assertTrue(result.warnings)  # Other missing roles are still reported.
+                self.assertFalse(
+                    any("default" in warning.lower() for warning in result.warnings),
+                    result.warnings,
+                )
+
     def test_install_inf_strings_section_at_bottom(self):
         # Real-world INF layout: [Strings] comes AFTER the registry entries
         # that reference %VAR%s. The parser must resolve them regardless.

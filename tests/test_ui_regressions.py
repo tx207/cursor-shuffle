@@ -11,9 +11,17 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QCursor, QIcon, QImage, QPixmap, QWheelEvent
+from PySide6.QtGui import QColor, QCursor, QIcon, QImage, QPainter, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFormLayout, QLabel, QPushButton, QSystemTrayIcon
+from PySide6.QtWidgets import (
+    QApplication,
+    QFormLayout,
+    QLabel,
+    QPushButton,
+    QStyle,
+    QStyleOptionSpinBox,
+    QSystemTrayIcon,
+)
 
 from cursor_shuffle.i18n import Translator
 from cursor_shuffle.ui import (
@@ -31,6 +39,36 @@ class UiRegressionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_spinbox_step_buttons_render_plus_and_minus(self) -> None:
+        spin = SettingsSpinBox()
+        spin.setStyleSheet(CURSOR_SHUFFLE_STYLESHEET)
+        spin.setRange(0, 10)
+        spin.setValue(5)
+        spin.resize(150, 48)
+        spin.show()
+        self.app.processEvents()
+        try:
+            image = QImage(spin.size(), QImage.Format.Format_ARGB32)
+            image.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(image)
+            spin.render(painter, QPoint(0, 0))
+            painter.end()
+
+            option = QStyleOptionSpinBox()
+            spin.initStyleOption(option)
+            expected_glyph_color = QColor("#cbd5e1")
+            for subcontrol in (
+                QStyle.SubControl.SC_SpinBoxUp,
+                QStyle.SubControl.SC_SpinBoxDown,
+            ):
+                rect = spin.style().subControlRect(
+                    QStyle.ComplexControl.CC_SpinBox, option, subcontrol, spin
+                )
+                self.assertTrue(rect.isValid())
+                self.assertEqual(image.pixelColor(rect.center()), expected_glyph_color)
+        finally:
+            spin.close()
 
     def test_settings_controls_ignore_wheel_but_keep_keyboard_selection(self) -> None:
         combo = SettingsComboBox()
