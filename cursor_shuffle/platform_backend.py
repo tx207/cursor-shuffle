@@ -306,6 +306,154 @@ class LinuxBackend:
         os.environ["XCURSOR_SIZE"] = str(int(size))
         return ok_any, errors
 
+    @staticmethod
+    def _remove_ini_keys(target: Path, section_header: str, keys: tuple[str, ...]) -> None:
+        if not target.exists():
+            return
+        lines = target.read_text(errors="replace").splitlines()
+        if section_header not in lines:
+            return
+        index = lines.index(section_header) + 1
+        changed = False
+        while index < len(lines) and not lines[index].startswith("["):
+            key = lines[index].split("=", 1)[0].strip()
+            if key in keys:
+                lines.pop(index)
+                changed = True
+            else:
+                index += 1
+        if changed:
+            target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def reset_to_default(self, size: int = 24) -> tuple[bool, list[str]]:
+        """Remove the cursor overrides written by ``apply_theme``."""
+        errors: list[str] = []
+        env = self.desktop_environment()
+        config_root = self.XDG_CONFIG_HOME
+        is_kde = "kde" in env or "plasma" in env
+        is_xfce = "xfce" in env
+
+        def run_reset(args: list[str], label: str, *, ignore_missing: bool = False) -> None:
+            ok, message = self.run(args)
+            if ok:
+                return
+            lowered = message.lower()
+            if ignore_missing and ("does not exist" in lowered or "not exist" in lowered):
+                return
+            errors.append(f"{label}: {message or tr('default_reset_unknown_error')}")
+
+        if any(de in env for de in ("gnome", "cinnamon", "mate")) or shutil.which("gsettings"):
+            if IS_FLATPAK and shutil.which("dconf"):
+                run_reset(
+                    ["dconf", "reset", "/org/gnome/desktop/interface/cursor-theme"],
+                    "dconf theme",
+                )
+                run_reset(
+                    ["dconf", "reset", "/org/gnome/desktop/interface/cursor-size"],
+                    "dconf size",
+                )
+            else:
+                run_reset(
+                    ["gsettings", "reset", "org.gnome.desktop.interface", "cursor-theme"],
+                    "gsettings theme",
+                )
+                run_reset(
+                    ["gsettings", "reset", "org.gnome.desktop.interface", "cursor-size"],
+                    "gsettings size",
+                )
+
+        for gtk_ver in ("gtk-3.0", "gtk-4.0"):
+            try:
+                self._remove_ini_keys(
+                    config_root / gtk_ver / "settings.ini",
+                    "[Settings]",
+                    ("gtk-cursor-theme-name", "gtk-cursor-theme-size"),
+                )
+            except OSError as exc:
+                errors.append(f"{gtk_ver}: {exc}")
+
+        if is_xfce or shutil.which("xfconf-query"):
+            if IS_FLATPAK:
+                errors.append(tr("backend_flatpak_unsupported", de="XFCE"))
+            else:
+                for prop in ("/Gtk/CursorThemeName", "/Gtk/CursorThemeSize"):
+                    run_reset(
+                        ["xfconf-query", "-c", "xsettings", "-p", prop, "-r"],
+                        f"xfconf {prop}",
+                        ignore_missing=True,
+                    )
+
+        if is_kde or shutil.which("plasma-apply-cursortheme"):
+            if IS_FLATPAK:
+                errors.append(tr("backend_flatpak_unsupported", de="KDE Plasma"))
+            else:
+                if shutil.which("plasma-apply-cursortheme"):
+                    run_reset(
+                        ["plasma-apply-cursortheme", "default", "-s", str(int(size))],
+                        "KDE Plasma",
+                    )
+                try:
+                    self._remove_ini_keys(
+                        config_root / "kcminputrc",
+                        "[Mouse]",
+                        ("cursorTheme", "cursorSize"),
+                    )
+                except OSError as exc:
+                    errors.append(f"KDE config: {exc}")
+                for qdbus_bin in ("qdbus6", "qdbus"):
+                    if shutil.which(qdbus_bin):
+                        self.run([qdbus_bin, "org.kde.KWin", "/KWin", "reconfigure"])
+                        break
+
+        if shutil.which("hyprctl") and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            if IS_FLATPAK:
+                errors.append(tr("backend_flatpak_unsupported", de="Hyprland"))
+            else:
+                run_reset(
+                    ["hyprctl", "setcursor", "default", str(int(size))],
+                    "hyprctl",
+                )
+
+        default_roots = [self.XDG_DATA_HOME / "icons"]
+        if not IS_FLATPAK:
+            for base_dir in get_user_theme_dirs():
+                if base_dir not in default_roots:
+                    default_roots.append(base_dir)
+        for base_dir in default_roots:
+            try:
+                self._remove_ini_keys(
+                    base_dir / "default" / "index.theme",
+                    "[Icon Theme]",
+                    ("Inherits",),
+                )
+            except OSError as exc:
+                errors.append(f"{base_dir}/default: {exc}")
+
+        if not IS_FLATPAK:
+            xr = self.HOME / ".Xresources"
+            try:
+                if xr.exists():
+                    old_lines = xr.read_text(errors="replace").splitlines()
+                    rows = [
+                        line
+                        for line in old_lines
+                        if not line.startswith(
+                            ("Xcursor.theme:", "Xcursor.size:", "Xcursor.theme=", "Xcursor.size=")
+                        )
+                    ]
+                    if rows != old_lines:
+                        xr.write_text("\n".join(rows) + "\n", encoding="utf-8")
+                        if shutil.which("xrdb") and os.environ.get("DISPLAY"):
+                            # -merge would retain the old Xcursor values in the
+                            # server; -load applies the filtered resource file.
+                            self.run(["xrdb", "-load", str(xr)])
+            except OSError as exc:
+                errors.append(f"Xresources: {exc}")
+
+        os.environ.pop("XCURSOR_THEME", None)
+        os.environ.pop("XCURSOR_SIZE", None)
+        return not errors, errors
+
     def build_cli_command(self, args: str = "--random", entry_script: Path | None = None) -> str:
         """Return safe executable CLI command string for Flatpak, frozen, or native Python."""
         if IS_FLATPAK:
@@ -714,6 +862,10 @@ def _backend():
 
 def apply_theme(theme_id: str, size: int) -> tuple[bool, list[str]]:
     return _backend().apply_theme(theme_id, size)
+
+
+def reset_to_default(size: int = 24) -> tuple[bool, list[str]]:
+    return _backend().reset_to_default(size)
 
 
 def build_cli_command(args: str, entry_script: Path | None = None) -> str:

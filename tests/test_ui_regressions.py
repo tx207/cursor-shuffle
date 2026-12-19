@@ -1,18 +1,28 @@
 """Regression tests for tray and preview widget lifecycle (release UI)."""
 from __future__ import annotations
 
+import struct
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QIcon, QImage, QPixmap
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtGui import QCursor, QIcon, QImage, QPixmap
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QSystemTrayIcon
 
 from cursor_shuffle.i18n import Translator
-from cursor_shuffle.ui import CursorPreviewWidget, MainWindow
+from cursor_shuffle.ui import (
+    CURSOR_SHUFFLE_STYLESHEET,
+    CursorPreviewWidget,
+    MainWindow,
+    MissingCursorImportDialog,
+    VS_THEMES_VIVIAN_URL,
+)
 
 
 class UiRegressionTests(unittest.TestCase):
@@ -126,6 +136,113 @@ class UiRegressionTests(unittest.TestCase):
             window.close()
             window.deleteLater()
 
+    def test_mixed_pack_is_pinned_and_has_random_action(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            records = []
+            for name in ("PackA", "PackB"):
+                theme = root / name
+                (theme / "cursors").mkdir(parents=True)
+                (theme / "index.theme").write_text(f"[Icon Theme]\nName={name}\n", encoding="utf-8")
+                (theme / "cursors" / "default").write_bytes(b"cursor")
+                records.append({
+                    "id": name,
+                    "name": name,
+                    "user": True,
+                    "count": 1,
+                    "path": str(theme),
+                })
+            stub_settings = {
+                "random_included_initialized": True,
+                "random_included": ["PackA", "PackB"],
+                "language": "en",
+                "hotkey": "",
+            }
+            with (
+                patch("cursor_shuffle.ui.load_settings_file", return_value=dict(stub_settings)),
+                patch("cursor_shuffle.ui.save_settings_file"),
+                patch.object(MainWindow, "refresh", lambda self, *args, **kwargs: None),
+            ):
+                window = MainWindow(start_hidden=True)
+            try:
+                window._populate_themes(records)
+                self.assertEqual(window.themes[0]["id"], "CursorShuffleMixed")
+                self.assertEqual(
+                    window.list.item(0).data(Qt.ItemDataRole.UserRole + 7), "MIXED"
+                )
+                translator = Translator("en")
+                mixed_item = window.list.item(0)
+                self.assertEqual(
+                    mixed_item.data(Qt.ItemDataRole.UserRole + 11),
+                    translator.tr("summary_count", count=0),
+                )
+                self.assertIn(translator.tr("tag_mixed"), mixed_item.toolTip())
+                self.assertNotIn("App feature", mixed_item.toolTip())
+                self.assertNotIn("Tính năng của app", mixed_item.toolTip())
+                window.list.setCurrentRow(0)
+                window.show_details(window.list.currentItem())
+                self.assertEqual(window.info.text(), translator.tr("mixed_pack_hint"))
+                self.assertNotIn("App feature", window.info.text())
+                self.assertNotIn("Tính năng của app", window.info.text())
+                self.assertTrue(window.preview.isHidden())
+                self.assertTrue(window.size_card.isHidden())
+                self.assertTrue(window.random_btn.isHidden())
+                self.assertTrue(window.apply_btn.isHidden())
+                self.assertTrue(window.library_summary_lbl.isHidden())
+                self.assertTrue(window.btn_pack_info.isHidden())
+                for button in (window.btn_open_dir, window.btn_rename, window.btn_export, window.btn_delete):
+                    self.assertTrue(button.isHidden())
+                self.assertFalse(mixed_item.flags() & Qt.ItemFlag.ItemIsUserCheckable)
+                window.source_filter.setCurrentIndex(1)  # User
+                window.filter_themes("")
+                self.assertTrue(mixed_item.isHidden())
+                window.source_filter.setCurrentIndex(0)  # All
+                window.filter_themes("")
+                window.list.setCurrentRow(0)
+                self.assertEqual(
+                    window.list.item(1).data(Qt.ItemDataRole.UserRole + 8), "MISSING"
+                )
+                self.assertFalse(window.btn_mixed_random.isHidden())
+                self.assertTrue(window.btn_mixed_random.isEnabled())
+                window.list.setCurrentRow(1)
+                self.assertTrue(window.btn_mixed_random.isHidden())
+                self.assertFalse(window.preview.isHidden())
+                self.assertFalse(window.size_card.isHidden())
+                self.assertFalse(window.random_btn.isHidden())
+                self.assertFalse(window.apply_btn.isHidden())
+                self.assertFalse(window.library_summary_lbl.isHidden())
+                self.assertFalse(window.btn_pack_info.isHidden())
+                for button in (window.btn_open_dir, window.btn_rename, window.btn_export, window.btn_delete):
+                    self.assertFalse(button.isHidden())
+            finally:
+                window.close()
+                window.deleteLater()
+
+    def test_quick_add_card_is_not_present(self) -> None:
+        settings = {
+            "random_included_initialized": True,
+            "language": "en",
+            "hotkey": "",
+            "blz_guide_seen": True,
+        }
+        with (
+            patch("cursor_shuffle.ui.load_settings_file", return_value=dict(settings)),
+            patch("cursor_shuffle.ui.save_settings_file"),
+            patch.object(MainWindow, "refresh", lambda self, *args, **kwargs: None),
+        ):
+            window = MainWindow(start_hidden=True)
+        try:
+            translator = Translator("en")
+            labels = [label.text() for label in window.findChildren(QLabel)]
+            buttons = [button.text() for button in window.findChildren(QPushButton)]
+            self.assertNotIn(translator.tr("library_quick_add"), labels)
+            self.assertNotIn(translator.tr("library_quick_kofi"), buttons)
+            self.assertNotIn(translator.tr("library_quick_zip"), buttons)
+        finally:
+            window._quitting = True
+            window.close()
+            window.deleteLater()
+
     def test_preview_load_populates_tiles_and_clear_releases(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             theme = Path(tmp) / "Demo"
@@ -146,6 +263,535 @@ class UiRegressionTests(unittest.TestCase):
             self.assertEqual(preview._preview_grid.count(), 0)
             self.assertFalse(preview._anim_timer.isActive())
             preview.close()
+
+    def test_preview_compact_density_rewraps_tiles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            theme = Path(tmp) / "Demo"
+            (theme / "cursors").mkdir(parents=True)
+            (theme / "index.theme").write_text("[Icon Theme]\nName=Demo\n", encoding="utf-8")
+            for name in ("default", "left_ptr", "hand2", "crosshair", "text", "wait", "help", "not-allowed"):
+                (theme / "cursors" / name).write_bytes(b"not a real cursor")
+
+            preview = CursorPreviewWidget(Translator("en"), inherit_enabled=False)
+            try:
+                preview.load_theme(theme, preferred_size=16, blocking=True)
+                self.assertIsNotNone(preview._preview_grid.itemAtPosition(0, 5))
+
+                preview.set_compact_density(True)
+                self.assertEqual(preview.minimumHeight(), 250)
+                self.assertIsNone(preview._preview_grid.itemAtPosition(0, 4))
+                self.assertIsNotNone(preview._preview_grid.itemAtPosition(1, 0))
+
+                preview.set_compact_density(False)
+                self.assertEqual(preview.minimumHeight(), 280)
+                self.assertIsNotNone(preview._preview_grid.itemAtPosition(0, 5))
+            finally:
+                preview.close()
+                preview.deleteLater()
+
+    def test_details_panel_is_concise_while_pack_info_keeps_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            theme_path = Path(tmp) / "Demo"
+            theme_path.mkdir()
+            record = {
+                "id": "Demo",
+                "name": "Demo pack",
+                "user": True,
+                "count": 3,
+                "path": str(theme_path),
+                "comment": "Demo comment",
+                "inherits": "Parent pack",
+                "missing": False,
+                "missing_roles": [],
+            }
+            settings = {
+                "random_included_initialized": True,
+                "language": "en",
+                "hotkey": "",
+                "blz_guide_seen": True,
+            }
+            with (
+                patch("cursor_shuffle.ui.load_settings_file", return_value=dict(settings)),
+                patch("cursor_shuffle.ui.save_settings_file"),
+                patch.object(MainWindow, "refresh", lambda self, *args, **kwargs: None),
+            ):
+                window = MainWindow(start_hidden=True)
+            try:
+                with patch.object(window.preview, "load_theme"):
+                    window._populate_themes([record])
+                    row = next(
+                        index
+                        for index in range(window.list.count())
+                        if window.list.item(index).data(Qt.ItemDataRole.UserRole) == "Demo"
+                    )
+                    window.list.setCurrentRow(row)
+                    window.show_details(window.list.currentItem())
+
+                translator = Translator("en")
+                self.assertEqual(
+                    window.info.text(),
+                    translator.tr("summary_short", kind=translator.tr("kind_user"), count=3),
+                )
+                self.assertNotIn(str(theme_path), window.info.text())
+                self.assertNotIn("Parent pack", window.info.text())
+
+                with patch("cursor_shuffle.ui.QMessageBox.information") as information:
+                    window._show_pack_details_dialog()
+                full_details = information.call_args.args[2]
+                self.assertIn("Demo", full_details)
+                self.assertIn(str(theme_path), full_details)
+                self.assertIn("3", full_details)
+                self.assertIn("Parent pack", full_details)
+                self.assertIn(translator.tr("kind_user"), full_details)
+            finally:
+                window._quitting = True
+                window.close()
+                window.deleteLater()
+
+    def test_missing_import_dialog_collapses_log_and_links_vivian(self) -> None:
+        for language in ("en", "vi"):
+            translator = Translator(language)
+            dialog = MissingCursorImportDialog(
+                i18n=translator,
+                pack_name="BLZ Demo",
+                warnings=["Role help missing", "Role wait missing"],
+            )
+            try:
+                self.assertTrue(dialog.log_edit.isHidden())
+                self.assertEqual(dialog.windowTitle(), translator.tr("missing_import_title"))
+                self.assertNotIn("BLZ Demo", [label.text() for label in dialog.findChildren(QLabel)])
+                self.assertIn(translator.tr("missing_import_trial_note"), dialog.vivian_link.text())
+                self.assertIn(VS_THEMES_VIVIAN_URL, dialog.vivian_link.text())
+                self.assertEqual(dialog.vivian_link.toolTip(), VS_THEMES_VIVIAN_URL)
+                self.assertIn("Role help missing", dialog.log_edit.toPlainText())
+
+                dialog.details_button.setChecked(True)
+                self.assertFalse(dialog.log_edit.isHidden())
+                self.assertEqual(
+                    dialog.details_button.text(),
+                    translator.tr("missing_import_hide_log"),
+                )
+                dialog.details_button.setChecked(False)
+                self.assertTrue(dialog.log_edit.isHidden())
+            finally:
+                dialog.close()
+                dialog.deleteLater()
+
+
+def _write_solid_xcursor(path: Path, pixel: bytes) -> None:
+    """Write a tiny valid Xcursor with a solid, easy-to-identify color."""
+    header = struct.pack("<4sIII", b"Xcur", 16, 0x10000, 1)
+    toc = struct.pack("<III", 0xFFFD0002, 16, 28)
+    chunk = struct.pack("<IIIIIIIII", 36, 0xFFFD0002, 16, 1, 16, 16, 0, 0, 50)
+    path.write_bytes(header + toc + chunk + pixel * (16 * 16))
+
+
+class MixedRotationPreviewTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _wait_for_preview_color(self, window: MainWindow, path: Path, color: str) -> None:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            self.app.processEvents()
+            if window.preview._current_theme_path == path and "default" in window.preview._tile_cursor_names:
+                index = window.preview._tile_cursor_names.index("default")
+                pixmap = window.preview._tiles[index][0]._pixmap
+                if pixmap is not None and not pixmap.isNull():
+                    if pixmap.toImage().pixelColor(8, 8).name() == color:
+                        return
+            QTest.qWait(10)
+        self.fail(f"preview did not display {color} for {path}")
+
+    def test_due_mixed_rotation_updates_same_row_and_displayed_preview(self) -> None:
+        from cursor_shuffle.cursor_customization import generate_mixed_cursor_theme
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            output = root / "generated"
+            source_paths = {}
+            for name, pixel in (("PackA", b"\x00\x00\xff\xff"), ("PackB", b"\x00\xff\x00\xff")):
+                theme = root / name
+                (theme / "cursors").mkdir(parents=True)
+                (theme / "index.theme").write_text(f"[Icon Theme]\nName={name}\n", encoding="utf-8")
+                for role in ("default", "pointer", "wait", "text", "fleur"):
+                    _write_solid_xcursor(theme / "cursors" / role, pixel)
+                source_paths[name] = theme
+
+            old_id, old_path = generate_mixed_cursor_theme(
+                source_paths,
+                {"default": "PackA", "pointer": "PackA"},
+                output,
+                display_label="Mixed",
+            )
+            records = [
+                {
+                    "id": old_id,
+                    "name": "Cursor Shuffle - Mixed",
+                    "user": True,
+                    "count": 5,
+                    "path": str(old_path),
+                    "comment": "",
+                    "inherits": "PackA",
+                    "missing": False,
+                    "missing_roles": [],
+                },
+                *[
+                    {
+                        "id": name,
+                        "name": name,
+                        "user": True,
+                        "count": 5,
+                        "path": str(path),
+                        "comment": "",
+                        "inherits": "",
+                        "missing": False,
+                        "missing_roles": [],
+                    }
+                    for name, path in source_paths.items()
+                ],
+            ]
+            settings = {
+                "active_theme": old_id,
+                "mixed_theme_id": old_id,
+                "random_included_initialized": True,
+                "random_included": ["PackA", "PackB"],
+                "language": "en",
+                "hotkey": "",
+                "blz_guide_seen": True,
+                "shuffle_triggers": [],
+            }
+            with (
+                patch("cursor_shuffle.ui.load_settings_file", return_value=dict(settings)),
+                patch("cursor_shuffle.ui.save_settings_file"),
+                patch.object(MainWindow, "refresh", lambda self, *args, **kwargs: None),
+            ):
+                window = MainWindow(start_hidden=True)
+            try:
+                with (
+                    patch("cursor_shuffle.ui.USER_THEMES", output),
+                    patch("cursor_shuffle.ui.apply_theme", return_value=(True, [])),
+                    patch.object(window, "_prime_thumbnails_async"),
+                ):
+                    window._populate_themes(records)
+                    window.show()
+                    self.assertEqual(window.list.currentRow(), 0)
+                    self._wait_for_preview_color(window, old_path, "#ff0000")
+
+                    new_plan = {
+                        "pool_size": 2,
+                        "reason": "",
+                        "triggered": True,
+                        "shuffle_bag": [],
+                        "role_bags": {},
+                        "click_counter": 0,
+                        "choice": {"id": "PackA", "name": "PackA"},
+                        "role_assignments": {"default": "PackB", "pointer": "PackB"},
+                    }
+                    with (
+                        patch("cursor_shuffle.ui.plan_shuffle", return_value=new_plan),
+                        patch.object(window, "refresh", wraps=window.refresh) as refresh_library,
+                    ):
+                        self.assertTrue(window.randomize(trigger="timer"))
+                        refresh_library.assert_not_called()
+
+                    new_id = window.current_id
+                    new_path = Path(window.selected()["path"])
+                    self.assertNotEqual(new_id, old_id)
+                    self.assertEqual(window.list.currentRow(), 0)
+                    self.assertEqual(window.selected()["id"], new_id)
+                    self._wait_for_preview_color(window, new_path, "#00ff00")
+
+                    # A normal pack can also remain on the same row.  Deferring
+                    # the row signal must not skip its mandatory preview reload.
+                    window.list.setCurrentRow(1)
+                    self._wait_for_preview_color(window, source_paths["PackA"], "#ff0000")
+                    normal_plan = {
+                        "pool_size": 2,
+                        "reason": "",
+                        "triggered": True,
+                        "shuffle_bag": [],
+                        "role_bags": {},
+                        "click_counter": 0,
+                        "choice": {"id": "PackA", "name": "PackA"},
+                    }
+                    with (
+                        patch("cursor_shuffle.ui.plan_shuffle", return_value=normal_plan),
+                        patch.object(window.preview, "load_theme", wraps=window.preview.load_theme) as load_theme,
+                    ):
+                        self.assertTrue(window.randomize(trigger="timer"))
+                        self.assertEqual(window.list.currentRow(), 1)
+                        self.assertEqual(window.current_id, "PackA")
+                        self.assertTrue(
+                            any(call.kwargs.get("force") for call in load_theme.call_args_list)
+                        )
+                    self._wait_for_preview_color(window, source_paths["PackA"], "#ff0000")
+            finally:
+                window._quitting = True
+                window.preview.shutdown()
+                window.close()
+                window.deleteLater()
+                self.app.processEvents()
+
+
+class PreviewLifecycleAndDelegateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_preview_dedupes_load_and_suspend_cancels_workers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            theme = Path(tmp) / "Demo"
+            (theme / "cursors").mkdir(parents=True)
+            (theme / "index.theme").write_text("[Icon Theme]\nName=Demo\n", encoding="utf-8")
+            _write_solid_xcursor(theme / "cursors" / "default", b"\x00\x00\xff\xff")
+            preview = CursorPreviewWidget(Translator("en"), inherit_enabled=False)
+            try:
+                preview.load_theme(theme, 16, blocking=True)
+                with patch.object(preview, "_load_tile_cursor", wraps=preview._load_tile_cursor) as loader:
+                    preview.load_theme(theme, 16, blocking=True)
+                    self.assertEqual(loader.call_count, 0)
+                    preview.load_theme(theme, 16, blocking=True, force=True)
+                    self.assertEqual(loader.call_count, 1)
+
+                preview.load_theme(theme, 16)
+                cancel_event = preview._decode_cancel_event
+                preview.set_suspended(True)
+                self.assertTrue(cancel_event.is_set())
+                self.assertEqual(preview._tiles, [])
+                preview.load_theme(theme, 16)
+                self.assertEqual(preview._tiles, [])
+                preview.set_suspended(False)
+                self.assertEqual(len(preview._tiles), 1)
+            finally:
+                preview.shutdown()
+                preview.close()
+                preview.deleteLater()
+                self.app.processEvents()
+
+    def test_large_tile_frames_are_capped_with_scaled_hotspots(self) -> None:
+        image = QImage(256, 128, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.red)
+        pixmap, xhot, yhot = CursorPreviewWidget._pixmap_for_tile(image, 128, 64)
+        self.assertEqual((pixmap.width(), pixmap.height()), (128, 64))
+        self.assertEqual((xhot, yhot), (64, 32))
+
+    def test_mixed_delegate_paints_a_visual_divider(self) -> None:
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QPainter
+        from PySide6.QtWidgets import QListWidget, QListWidgetItem, QStyleOptionViewItem
+
+        from cursor_shuffle.ui import ThemeItemDelegate
+
+        list_widget = QListWidget()
+        item = QListWidgetItem("Mixed")
+        item.setData(Qt.ItemDataRole.UserRole + 5, True)
+        item.setData(Qt.ItemDataRole.UserRole + 11, "5 cursors")
+        list_widget.addItem(item)
+        image = QImage(320, 64, QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        option = QStyleOptionViewItem()
+        option.rect = QRect(0, 0, 320, 64)
+        ThemeItemDelegate().paint(painter, option, list_widget.model().index(0, 0))
+        painter.end()
+        self.assertEqual(image.pixelColor(200, 60).alpha(), 0)
+        self.assertGreater(image.pixelColor(200, 62).alpha(), 0)
+        list_widget.close()
+        list_widget.deleteLater()
+
+    def test_frame_cache_has_byte_budget_and_theme_eviction(self) -> None:
+        from cursor_shuffle import xcursor
+
+        with tempfile.TemporaryDirectory() as tmp:
+            theme = Path(tmp) / "Demo"
+            (theme / "cursors").mkdir(parents=True)
+            cursor = theme / "cursors" / "default"
+            _write_solid_xcursor(cursor, b"\x00\x00\xff\xff")
+            xcursor._FRAME_CACHE.clear()
+            try:
+                with patch.object(xcursor, "_FRAME_BYTE_LIMIT", 1):
+                    self.assertTrue(xcursor.get_cached_xcursor_images(cursor, 16))
+                    self.assertEqual(len(xcursor._FRAME_CACHE), 0)
+                with patch.object(xcursor, "_FRAME_BYTE_LIMIT", 32 * 1024 * 1024):
+                    self.assertTrue(xcursor.get_cached_xcursor_images(cursor, 16))
+                    self.assertEqual(len(xcursor._FRAME_CACHE), 1)
+                xcursor.evict_theme_cache(theme)
+                self.assertEqual(len(xcursor._FRAME_CACHE), 0)
+            finally:
+                xcursor._FRAME_CACHE.clear()
+
+
+class ButtonFeedbackTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self) -> None:
+        self._old_stylesheet = self.app.styleSheet()
+        self.app.setStyleSheet(CURSOR_SHUFFLE_STYLESHEET)
+
+    def tearDown(self) -> None:
+        self.app.setStyleSheet(self._old_stylesheet)
+
+    @staticmethod
+    def _image(button: QPushButton) -> QImage:
+        QApplication.processEvents()
+        return button.grab().toImage()
+
+    @staticmethod
+    def _changed_pixels(before: QImage, after: QImage) -> int:
+        return sum(
+            before.pixel(x, y) != after.pixel(x, y)
+            for y in range(before.height())
+            for x in range(before.width())
+        )
+
+    def test_hover_and_pressed_are_visible_for_button_variants(self) -> None:
+        names = (
+            "generic",
+            "viewTabBtn",
+            "segBtn",
+            "presetBtn",
+            "primaryBtn",
+            "accentGhostBtn",
+            "dangerBtn",
+            "toastCloseBtn",
+        )
+        for name in names:
+            with self.subTest(button=name):
+                QCursor.setPos(600, 500)
+                self.app.processEvents()
+                button = QPushButton("Test")
+                button.setObjectName(name)
+                button.setCheckable(name in {"viewTabBtn", "segBtn", "presetBtn"})
+                button.move(20, 20)
+                button.resize(150, 45)
+                button.show()
+                try:
+                    QCursor.setPos(600, 500)
+                    self.app.processEvents()
+                    normal = self._image(button)
+                    QTest.mouseMove(button, QPoint(75, 22))
+                    self.app.processEvents()
+                    hover = self._image(button)
+                    button.setDown(True)
+                    pressed = self._image(button)
+                    button.setDown(False)
+                    self.assertGreater(
+                        self._changed_pixels(normal, hover), 100,
+                        "hover must change the rendered button",
+                    )
+                    self.assertGreater(
+                        self._changed_pixels(hover, pressed), 100,
+                        "pressed must change the rendered button",
+                    )
+
+                    QCursor.setPos(600, 500)
+                    self.app.processEvents()
+                    if button.isCheckable():
+                        button.setChecked(True)
+                        checked = self._image(button)
+                        QTest.mouseMove(button, QPoint(75, 22))
+                        self.app.processEvents()
+                        checked_hover = self._image(button)
+                        button.setDown(True)
+                        checked_pressed = self._image(button)
+                        button.setDown(False)
+                        self.assertGreater(
+                            self._changed_pixels(checked, checked_hover), 100,
+                            "checked hover must remain visible",
+                        )
+                        self.assertGreater(
+                            self._changed_pixels(checked_hover, checked_pressed), 100,
+                            "checked pressed must remain visible",
+                        )
+                finally:
+                    button.close()
+                    button.deleteLater()
+                    self.app.processEvents()
+
+
+class RefreshStatusTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _make_window(self) -> MainWindow:
+        settings = {
+            "random_included_initialized": True,
+            "language": "en",
+            "hotkey": "",
+            "blz_guide_seen": True,
+            "shuffle_triggers": [],
+        }
+        with (
+            patch("cursor_shuffle.ui.load_settings_file", return_value=dict(settings)),
+            patch("cursor_shuffle.ui.save_settings_file"),
+            patch.object(MainWindow, "refresh", lambda self, *args, **kwargs: None),
+        ):
+            return MainWindow(start_hidden=True)
+
+    def _wait_for_scan(self, window: MainWindow) -> None:
+        deadline = time.monotonic() + 5.0
+        while window._scan_running and time.monotonic() < deadline:
+            QTest.qWait(10)
+        QTest.qWait(20)
+        self.assertFalse(window._scan_running)
+
+    def _close_window(self, window: MainWindow) -> None:
+        window._quitting = True
+        for task in list(window._background_tasks):
+            task.request_cancel()
+            task.wait(2000)
+        window.preview.shutdown()
+        window.close()
+        window.deleteLater()
+        self.app.processEvents()
+
+    def test_refresh_keeps_scanning_until_worker_finishes(self) -> None:
+        window = self._make_window()
+        scan_started = threading.Event()
+        finish_scan = threading.Event()
+
+        def scan() -> list:
+            scan_started.set()
+            if not finish_scan.wait(5):
+                raise RuntimeError("test scan was not released")
+            return []
+
+        try:
+            window._update_status_indicator()
+            with patch("cursor_shuffle.ui.scan_themes", side_effect=scan):
+                window.refresh()
+                self.assertTrue(scan_started.wait(1))
+                window._tick_countdown()
+                self.assertEqual(
+                    window.status_left_lbl.text(), window.tr_key("status_scanning")
+                )
+                finish_scan.set()
+                self._wait_for_scan(window)
+            self.assertNotIn(
+                window.tr_key("status_scanning"), window.status_left_lbl.text()
+            )
+        finally:
+            finish_scan.set()
+            self._close_window(window)
+
+    def test_refresh_restores_status_after_worker_fails(self) -> None:
+        window = self._make_window()
+        try:
+            window._update_status_indicator()
+            with patch("cursor_shuffle.ui.scan_themes", side_effect=RuntimeError("scan boom")):
+                window.refresh()
+                self._wait_for_scan(window)
+            self.assertNotIn(
+                window.tr_key("status_scanning"), window.status_left_lbl.text()
+            )
+            self.assertIn("scan boom", window.statusBar().currentMessage())
+        finally:
+            self._close_window(window)
 
 
 if __name__ == "__main__":

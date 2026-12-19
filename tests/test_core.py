@@ -560,5 +560,29 @@ class TestCursorShuffle(unittest.TestCase):
             self.assertFalse(archive.exists())
 
 
+class MissingRoleTests(unittest.TestCase):
+    def test_aliases_and_inherited_roles_are_not_marked_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            parent = root / "Parent"
+            child = root / "Child"
+            for theme in (parent, child):
+                (theme / "cursors").mkdir(parents=True)
+            (parent / "index.theme").write_text("[Icon Theme]\nName=Parent\n", encoding="utf-8")
+            (child / "index.theme").write_text(
+                "[Icon Theme]\nName=Child\nInherits=Parent\n", encoding="utf-8"
+            )
+            for name in ("left_ptr", "watch", "xterm"):
+                (parent / "cursors" / name).write_bytes(b"cursor")
+            with patch("cursor_shuffle.xcursor.get_user_theme_dirs", return_value=(root,)):
+                info = load_theme_info(child)
+            self.assertIsNotNone(info)
+            self.assertTrue(info["missing"])
+            self.assertNotIn("default", info["missing_roles"])
+            self.assertNotIn("wait", info["missing_roles"])
+            self.assertNotIn("text", info["missing_roles"])
+            self.assertIn("help", info["missing_roles"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -60,6 +60,62 @@ DEFAULT_TRIGGERS: tuple[str, ...] = ()
 # Default minimum seconds between two *automatic* rotations (manual presses bypass).
 AUTO_TRIGGER_COOLDOWN_SECONDS = 20.0
 
+# --- Cursor Shuffle Mixed pack (pinned to the top of the library) -----------
+# The Mixed pack is a generated per-role mix of the shuffle pool.  It is
+# shown as a single pinned entry at the top of the library (tag: MIXED) and
+# is never used as a *source* for further mixing.
+MIXED_THEME_ID = "CursorShuffleMixed"
+MIXED_THEME_NAME = "Cursor Shuffle - Mixed"
+_MIXED_PREFIX = "CursorShuffleMixed-"
+_GENERATED_PREFIX = "CursorShuffle"
+
+
+def is_mixed_theme_id(theme_id: object) -> bool:
+    """True for the virtual Mixed id and generated ``CursorShuffleMixed-*`` ids."""
+    tid = str(theme_id or "")
+    return tid == MIXED_THEME_ID or tid.startswith(_MIXED_PREFIX)
+
+
+def is_generated_theme_id(theme_id: object) -> bool:
+    """True for app-generated packs (Mixed / Pinned / custom copies)."""
+    tid = str(theme_id or "")
+    return tid.startswith(_GENERATED_PREFIX)
+
+
+def is_mixed_theme(theme: dict) -> bool:
+    """True when a scanned theme record represents the live Mixed pack.
+
+    Both Mixed and Pinned generation use the ``CursorShuffleMixed-`` prefix;
+    the display name/metadata distinguishes them so a Pinned pack is not
+    accidentally promoted to the special library entry.
+    """
+    if not isinstance(theme, dict):
+        return False
+    if theme.get("virtual") or theme.get("is_mixed") or theme.get("mixed"):
+        return True
+    name = str(theme.get("name") or "").lower()
+    if "pinned" in name or "custom" in name:
+        return False
+    if str(theme.get("id") or "") == MIXED_THEME_ID:
+        return True
+    if is_mixed_theme_id(theme.get("id")):
+        return True
+    # Some callers generate a mixed theme with the generic CursorShuffle-
+    # prefix.  Recognise that form only for app-managed records; an ordinary
+    # user pack may happen to use the same display name.
+    return (
+        is_generated_theme_id(theme.get("id")) or theme.get("generated") or theme.get("generated_pack")
+    ) and name == MIXED_THEME_NAME.lower()
+
+
+def is_generated_theme(theme: dict) -> bool:
+    """True when a scanned theme record is an app-generated artifact."""
+    if not isinstance(theme, dict):
+        return False
+    if is_generated_theme_id(theme.get("id")) or is_mixed_theme(theme):
+        return True
+    return bool(theme.get("generated") or theme.get("generated_pack"))
+
 
 def get_auto_cooldown(settings: dict) -> float:
     try:
@@ -107,6 +163,8 @@ def _get_config_file() -> Path:
 def default_settings() -> dict:
     return {
         "active_theme": "",
+        "default_mode": False,
+        "mixed_theme_id": "",
         "active_role_assignments": {},
         "size": 24,
         "interval_minutes": 30,
@@ -290,9 +348,12 @@ def load_settings_file(config_file: Path | None = None) -> dict:
     for k, v in defaults.items():
         data.setdefault(k, v)
     migrate_triggers(data)
+    data["default_mode"] = bool(data.get("default_mode", False))
     data["pinned_roles"] = sanitize_pinned_roles(data.get("pinned_roles"))
     data["active_role_assignments"] = canonical_role_assignments(data.get("active_role_assignments"))
     data["per_role_last_assignments"] = canonical_role_assignments(data.get("per_role_last_assignments"))
+    if not isinstance(data.get("mixed_theme_id"), str):
+        data["mixed_theme_id"] = ""
     if not isinstance(data.get("schedule_times"), str):
         data["schedule_times"] = defaults["schedule_times"]
     if not isinstance(data.get("random_included"), list):
@@ -365,6 +426,9 @@ def canonical_role_assignments(assignments: object) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 def get_shuffle_pool(themes: list[dict], settings: dict) -> list[dict]:
+    # Generated packs (Mixed / Pinned / custom copies) are artifacts, never
+    # mixing sources — even when they are visible/pinned in the library.
+    themes = [t for t in themes if not is_generated_theme(t)]
     mode = settings.get("random_pool_mode", "selected")
     if mode == "all":
         return themes
@@ -475,6 +539,59 @@ def plan_per_role_assignments(
     return assignments
 
 
+def plan_mixed_shuffle(
+    themes: list[dict],
+    settings: dict,
+    *,
+    rng: random.Random | None = None,
+) -> dict:
+    """Plan one re-randomisation of the Mixed pack's components.
+
+    Unlike :func:`plan_shuffle` this ignores triggers, the clicks counter
+    and the automatic cooldown: pressing *Random* on the Mixed pack always
+    re-rolls every eligible role from the shuffle pool (honouring pinned
+    roles, ``per_role_random_percent`` and ``per_role_avoid_last``).
+    Returns the same shape as :func:`plan_shuffle` (``triggered`` /
+    ``reason`` / ``choice`` / ``role_assignments`` / bags / ``pool_size``).
+    """
+    rng = rng or random
+    pool = get_shuffle_pool(themes, settings)
+    pool_ids = [t["id"] for t in pool]
+    result: dict = {
+        "triggered": False,
+        "reason": "",
+        "choice": None,
+        "role_assignments": None,
+        "shuffle_bag": list(settings.get("shuffle_bag", []) or []),
+        "role_bags": {k: list(v) for k, v in (settings.get("role_bags", {}) or {}).items()},
+        "click_counter": int(settings.get("shuffle_click_counter", 0) or 0),
+        "clicks_needed": max(1, int(settings.get("clicks_per_shuffle", 5) or 5)),
+        "trigger": "mixed_random",
+        "pool_size": len(pool),
+    }
+    if not pool:
+        result["reason"] = "empty_pool"
+        return result
+    current_id = settings.get("last_shuffle_theme_id") or settings.get("active_theme", "")
+    # Pins may refer to a pack outside the selected pool, but generated
+    # artifacts must never become sources for another generated mix.
+    all_ids = {t["id"] for t in themes if not is_generated_theme(t)}
+    base_id, result["shuffle_bag"] = bag_draw(
+        pool_ids, result["shuffle_bag"], exclude_id=current_id, rng=rng,
+    )
+    base_choice = next(t for t in pool if t["id"] == base_id)
+    assignments, new_bags = _plan_per_role(
+        pool_ids, all_ids, settings, rng, base_id=base_id,
+    )
+    result.update(
+        triggered=True,
+        role_assignments=assignments,
+        role_bags=new_bags,
+        choice=base_choice,
+    )
+    return result
+
+
 def plan_shuffle(
     themes: list[dict],
     settings: dict,
@@ -532,7 +649,7 @@ def plan_shuffle(
             return result
 
     current_id = settings.get("last_shuffle_theme_id") or settings.get("active_theme", "")
-    all_ids = {t["id"] for t in themes}
+    all_ids = {t["id"] for t in themes if not is_generated_theme(t)}
     pinned = {r: tid for r, tid in sanitize_pinned_roles(settings.get("pinned_roles")).items() if tid in all_ids}
 
     # --- per-role situation: independent bag per cursor function ----------

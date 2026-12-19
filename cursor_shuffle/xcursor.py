@@ -14,13 +14,12 @@ import sys
 import threading
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
 from PySide6.QtGui import QIcon, QImage, QPixmap
 
 from . import APP_ID
-from .i18n import tr
 from .randomizer import CANONICAL_ROLES
 
 IS_FLATPAK = bool(os.environ.get("FLATPAK_ID")) or Path("/.flatpak-info").is_file()
@@ -66,6 +65,44 @@ _ROLE_ALIASES = {
 }
 
 
+def _role_alias_names(role: str) -> tuple[str, ...]:
+    """Return canonical names plus the aliases used by Xcursor/Windows packs."""
+    names = [role, *_ROLE_ALIASES.get(role, ())]
+    # Import lazily: windows_cursor imports CANONICAL_ROLES from randomizer,
+    # while this module is imported by several theme-generation paths.
+    try:
+        from .windows_cursor import SYMLINK_ALIASES
+
+        names.extend(SYMLINK_ALIASES.get(role, ()))
+    except ImportError:  # pragma: no cover - only for unusual partial imports
+        pass
+    return tuple(dict.fromkeys(names))
+
+
+def _cursor_role_for_filename(filename: str) -> str | None:
+    """Map a cursor file name to a canonical role, including common aliases."""
+    path = Path(filename)
+    stem = path.stem
+    try:
+        from .windows_cursor import map_windows_filename
+    except ImportError:  # pragma: no cover - only for unusual partial imports
+        map_windows_filename = None
+
+    # Native Windows packs use names such as link.cur for the pointer role;
+    # their mapping must take precedence over Xcursor's default-link alias.
+    windows_role = None
+    if map_windows_filename is not None and path.suffix.lower() in (".cur", ".ani"):
+        windows_role = map_windows_filename(filename)
+        if windows_role is not None:
+            return windows_role
+    if stem in CANONICAL_ROLES:
+        return stem
+    for role in CANONICAL_ROLES:
+        if stem in _role_alias_names(role):
+            return role
+    return windows_role or (map_windows_filename(filename) if map_windows_filename else None)
+
+
 def get_system_theme_dirs() -> tuple[Path, ...]:
     # Flatpak can be explicitly enabled in tests/build environments; its host
     # icon mounts take precedence regardless of the interpreter host OS.
@@ -100,14 +137,24 @@ def image_to_png_bytes(image: QImage) -> bytes:
         buffer.close()
 
 
-def parse_xcursor(filepath: Path, preferred_size: int = 24) -> list[CursorFrame]:
+def parse_xcursor(
+    filepath: Path,
+    preferred_size: int = 24,
+    *,
+    should_cancel: Callable[[], bool] | None = None,
+) -> list[CursorFrame]:
     """Decode standard Xcursor images as ``(QImage, xhot, yhot, delay_ms)``.
+
+    ``should_cancel`` is cooperative: preview workers use it to abandon stale
+    decodes between frames instead of retaining a large queued/running task.
 
     Xcursor stores native-endian ARGB words, not PNG files.  PNG payloads are
     also accepted for compatibility with early Cursor Shuffle exports.
     Malformed/truncated chunks are ignored instead of causing huge allocations.
     """
     filepath = Path(filepath)
+    if should_cancel is not None and should_cancel():
+        return []
     try:
         if filepath.stat().st_size > 64 * 1024 * 1024:
             return []
@@ -127,6 +174,8 @@ def parse_xcursor(filepath: Path, preferred_size: int = 24) -> list[CursorFrame]
     positions = sorted(position for _ctype, _subtype, position in entries)
     frames: list[CursorFrame] = []
     for ctype, toc_subtype, position in entries:
+        if should_cancel is not None and should_cancel():
+            return []
         if ctype != 0xFFFD0002 or position < 16 + ntoc * 12 or position + 36 > len(data):
             continue
         try:
@@ -175,13 +224,24 @@ def parse_xcursor(filepath: Path, preferred_size: int = 24) -> list[CursorFrame]
     return frames
 
 
-def parse_xcursor_images(filepath: Path, preferred_size: int = 24) -> list[CursorFrame]:
+def parse_xcursor_images(
+    filepath: Path,
+    preferred_size: int = 24,
+    *,
+    should_cancel: Callable[[], bool] | None = None,
+) -> list[CursorFrame]:
     """Compatibility name for :func:`parse_xcursor`."""
-    return parse_xcursor(Path(filepath), preferred_size)
+    if should_cancel is None:
+        return parse_xcursor(Path(filepath), preferred_size)
+    return parse_xcursor(Path(filepath), preferred_size, should_cancel=should_cancel)
 
 
-def load_theme_info(theme_dir: Path) -> dict[str, Any] | None:
-    """Load metadata shared by Xcursor and native Windows cursor themes."""
+def load_theme_info(theme_dir: Path, *, include_missing: bool = True) -> dict[str, Any] | None:
+    """Load metadata shared by Xcursor and native Windows cursor themes.
+
+    ``include_missing=False`` is used by cursor-resolution hot paths; library
+    scans keep the default and attach the complete missing-role metadata.
+    """
     theme_dir = Path(theme_dir)
     if theme_dir.name == "default":
         return None
@@ -222,7 +282,7 @@ def load_theme_info(theme_dir: Path) -> dict[str, Any] | None:
         or any((theme_dir / marker).is_file() for marker in CUSTOM_THEME_MARKERS)
     )
     is_user = any(theme_dir == root or root in theme_dir.parents for root in get_user_theme_dirs())
-    return {
+    info: dict[str, Any] = {
         "id": theme_dir.name,
         "name": values.get("name", theme_dir.name),
         "comment": values.get("comment", ""),
@@ -240,6 +300,11 @@ def load_theme_info(theme_dir: Path) -> dict[str, Any] | None:
         "format": theme_format,
         "platform": platform or ("windows" if theme_format == "windows" else "linux"),
     }
+    if include_missing:
+        missing_roles = missing_cursor_roles(theme_dir)
+        info["missing_roles"] = missing_roles
+        info["missing"] = bool(missing_roles)
+    return info
 
 
 def _iter_theme_dirs(base: Path):
@@ -319,6 +384,35 @@ def resolve_theme_inheritance_chain(theme_path: Path, max_depth: int = 5) -> lis
     return chain
 
 
+def missing_cursor_roles(theme_dir: Path) -> list[str]:
+    """Return canonical roles not supplied by a theme or its ancestors.
+
+    A pack is not considered incomplete merely because it uses a conventional
+    alias (for example ``left_ptr`` or ``xterm``) or inherits a role from its
+    parent.  The check is name-based and does not decode cursor images, so it
+    is safe to run while scanning the library in a worker thread.
+    """
+    found: set[str] = set()
+    for theme_dir in resolve_theme_inheritance_chain(Path(theme_dir)):
+        cursors_dir = theme_dir / "cursors"
+        if not cursors_dir.is_dir():
+            continue
+        try:
+            entries = sorted(cursors_dir.iterdir(), key=lambda path: path.name.lower())
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if not entry.is_file():
+                    continue
+            except OSError:
+                continue
+            role = _cursor_role_for_filename(entry.name)
+            if role is not None:
+                found.add(role)
+    return [role for role in CANONICAL_ROLES if role not in found]
+
+
 def find_cursor_file(theme_dir: Path, role: str, _visited: set[Path] | None = None) -> Path | None:
     """Find a role file, following safe aliases and theme inheritance."""
     theme_dir = Path(theme_dir)
@@ -336,7 +430,7 @@ def find_cursor_file(theme_dir: Path, role: str, _visited: set[Path] | None = No
     if not cursors_dir.is_dir():
         return None
 
-    names = [role, *_ROLE_ALIASES.get(role, ())]
+    names = _role_alias_names(role)
     candidates = [cursors_dir / name for name in names]
     candidates.extend(cursors_dir / f"{role}{suffix}" for suffix in (".cur", ".ani"))
     for candidate in candidates:
@@ -362,9 +456,13 @@ def find_cursor_file(theme_dir: Path, role: str, _visited: set[Path] | None = No
             if entry.is_file() and map_windows_filename(entry.name) == role:
                 return entry
 
-    info = load_theme_info(theme_dir)
+    info = load_theme_info(theme_dir, include_missing=False)
     if info:
-        for parent_id in (part.strip() for part in info.get("inherits", "").split(",")):
+        for parent_id in (
+            part.strip()
+            for part in info.get("inherits", "").replace(";", ",").split(",")
+            if part.strip()
+        ):
             if not parent_id:
                 continue
             for base in (*get_user_theme_dirs(), *get_system_theme_dirs()):
@@ -376,15 +474,29 @@ def find_cursor_file(theme_dir: Path, role: str, _visited: set[Path] | None = No
     return None
 
 
-def extract_preview_frames(theme_dir: Path, role: str, preferred_size: int = 24) -> list[CursorFrame]:
+def extract_preview_frames(
+    theme_dir: Path,
+    role: str,
+    preferred_size: int = 24,
+    *,
+    should_cancel: Callable[[], bool] | None = None,
+) -> list[CursorFrame]:
+    if should_cancel is not None and should_cancel():
+        return []
     cursor_file = find_cursor_file(Path(theme_dir), role)
-    if cursor_file is None:
+    if cursor_file is None or (should_cancel is not None and should_cancel()):
         return []
     if cursor_file.suffix.lower() in (".cur", ".ani"):
         from .cur_image import parse_windows_cursor
 
-        return parse_windows_cursor(cursor_file, preferred_size)
-    return parse_xcursor(cursor_file, preferred_size)
+        frames = parse_windows_cursor(cursor_file, preferred_size)
+    elif should_cancel is None:
+        frames = parse_xcursor(cursor_file, preferred_size)
+    else:
+        frames = parse_xcursor(cursor_file, preferred_size, should_cancel=should_cancel)
+    if should_cancel is not None and should_cancel():
+        return []
+    return frames
 
 
 def validate_internal_symlinks(theme_dir: Path) -> bool:
@@ -412,6 +524,81 @@ def _thumbnail_source(theme_dir: Path) -> Path | None:
     return find_cursor_file(Path(theme_dir), "default")
 
 
+# --- Bounded LRU caches used by previews and library thumbnails ----------
+# A count limit alone is not enough: a single Xcursor can contain very large
+# images.  Keep both an entry limit and an approximate byte budget so a few
+# high-resolution packs cannot retain gigabytes of QImage data.
+_CACHE_LOCK = threading.Lock()
+_THUMBNAIL_CACHE: OrderedDict[tuple[str, int, int], QIcon] = OrderedDict()
+_THUMBNAIL_IMAGE_CACHE: OrderedDict[tuple[str, int, int], QImage] = OrderedDict()
+_FRAME_CACHE: OrderedDict[str, list[tuple[QImage, int, int, int]]] = OrderedDict()
+_THUMBNAIL_LIMIT = 128
+_THUMBNAIL_IMAGE_LIMIT = 128
+_FRAME_CACHE_LIMIT = 384
+_THUMBNAIL_BYTE_LIMIT = 8 * 1024 * 1024
+_FRAME_BYTE_LIMIT = 32 * 1024 * 1024
+
+
+def _image_bytes(image: QImage) -> int:
+    try:
+        return max(0, int(image.sizeInBytes()))
+    except (AttributeError, TypeError, ValueError):
+        return max(0, image.width() * image.height() * 4)
+
+
+def _frames_bytes(frames: list[CursorFrame]) -> int:
+    return sum(_image_bytes(frame[0]) for frame in frames)
+
+
+def _cache_key_path(key: object) -> Path:
+    # Thumbnail keys are tuples; frame keys are "path|mtime|size|preferred".
+    value = str(key[0] if isinstance(key, tuple) else key).split("|", 1)[0]
+    return Path(value).absolute()
+
+
+def _evict_theme_cache_locked(theme_dir: Path) -> None:
+    root = Path(theme_dir).absolute()
+    for cache in (_THUMBNAIL_CACHE, _THUMBNAIL_IMAGE_CACHE, _FRAME_CACHE):
+        for key in list(cache):
+            try:
+                path = _cache_key_path(key)
+            except (OSError, TypeError, ValueError):
+                continue
+            if path == root or root in path.parents:
+                cache.pop(key, None)
+
+
+def evict_theme_cache(theme_dir: Path) -> None:
+    """Drop cached images belonging to a replaced/generated theme directory."""
+    with _CACHE_LOCK:
+        _evict_theme_cache_locked(Path(theme_dir))
+
+
+def _trim_frame_cache(incoming_bytes: int) -> bool:
+    if incoming_bytes > _FRAME_BYTE_LIMIT:
+        return False
+    total = sum(_frames_bytes(frames) for frames in _FRAME_CACHE.values())
+    while _FRAME_CACHE and (
+        len(_FRAME_CACHE) >= _FRAME_CACHE_LIMIT or total + incoming_bytes > _FRAME_BYTE_LIMIT
+    ):
+        _old_key, old_frames = _FRAME_CACHE.popitem(last=False)
+        total -= _frames_bytes(old_frames)
+    return True
+
+
+def _trim_thumbnail_images(incoming_bytes: int) -> bool:
+    if incoming_bytes > _THUMBNAIL_BYTE_LIMIT:
+        return False
+    total = sum(_image_bytes(image) for image in _THUMBNAIL_IMAGE_CACHE.values())
+    while _THUMBNAIL_IMAGE_CACHE and (
+        len(_THUMBNAIL_IMAGE_CACHE) >= _THUMBNAIL_IMAGE_LIMIT
+        or total + incoming_bytes > _THUMBNAIL_BYTE_LIMIT
+    ):
+        _old_key, old_image = _THUMBNAIL_IMAGE_CACHE.popitem(last=False)
+        total -= _image_bytes(old_image)
+    return True
+
+
 def get_thumbnail_if_cached(theme_dir: Path, preferred_size: int = 24) -> QIcon | None:
     """Non-blocking thumbnail lookup on the GUI thread; None on cache miss."""
     theme_dir = Path(theme_dir)
@@ -426,6 +613,7 @@ def get_thumbnail_if_cached(theme_dir: Path, preferred_size: int = 24) -> QIcon 
     with _CACHE_LOCK:
         icon = _THUMBNAIL_CACHE.get(key)
         if icon is not None:
+            _THUMBNAIL_CACHE.move_to_end(key)
             return icon
         image = _THUMBNAIL_IMAGE_CACHE.get(key)
         if image is not None:
@@ -444,16 +632,24 @@ def get_thumbnail_if_cached(theme_dir: Path, preferred_size: int = 24) -> QIcon 
     icon = QIcon(pixmap)
     with _CACHE_LOCK:
         _THUMBNAIL_CACHE[key] = icon
+        _THUMBNAIL_CACHE.move_to_end(key)
         while len(_THUMBNAIL_CACHE) > _THUMBNAIL_LIMIT:
-            _THUMBNAIL_CACHE.pop(next(iter(_THUMBNAIL_CACHE)))
+            _THUMBNAIL_CACHE.popitem(last=False)
     return icon
 
 
-def prime_thumbnail_cache(theme_dir: Path, preferred_size: int = 24) -> bool:
-    """Decode and cache a theme thumbnail QImage. Safe to call on worker threads."""
+def prime_thumbnail_cache(
+    theme_dir: Path,
+    preferred_size: int = 24,
+    *,
+    should_cancel: Callable[[], bool] | None = None,
+) -> bool:
+    """Decode and cache a small thumbnail QImage on a worker thread."""
+    if should_cancel is not None and should_cancel():
+        return False
     theme_dir = Path(theme_dir)
     cursor_file = _thumbnail_source(theme_dir)
-    if cursor_file is None:
+    if cursor_file is None or (should_cancel is not None and should_cancel()):
         return False
     try:
         mtime_ns = cursor_file.stat().st_mtime_ns
@@ -463,24 +659,38 @@ def prime_thumbnail_cache(theme_dir: Path, preferred_size: int = 24) -> bool:
     with _CACHE_LOCK:
         if key in _THUMBNAIL_IMAGE_CACHE or key in _THUMBNAIL_CACHE:
             return True
-    frames = extract_preview_frames(theme_dir, "default", preferred_size)
-    if not frames:
+    if should_cancel is None:
+        frames = extract_preview_frames(theme_dir, "default", preferred_size)
+    else:
+        frames = extract_preview_frames(
+            theme_dir, "default", preferred_size, should_cancel=should_cancel
+        )
+    if not frames or (should_cancel is not None and should_cancel()):
         return False
+    # Store a small image, not the original multi-megapixel cursor frame.
+    thumbnail = frames[0][0].scaled(
+        preferred_size,
+        preferred_size,
+        Qt.AspectRatioMode.KeepAspectRatio,
+        Qt.TransformationMode.SmoothTransformation,
+    )
+    if thumbnail.isNull():
+        return False
+    incoming_bytes = _image_bytes(thumbnail)
     with _CACHE_LOCK:
-        _THUMBNAIL_IMAGE_CACHE[key] = frames[0][0]
-        _THUMBNAIL_IMAGE_CACHE.move_to_end(key)
-        while len(_THUMBNAIL_IMAGE_CACHE) > _THUMBNAIL_LIMIT:
-            _THUMBNAIL_IMAGE_CACHE.popitem(last=False)
+        if key in _THUMBNAIL_IMAGE_CACHE or key in _THUMBNAIL_CACHE:
+            return True
+        # A file can be replaced in place; do not retain older thumbnail versions.
+        for old_key in list(_THUMBNAIL_IMAGE_CACHE):
+            if _cache_key_path(old_key) == cursor_file.absolute():
+                _THUMBNAIL_IMAGE_CACHE.pop(old_key, None)
+        for old_key in list(_THUMBNAIL_CACHE):
+            if _cache_key_path(old_key) == cursor_file.absolute():
+                _THUMBNAIL_CACHE.pop(old_key, None)
+        if _trim_thumbnail_images(incoming_bytes):
+            _THUMBNAIL_IMAGE_CACHE[key] = thumbnail
+            _THUMBNAIL_IMAGE_CACHE.move_to_end(key)
     return True
-
-
-# --- LRU frame cache used by the release-UI previews ---
-_CACHE_LOCK = threading.Lock()
-_THUMBNAIL_CACHE: dict[tuple[str, int, int], QIcon] = {}
-_THUMBNAIL_IMAGE_CACHE: OrderedDict[tuple[str, int, int], QImage] = OrderedDict()
-_FRAME_CACHE: OrderedDict[str, list[tuple[QImage, int, int, int]]] = OrderedDict()
-_THUMBNAIL_LIMIT = 256
-_FRAME_CACHE_LIMIT = 384
 
 
 def _image_frame_key(cursor_path: Path, preferred_size: int) -> str | None:
@@ -492,9 +702,15 @@ def _image_frame_key(cursor_path: Path, preferred_size: int) -> str | None:
 
 
 def get_cached_xcursor_images(
-    cursor_path: Path, preferred_size: int = 32
+    cursor_path: Path,
+    preferred_size: int = 32,
+    *,
+    should_cancel: Callable[[], bool] | None = None,
 ) -> list[tuple[QImage, int, int, int]]:
-    """LRU-cached variant of :func:`parse_xcursor_images` (thread-safe)."""
+    """LRU-cached, cancellation-aware variant of :func:`parse_xcursor_images`."""
+    if should_cancel is not None and should_cancel():
+        return []
+    cursor_path = Path(cursor_path)
     key = _image_frame_key(cursor_path, preferred_size)
     if key is not None:
         with _CACHE_LOCK:
@@ -502,11 +718,21 @@ def get_cached_xcursor_images(
             if hit is not None:
                 _FRAME_CACHE.move_to_end(key)
                 return list(hit)
-    frames = parse_xcursor_images(cursor_path, preferred_size)
+    if should_cancel is None:
+        frames = parse_xcursor_images(cursor_path, preferred_size)
+    else:
+        frames = parse_xcursor_images(cursor_path, preferred_size, should_cancel=should_cancel)
+    if should_cancel is not None and should_cancel():
+        return []
     if key is not None and frames:
+        incoming_bytes = _frames_bytes(frames)
         with _CACHE_LOCK:
-            _FRAME_CACHE[key] = frames
-            _FRAME_CACHE.move_to_end(key)
-            while len(_FRAME_CACHE) > _FRAME_CACHE_LIMIT:
-                _FRAME_CACHE.popitem(last=False)
+            # Another worker may have completed the same decode while this one ran.
+            hit = _FRAME_CACHE.get(key)
+            if hit is not None:
+                _FRAME_CACHE.move_to_end(key)
+                return list(hit)
+            if _trim_frame_cache(incoming_bytes):
+                _FRAME_CACHE[key] = frames
+                _FRAME_CACHE.move_to_end(key)
     return frames

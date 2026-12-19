@@ -16,7 +16,6 @@ from .randomizer import CANONICAL_ROLES, get_config_dir
 from .windows_cursor import SYMLINK_ALIASES
 from .xcursor import (
     find_cursor_file,
-    get_user_theme_dirs,
     load_theme_info,
     resolve_theme_inheritance_chain,
     scan_themes,
@@ -104,7 +103,7 @@ def generate_mixed_cursor_theme(
         themes = _themes_by_id()
         # Also accept a sibling source directory for portable imports/tests.
         candidate = output_root.parent / base_id
-        if base_id not in themes and load_theme_info(candidate):
+        if base_id not in themes and load_theme_info(candidate, include_missing=False):
             themes[base_id] = candidate
 
     if base_id not in themes:
@@ -118,7 +117,7 @@ def generate_mixed_cursor_theme(
     assignments = {role: source for role, source in role_assignments.items() if role in CANONICAL_ROLES}
     for source_id in assignments.values():
         candidate = output_root.parent / source_id
-        if source_id not in themes and load_theme_info(candidate):
+        if source_id not in themes and load_theme_info(candidate, include_missing=False):
             themes[source_id] = candidate
         if source_id not in themes:
             raise ValueError(f"Source theme not found: {source_id}")
@@ -131,7 +130,7 @@ def generate_mixed_cursor_theme(
     output_root.mkdir(parents=True, exist_ok=True)
     theme_path = output_root / theme_id
     if theme_path.exists():
-        if not load_theme_info(theme_path):
+        if not load_theme_info(theme_path, include_missing=False):
             raise ValueError(f"Invalid existing generated theme: {theme_path}")
         return theme_id, theme_path
 
@@ -161,7 +160,7 @@ def generate_mixed_cursor_theme(
             for alias in aliases:
                 _link_or_copy(anchor_path, cursors_dir / f"{alias}{anchor_path.suffix}")
 
-        base_name = load_theme_info(themes[base_id]) or {}
+        base_name = load_theme_info(themes[base_id], include_missing=False) or {}
         if theme_name:
             display_name = theme_name
         elif display_label:
@@ -189,7 +188,7 @@ def generate_mixed_cursor_theme(
 def apply_cursor_mapping(theme_id: str, mappings: dict[str, str], base_theme_dir: Path) -> Path:
     """Create a customized copy, remapping canonical roles from one theme."""
     base_theme_dir = Path(base_theme_dir)
-    if not load_theme_info(base_theme_dir):
+    if not load_theme_info(base_theme_dir, include_missing=False):
         raise ValueError(f"Invalid theme: {base_theme_dir}")
     normalized = {role: source for role, source in mappings.items() if role in CANONICAL_ROLES and role != source}
     digest = hashlib.sha256(

@@ -30,14 +30,14 @@
 ### 🎨 Get Pixel-Art Cursor Packs by 部落長 _BLZ_
 
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Download%20BLZ%20Packs-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/blz_404/shop)
+[![VSThemes — Vivian (link mẫu)](https://img.shields.io/badge/VSThemes-Vivian%20%28sample%20link%29-4F46E5?style=for-the-badge)](https://vsthemes.org/en/cursors/anime/72070-vivian-zzz.html)
 [![X](https://img.shields.io/badge/X-%40BLZ__pixel-000000?style=for-the-badge&logo=x&logoColor=white)](https://x.com/BLZ_pixel)
 [![Pixiv](https://img.shields.io/badge/Pixiv-5180178-0096FA?style=for-the-badge)](https://www.pixiv.net/users/5180178)
-[![VSThemes](https://img.shields.io/badge/VSThemes-BLZ%20Mirror-4F46E5?style=for-the-badge)](https://vsthemes.org/en/user/BLZ/)
 
 <sub>
   <strong>Official:</strong> <a href="https://ko-fi.com/blz_404/shop">Ko-fi Shop</a> · <a href="https://x.com/BLZ_pixel">X (@BLZ_pixel)</a> · <a href="https://x.com/BLZ61486144">X (backup)</a> · <a href="https://www.pixiv.net/users/5180178">Pixiv</a>
   &nbsp;|&nbsp;
-  <strong>Third-party mirror:</strong> <a href="https://vsthemes.org/en/user/BLZ/">VSThemes</a>
+  <strong>Third-party sample:</strong> <a href="https://vsthemes.org/en/cursors/anime/72070-vivian-zzz.html">VSThemes — Vivian (link mẫu)</a> — not a full-version download.
   <br />
   <em>Cursor Shuffle is an independent GPL-3.0 tool and is not affiliated with 部落長 _BLZ_. Please support the artist directly.</em>
 </sub>
@@ -64,6 +64,7 @@
 | **Mix & match across packs** | Combine roles from different installed themes — e.g., pointer from Pack A, text beam from Pack B, wait cursor from Pack C |
 | **Pin any of 15 cursor roles** | Lock your preferred pointer, wait, link, or resize cursor so shuffling never overrides it |
 | **Smart automatic rotation** | 6 configurable triggers + a **Shuffle Bag** that rotates without repeats |
+| **System Default** | Restore the OS cursor and temporarily pause shuffle/hotkey triggers without changing the theme library |
 | **Live animated previews** | Preview animated frames and exact click hotspots before applying any theme |
 | **Portable, scriptable & bilingual** | No-admin Windows Portable ZIP, Linux AppImage, CLI with JSON `--status`, ZIP backup/restore, and English / Vietnamese UI |
 
@@ -184,12 +185,15 @@ Cursor Shuffle is **single-instance**: launching it again focuses the existing w
 | Force shuffle (ignore counter) | `cursor-shuffle --shuffle-force` |
 | Set active triggers | `cursor-shuffle --set-triggers timer,clicks` *(IDs: `timer`, `clicks`, `startup`, `schedule`, `per_role`, `idle`)* |
 | Apply a specific theme | `cursor-shuffle --apply <theme-id>` |
+| Restore the OS default cursor | *System Default* button/tray · `cursor-shuffle --default` |
 | Set cursor size | `cursor-shuffle --size 32` |
 | Print status as JSON | `cursor-shuffle --status` |
 | Launch in background | `cursor-shuffle --background` |
 | Print version (no Qt load) | `cursor-shuffle --version` |
 
 > On GNOME, enable the global hotkey directly inside the **Automation** tab.
+>
+> **System Default** removes the cursor overrides applied by Cursor Shuffle and pauses automatic rotation, mouse-click rotation, and hotkeys. It does not delete or reset themes in the library. Apply a theme to leave Default mode and resume the saved triggers.
 
 ---
 

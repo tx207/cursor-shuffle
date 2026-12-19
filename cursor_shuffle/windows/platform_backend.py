@@ -160,6 +160,27 @@ class WindowsBackend:
         except OSError as exc:
             return False, [f"Registry write failed: {exc}"]
 
+    def reset_to_default(self, size: int = 24) -> tuple[bool, list[str]]:
+        """Remove the cursor scheme values written by ``apply_theme``."""
+        if winreg is None:
+            return False, ["Windows Registry is unavailable on this platform"]
+        errors: list[str] = []
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, CURSOR_REGISTRY_KEY) as key:
+                for value_name in (*CANONICAL_TO_WIN.values(), "", "Scheme Source"):
+                    try:
+                        winreg.DeleteValue(key, value_name)
+                    except FileNotFoundError:
+                        pass
+                    except OSError as exc:
+                        errors.append(f"Registry reset {value_name or '(default)'}: {exc}")
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            errors.append(f"Registry reset failed: {exc}")
+        self._refresh_cursors()
+        return not errors, errors
+
     def _refresh_cursors(self) -> None:
         """Call SystemParametersInfo to refresh system cursors."""
         try:

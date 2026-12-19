@@ -13,7 +13,6 @@ import os
 import re
 import shutil
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
@@ -34,7 +33,6 @@ __all__ = [
     "WindowsImportCancelled",
     "WindowsImportResult",
     "build_windows_theme",
-    "convert_windows_pack",
     "convert_with_win2xcur",
     "find_win2xcur",
     "map_windows_filename",
@@ -743,7 +741,3 @@ def build_windows_theme(
             converted_files=converted,
             copied_files=copied,
         )
-
-
-# Descriptive alias retained for callers that use "convert" terminology.
-convert_windows_pack = build_windows_theme

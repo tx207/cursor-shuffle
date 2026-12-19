@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import json
 import os
-from pathlib import Path
 from typing import Any
 
 
@@ -101,6 +99,14 @@ EN_TRANSLATIONS: dict[str, str] = {
     "cursor_role": "Cursor Role",
     "use_image": "Use Image",
     "default_btn": "Default",
+    "btn_default_cursor": "System Default",
+    "default_cursor_hint": "Return the pointer to the operating system default. Shuffling and hotkeys pause until you apply a theme.",
+    "toast_default_applied": "Pointer restored to the system default. Shuffling and hotkeys are paused until you apply a theme.",
+    "toast_default_failed": "Could not restore the system default: {detail}",
+    "default_reset_unknown_error": "Unknown error",
+    "toast_default_mode_active": "System Default is active. Apply a theme to resume shuffling.",
+    "status_default": "System default",
+    "status_default_paused": "Automatic shuffle paused",
     "restore_originals": "Restore Originals",
     "inherit_parent": "Inherit from parent theme",
     "background": "Background",
@@ -113,6 +119,7 @@ EN_TRANSLATIONS: dict[str, str] = {
     "import_blz_guide": "Download BLZ Cursor Packs…",
     "blz_guide_title": "Download more BLZ cursor packs",
     "blz_guide_intro": "Cursor Shuffle ships without bundled themes. To grow your collection, download BLZ cursor packs from the official places below — then use Import in the app to add them to your library:",
+    "blz_guide_ownership_note": "Note: The cursor packs and links in this section are not owned by Cursor Shuffle.",
     "blz_howto": "Use Import → Windows cursors for a ZIP, folder, or .cur/.ani file. On Linux, use Xcursor themes for packs containing index.theme and a cursors folder. Tick the imported theme to add it to the shuffle pool.",
     "blz_section_official": "Official BLZ channels",
     "blz_section_kofi": "BLZ on Ko-fi",
@@ -127,8 +134,17 @@ EN_TRANSLATIONS: dict[str, str] = {
     "blz_link_kofi_shop_button": "Browse Ko-fi Shop",
     "blz_link_kofi_shop": "Ko-fi Shop — blz_404",
     "blz_link_kofi_shop_desc": "BLZ's Ko-fi shop page for purchasable cursor packs.",
-    "blz_link_vsthemes": "VSThemes — community re-uploads",
-    "blz_link_vsthemes_desc": "Look up which packs exist; in Cursor Shuffle, link credit back to the original posts on X/Pixiv. Example: https://vsthemes.org/en/cursors/anime/72070-vivian-zzz.html",
+    "blz_link_vsthemes": "VSThemes — Vivian (sample)",
+    "blz_link_vsthemes_desc": "Vivian sample/reference link only; not a full-version download.",
+    "blz_link_vsthemes_button": "View sample",
+    "missing_import_title": "Some cursor files are missing",
+    "missing_import_summary": "Some cursor files are missing. Similar cursors will be used as a temporary fallback, so a few actions may look the same.",
+    "missing_import_trial_note": "If this is a BLZ trial, this is only a sample link for reference — not a full-version download:",
+    "missing_import_vivian_link": "Vivian on VSThemes (sample)",
+    "missing_import_sample_badge": "SAMPLE",
+    "missing_import_show_log": "View missing cursor details",
+    "missing_import_hide_log": "Hide missing cursor details",
+    "missing_import_log_title": "Missing cursor details",
     "blz_guide_open": "Open download page",
     "blz_guide_close": "Got it",
     "create_backup": "Create Backup (ZIP)…",
@@ -208,6 +224,9 @@ EN_TRANSLATIONS: dict[str, str] = {
     "win_pack_no_dirname": "Cannot generate unique theme directory for {base}",
     "app_subtitle": "Xcursor manager & shuffler for GNOME — import Windows cursors (.cur/.ani) natively",
     "btn_random_now": "Shuffle Now",
+    "btn_mixed_random": "Random",
+    "mixed_pack_name": "Cursor Shuffle - Mixed",
+    "mixed_pack_hint": "Randomise each cursor role from the shuffle pool.",
     "active_prefix": "Active",
     "active_unset": "Not set",
     "tab_library": "Library",
@@ -240,8 +259,9 @@ EN_TRANSLATIONS: dict[str, str] = {
     "scan_hint": "Select a theme on the left to preview.",
     "no_themes_found": "No valid themes found.",
     "summary_short": "{kind}  ·  {count} cursors",
+    "summary_count": "{count} cursors",
     "preview_title": "Preview",
-    "preview_hint": "Hover to test the exact cursor image · Scroll for all cursors",
+    "preview_hint": "Hover to preview · Scroll for more",
     "preview_light_bg": "Light",
     "preview_inherit_chk": "Inherit",
     "preview_restore": "Restore Original",
@@ -323,6 +343,7 @@ EN_TRANSLATIONS: dict[str, str] = {
     "toast_imported": "Imported theme “{name}” ({n} roles).",
     "toast_shuffle_counted": "Press {n}/{total} registered — press again to rotate.",
     "toast_shuffled": "Cursor Shuffle: {name}",
+    "toast_mixed_shuffled": "Mixed pack randomised.",
     "shuffle_pool_empty": "No themes in the shuffle pool yet. Tick at least one theme.",
     "grp_toggles": "GNOME & Flatpak Integration",
     "chk_autostart": "Autostart in background (--background)",
@@ -346,6 +367,10 @@ EN_TRANSLATIONS: dict[str, str] = {
     "msg_applied_title": "Cursor Pack Applied",
     "msg_applied_body": "Applied Xcursor theme for GNOME & desktop sessions.\nNote: Existing Flatpak or XWayland windows may need a restart to pick up size changes.",
     "tag_active": "ACTIVE",
+    "tag_mixed": "MIXED",
+    "tag_missing": "MISSING",
+    "missing_roles": "Missing roles: {roles}",
+    "missing_files": "Some cursor roles are missing.",
     "kind_user": "User theme",
     "kind_system": "System theme (read-only)",
     "detail_line1": "ID: {id}  •  Assets: {count}  •  Inherits: {inherits}",
@@ -523,6 +548,14 @@ VI_TRANSLATIONS: dict[str, str] = {
     "cursor_role": "Chức năng con trỏ",
     "use_image": "Dùng hình ảnh",
     "default_btn": "Mặc định",
+    "btn_default_cursor": "Mặc định hệ thống",
+    "default_cursor_hint": "Đưa con trỏ về mặc định của hệ điều hành. Tự động xáo và phím tắt sẽ tạm dừng cho đến khi bạn áp dụng theme.",
+    "toast_default_applied": "Đã đưa con trỏ về mặc định hệ thống. Tự động xáo và phím tắt tạm dừng cho đến khi bạn áp dụng theme.",
+    "toast_default_failed": "Không thể đưa con trỏ về mặc định: {detail}",
+    "default_reset_unknown_error": "Lỗi không xác định",
+    "toast_default_mode_active": "Đang ở Mặc định hệ thống. Áp dụng theme để tiếp tục xáo.",
+    "status_default": "Mặc định hệ thống",
+    "status_default_paused": "Đã tạm dừng tự động xáo",
     "restore_originals": "Khôi phục gốc",
     "inherit_parent": "Kế thừa từ chủ đề cha",
     "background": "Nền",
@@ -534,6 +567,7 @@ VI_TRANSLATIONS: dict[str, str] = {
     "import_blz_guide": "Tải bộ con trỏ BLZ…",
     "blz_guide_title": "Tải thêm gói cursor BLZ",
     "blz_guide_intro": "Cursor Shuffle không kèm sẵn theme. Muốn có thêm gói cursor đẹp, hãy tải các bộ cursor của BLZ tại các địa chỉ dưới đây — sau đó dùng nút Import trong app để cài vào thư viện:",
+    "blz_guide_ownership_note": "Ghi chú: Các gói cursor và liên kết trong phần này không phải của Cursor Shuffle.",
     "blz_howto": "Trong mục Nhập, chọn Con trỏ Windows cho gói ZIP, thư mục hoặc tệp .cur/.ani. Trên Linux, chọn Chủ đề Xcursor nếu gói có index.theme và thư mục cursors. Đánh dấu chủ đề đã nhập để thêm vào danh sách xáo trộn.",
     "blz_section_official": "Kênh chính thức của BLZ",
     "blz_section_kofi": "BLZ trên Ko-fi",
@@ -548,8 +582,17 @@ VI_TRANSLATIONS: dict[str, str] = {
     "blz_link_kofi_shop_button": "Xem cửa hàng Ko-fi",
     "blz_link_kofi_shop": "Cửa hàng Ko-fi — blz_404",
     "blz_link_kofi_shop_desc": "Trang cửa hàng Ko-fi của BLZ dành cho các gói cursor có trả phí.",
-    "blz_link_vsthemes": "VSThemes — cộng đồng re-upload",
-    "blz_link_vsthemes_desc": "Tra cứu danh sách các bộ đã có; khi dùng trong Cursor Shuffle nên trỏ về bài gốc trên X/Pixiv. Ví dụ: https://vsthemes.org/en/cursors/anime/72070-vivian-zzz.html",
+    "blz_link_vsthemes": "VSThemes — Vivian (mẫu)",
+    "blz_link_vsthemes_desc": "Chỉ là link mẫu để tham khảo Vivian; không phải link tải bản full.",
+    "blz_link_vsthemes_button": "Xem link mẫu",
+    "missing_import_title": "Thiếu một số file cursor",
+    "missing_import_summary": "Pack này thiếu một số file cursor. Cursor Shuffle sẽ dùng cursor tương tự để thay thế tạm thời, nên một số thao tác có thể hiển thị giống nhau.",
+    "missing_import_trial_note": "Nếu đây là bản trial của BLZ, đây chỉ là liên kết mẫu để tham khảo — không phải link tải bản full:",
+    "missing_import_vivian_link": "Vivian trên VSThemes (mẫu)",
+    "missing_import_sample_badge": "MẪU",
+    "missing_import_show_log": "Xem chi tiết cursor bị thiếu",
+    "missing_import_hide_log": "Ẩn chi tiết cursor bị thiếu",
+    "missing_import_log_title": "Chi tiết cursor bị thiếu",
     "blz_guide_open": "Mở trang tải",
     "blz_guide_close": "Đã hiểu",
     "create_backup": "Tạo bản sao lưu (ZIP)…",
@@ -623,6 +666,9 @@ VI_TRANSLATIONS: dict[str, str] = {
     "win_pack_no_dirname": "Không thể tạo thư mục chủ đề duy nhất cho {base}",
     "app_subtitle": "Quản lý & shuffle con trỏ Xcursor cho GNOME — nhập trực tiếp cursor Windows (.cur/.ani)",
     "btn_random_now": "Shuffle ngay",
+    "btn_mixed_random": "Random",
+    "mixed_pack_name": "Cursor Shuffle - Mixed",
+    "mixed_pack_hint": "Random từng vai trò cursor từ danh sách Shuffle.",
     "active_prefix": "Đang dùng",
     "active_unset": "Chưa đặt",
     "tab_library": "Thư viện",
@@ -655,8 +701,9 @@ VI_TRANSLATIONS: dict[str, str] = {
     "scan_hint": "Chọn theme ở danh sách bên trái để xem trước.",
     "no_themes_found": "Không tìm thấy theme hợp lệ.",
     "summary_short": "{kind}  ·  {count} con trỏ",
+    "summary_count": "{count} con trỏ",
     "preview_title": "Xem trước",
-    "preview_hint": "Di chuột để thử đúng hình cursor · Cuộn lưới để xem tất cả",
+    "preview_hint": "Di chuột để xem · Cuộn để xem thêm",
     "preview_light_bg": "Nền sáng",
     "preview_inherit_chk": "Kế thừa",
     "preview_restore": "Khôi phục gốc",
@@ -738,6 +785,7 @@ VI_TRANSLATIONS: dict[str, str] = {
     "toast_imported": "Đã nhập theme “{name}” ({n} vai trò).",
     "toast_shuffle_counted": "Đã ghi nhận {n}/{total} lần nhấn — nhấn thêm để đổi cursor.",
     "toast_shuffled": "Cursor Shuffle: {name}",
+    "toast_mixed_shuffled": "Đã random lại pack Mixed.",
     "shuffle_pool_empty": "Chưa có theme nào trong danh sách Shuffle. Hãy tick chọn ít nhất một theme.",
     "grp_toggles": "Tích hợp GNOME & Flatpak",
     "chk_autostart": "Tự khởi động nền (--background)",
@@ -761,6 +809,10 @@ VI_TRANSLATIONS: dict[str, str] = {
     "msg_applied_title": "Áp dụng cursor pack",
     "msg_applied_body": "Đã áp dụng theme con trỏ cho GNOME & Xcursor.\nLưu ý: Một số cửa sổ Flatpak hoặc XWayland cũ có thể cần mở lại để nhận kích thước mới.",
     "tag_active": "ĐANG DÙNG",
+    "tag_mixed": "MIXED",
+    "tag_missing": "THIẾU",
+    "missing_roles": "Thiếu vai trò: {roles}",
+    "missing_files": "Pack thiếu một số vai trò cursor.",
     "kind_user": "Theme người dùng",
     "kind_system": "System theme (chỉ đọc)",
     "detail_line1": "ID: {id}  •  Assets: {count}  •  Kế thừa: {inherits}",
@@ -893,10 +945,10 @@ def set_translator(translator: Translator) -> None:
     _translator = translator
 
 
-
 def set_default_language(language: str) -> None:
-    """Install a translator for ``language`` (release-UI compatibility alias)."""
+    """Set the process-wide translator to ``language``."""
     set_translator(Translator(language))
+
 
 def tr(key: str, **kwargs: Any) -> str:
     return get_translator().tr(key, **kwargs)

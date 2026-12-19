@@ -29,6 +29,7 @@ from cursor_shuffle.randomizer import (
     load_settings_file,
     next_schedule_time,
     parse_schedule_times,
+    plan_mixed_shuffle,
     plan_shuffle,
     save_settings_file,
     seconds_until_next_schedule,
@@ -137,6 +138,40 @@ class SettingsAndShuffleTests(unittest.TestCase):
         self.assertTrue(plan["triggered"])
         self.assertIsNotNone(plan["choice"])
         self.assertEqual(set(plan["role_assignments"]), set(CANONICAL_ROLES))
+
+    def test_mixed_random_ignores_automatic_trigger_rules(self) -> None:
+        themes = [
+            {"id": "A", "user": True},
+            {"id": "B", "user": True},
+            {
+                "id": "CursorShuffleMixed-old",
+                "name": "Cursor Shuffle - Mixed",
+                "user": True,
+                "customized": True,
+            },
+        ]
+        settings = default_settings()
+        settings.update(
+            random_pool_mode="all",
+            shuffle_triggers=["timer"],
+            last_random_at=1000.0,
+            auto_cooldown_seconds=600,
+            pinned_roles={"pointer": "B"},
+            per_role_avoid_last=False,
+        )
+        plan = plan_mixed_shuffle(themes, settings)
+        self.assertTrue(plan["triggered"])
+        self.assertEqual(plan["pool_size"], 2)
+        self.assertEqual(set(plan["role_assignments"]), set(CANONICAL_ROLES))
+        self.assertEqual(plan["role_assignments"]["pointer"], "B")
+        self.assertTrue(set(plan["role_assignments"].values()) <= {"A", "B"})
+
+    def test_mixed_random_reports_an_empty_selected_pool(self) -> None:
+        settings = default_settings()
+        settings.update(random_pool_mode="selected", random_included=[], random_included_initialized=True)
+        plan = plan_mixed_shuffle([{"id": "A", "user": True}], settings)
+        self.assertFalse(plan["triggered"])
+        self.assertEqual(plan["reason"], "empty_pool")
 
 
 class InfTests(unittest.TestCase):

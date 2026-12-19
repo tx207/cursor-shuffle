@@ -40,7 +40,6 @@ from cursor_shuffle.randomizer import (  # noqa: E402
 from cursor_shuffle import ui as ui_module  # noqa: E402
 from cursor_shuffle.ui import (  # noqa: E402
     BLZ_DOWNLOAD_LINKS,
-    BLZ_OFFICIAL_LINK_KEYS,
     BlzGuideDialog,
     CheckerboardCanvas,
     CursorPreviewWidget,
@@ -1100,7 +1099,7 @@ class TestBlzGuideAndVersion(unittest.TestCase):
     def test_blz_guide_defaults_to_unseen(self):
         self.assertFalse(default_settings()["blz_guide_seen"])
 
-    def test_blz_links_include_kofi_shop(self):
+    def test_blz_links_include_kofi_and_vivian_sample(self):
         urls = [url for _key, url in BLZ_DOWNLOAD_LINKS]
         self.assertEqual(
             urls,
@@ -1109,28 +1108,47 @@ class TestBlzGuideAndVersion(unittest.TestCase):
                 "https://www.pixiv.net/users/5180178",
                 "https://ko-fi.com/blz_404/shop",
                 "https://ko-fi.com/blz_404",
-                "https://vsthemes.org/en/user/BLZ/",
+                ui_module.VS_THEMES_VIVIAN_URL,
             ],
         )
         keys = [key for key, _url in BLZ_DOWNLOAD_LINKS]
-        for key in BLZ_OFFICIAL_LINK_KEYS:
-            self.assertLess(keys.index(key), 2)  # official channels listed first
+        self.assertEqual(keys[-2:], ["blz_link_kofi", "blz_link_vsthemes"])
 
-    def test_official_links_section_precedes_third_party(self):
+    def test_vsthemes_section_follows_kofi(self):
         from PySide6.QtWidgets import QLabel
 
         tr = Translator("en")
+        kofi_text = tr.tr("blz_section_kofi")
         official_text = tr.tr("blz_section_official")
         third_party_text = tr.tr("blz_section_third_party")
         dialog = BlzGuideDialog(None, tr)
         sections = [
             lbl.text()
             for lbl in dialog.findChildren(QLabel)
-            if lbl.text() in (official_text, third_party_text)
+            if lbl.text() in (kofi_text, third_party_text, official_text)
         ]
-        self.assertEqual(sections, [official_text, third_party_text])
+        self.assertEqual(sections, [kofi_text, third_party_text, official_text])
         dialog.close()
         dialog.deleteLater()
+
+    def test_blz_guide_sizes_wrapped_descriptions(self):
+        dialog = BlzGuideDialog(None, Translator("en"))
+        dialog.show()
+        QApplication.processEvents()
+        self.assertGreaterEqual(dialog.height(), dialog.sizeHint().height())
+        dialog.close()
+        dialog.deleteLater()
+
+    def test_blz_guide_includes_ownership_note(self):
+        from PySide6.QtWidgets import QLabel
+
+        for language in ("en", "vi"):
+            translator = Translator(language)
+            dialog = BlzGuideDialog(None, translator)
+            labels = [label.text() for label in dialog.findChildren(QLabel)]
+            self.assertIn(translator.tr("blz_guide_ownership_note"), labels)
+            dialog.close()
+            dialog.deleteLater()
 
     def test_blz_guide_dialog_builds_with_open_buttons(self):
         from PySide6.QtWidgets import QPushButton
@@ -1142,6 +1160,14 @@ class TestBlzGuideAndVersion(unittest.TestCase):
         # one Open button per link + the close button
         self.assertTrue(any(btn.objectName() == "primaryBtn" and "Ko-fi" in btn.text() for btn in buttons))
         self.assertGreaterEqual(len(buttons), len(BLZ_DOWNLOAD_LINKS) + 1)
+        from PySide6.QtWidgets import QLabel
+
+        labels = [lbl.text() for lbl in dialog.findChildren(QLabel)]
+        tr = Translator("en")
+        self.assertIn(tr.tr("blz_link_vsthemes"), labels)
+        self.assertIn(tr.tr("blz_link_vsthemes_desc"), labels)
+        self.assertTrue(any(btn.toolTip() == ui_module.VS_THEMES_VIVIAN_URL for btn in buttons))
+        self.assertTrue(any(btn.text() == tr.tr("blz_link_vsthemes_button") for btn in buttons))
         dialog.close()
         dialog.deleteLater()
 

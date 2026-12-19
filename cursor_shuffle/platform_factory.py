@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 import sys
-from abc import ABC, abstractmethod
 from typing import Protocol
-
-# Import shared types
-from .randomizer import CANONICAL_ROLES
 
 
 class PlatformBackend(Protocol):
     """Protocol defining the platform backend interface."""
 
     def apply_theme(self, theme_id: str, size: int) -> tuple[bool, list[str]]: ...
+
+    def reset_to_default(self, size: int = 24) -> tuple[bool, list[str]]: ...
 
     def session_display_info(self) -> tuple[str, str]: ...
 

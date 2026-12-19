@@ -41,7 +41,7 @@ PORTABLE_SETTINGS_KEYS = {
     "active_role_assignments",
 }
 NON_PORTABLE_KEYS = {
-    "active_theme", "shuffle_bag", "role_bags", "last_random_at", "last_shuffle_theme_id",
+    "active_theme", "default_mode", "shuffle_bag", "role_bags", "last_random_at", "last_shuffle_theme_id",
     "shuffle_click_counter", "per_role_last_assignments", "random_enabled",
     "random_on_start", "random_included_initialized", "cursor_mappings",
     "custom_cursor_base_id", "blz_guide_seen", "triggers_migrated",
