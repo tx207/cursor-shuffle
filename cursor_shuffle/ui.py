@@ -3138,7 +3138,6 @@ class MainWindow(QMainWindow):
             self.clicks_unsupported_lbl.setText(self.tr_key("clicks_unsupported_note"))
         clicks_row.addWidget(self.clicks_per_shuffle)
         clicks_row.addWidget(self.click_counter_lbl)
-        clicks_row.addWidget(self.clicks_unsupported_lbl)
         clicks_row.addStretch()
 
         schedule_row = QHBoxLayout()
@@ -3223,6 +3222,9 @@ class MainWindow(QMainWindow):
         f_rand.addRow(self.tr_key("lbl_interval"), interval_row)
         f_rand.addRow(_trig_row("clicks", "trig_clicks"))
         f_rand.addRow(self.tr_key("lbl_clicks_per"), clicks_row)
+        if not clicks_supported:
+            self.clicks_unsupported_lbl.setWordWrap(True)
+            f_rand.addRow(self.clicks_unsupported_lbl)
         f_rand.addRow(_trig_row("startup", "trig_startup"))
         f_rand.addRow(self.tr_key("lbl_startup_delay"), startup_delay_row)
         f_rand.addRow(_trig_row("schedule", "trig_schedule"))
@@ -3265,7 +3267,7 @@ class MainWindow(QMainWindow):
         self.pin_combos: dict[str, QComboBox] = {}
         self._populating_pins = False
         for row_idx, role in enumerate(CANONICAL_ROLES, start=1):
-            pin_grid.addWidget(QLabel(role), row_idx, 0)
+            pin_grid.addWidget(QLabel(self._role_display_name(role)), row_idx, 0)
             combo = SettingsComboBox()
             combo.currentIndexChanged.connect(lambda _i, _r=role: self._on_pin_changed(_r))
             self.pin_combos[role] = combo
@@ -3351,6 +3353,9 @@ class MainWindow(QMainWindow):
         l_idx = self.lang_combo.findData(self.settings.get("language", "auto"))
         if l_idx >= 0:
             self.lang_combo.setCurrentIndex(l_idx)
+        # Language is a standalone preference: commit it as soon as the user
+        # selects an option instead of requiring the separate Save button.
+        self.lang_combo.activated.connect(lambda _index: self._on_language_selected())
 
         f_tray.addRow(tray_info)
         f_tray.addRow(self.tr_key("lbl_close_action"), self.close_behavior_combo)
@@ -3724,6 +3729,28 @@ class MainWindow(QMainWindow):
         self.show_toast(self.tr_key("toast_bag_reshuffled"), kind="info", timeout_ms=3000)
 
     # --- Pinned roles: one fixed pack per cursor function ---
+    def _role_display_name(self, role: str) -> str:
+        """Return the translated, human-readable name for a canonical cursor role."""
+        role_keys = {
+            "default": "role_default",
+            "help": "role_help",
+            "progress": "role_progress",
+            "wait": "role_wait",
+            "crosshair": "role_crosshair",
+            "text": "role_text",
+            "pencil": "role_pencil",
+            "not-allowed": "role_not_allowed",
+            "size_ver": "role_size_ver",
+            "size_hor": "role_size_hor",
+            "size_fdiag": "role_size_fdiag",
+            "size_bdiag": "role_size_bdiag",
+            "fleur": "role_fleur",
+            "up-arrow": "role_up_arrow",
+            "pointer": "role_pointer",
+        }
+        key = role_keys.get(role)
+        return self.tr_key(key) if key else role
+
     def _rebuild_pin_combos(self) -> None:
         """Refresh the pin dropdowns from the current theme library."""
         if not hasattr(self, "pin_combos"):
@@ -3761,9 +3788,12 @@ class MainWindow(QMainWindow):
             self.show_toast(self.tr_key("toast_default_mode_active"), kind="info")
         elif theme_id:
             name = next((th["name"] for th in self.themes if th["id"] == theme_id), theme_id)
-            self.show_toast(self.tr_key("pin_applied_toast", role=role, name=name), kind="success")
+            role_name = self._role_display_name(role)
+            message = self.tr_key("pin_applied_toast", role=role_name, name=name)
+            self.show_toast(message, kind="success")
         else:
-            self.show_toast(self.tr_key("pin_cleared_toast", role=role), kind="info")
+            role_name = self._role_display_name(role)
+            self.show_toast(self.tr_key("pin_cleared_toast", role=role_name), kind="info")
         if pins and self.themes and not self._default_mode:
             self._apply_pins_now()
 
@@ -3798,8 +3828,7 @@ class MainWindow(QMainWindow):
             self.show_toast(str(exc), kind="error")
             return False
         self.settings["per_role_last_assignments"] = dict(assignments)
-        self._apply_by_id(mixed_id, show_dialog=False, custom_base_id=base_id)
-        return True
+        return self._apply_by_id(mixed_id, show_dialog=False, custom_base_id=base_id)
 
     # --- System Tray ---
     def setup_tray(self) -> None:
@@ -4537,8 +4566,27 @@ class MainWindow(QMainWindow):
         show_dialog: bool = False,
         custom_base_id: str = "",
         defer_preview: bool = False,
-    ) -> None:
-        ok, errors = apply_theme(theme_id, self.size.value())
+    ) -> bool:
+        try:
+            ok, errors = apply_theme(theme_id, self.size.value())
+        except Exception as exc:
+            ok, errors = False, [str(exc)]
+        errors = list(errors or [])
+        if not ok:
+            detail = "\n".join(errors[:5]) or self.tr_key("default_reset_unknown_error")
+            self.show_toast(
+                f"{self.tr_key('theme_apply_failed')}: {detail}",
+                kind="error",
+                timeout_ms=7000,
+            )
+            if show_dialog:
+                QMessageBox.warning(
+                    self,
+                    self.tr_key("msg_applied_title"),
+                    f"{self.tr_key('theme_apply_failed')}\n\n{detail}",
+                )
+            return False
+
         self.current_id = theme_id
         self._default_saved_theme_id = ""
         self.settings["custom_cursor_base_id"] = custom_base_id
@@ -4572,6 +4620,7 @@ class MainWindow(QMainWindow):
                 )
         elif show_dialog:
             self.show_toast(self.tr_key("toast_applied", name=theme_id), kind="success")
+        return True
 
     def apply_selected(self) -> None:
         t = self.selected()
@@ -4584,12 +4633,20 @@ class MainWindow(QMainWindow):
             return
         mappings = self._cursor_mappings_for(t["id"])
         if mappings:
-            custom_id, _custom_path = generate_custom_cursor_theme(
-                Path(t["path"]),
-                mappings,
-                USER_THEMES,
-                CONFIG_DIR / "cursor-originals",
-            )
+            try:
+                custom_id, _custom_path = generate_custom_cursor_theme(
+                    Path(t["path"]),
+                    mappings,
+                    USER_THEMES,
+                    CONFIG_DIR / "cursor-originals",
+                )
+            except Exception as exc:
+                self.show_toast(
+                    f"{self.tr_key('theme_apply_failed')}: {exc}",
+                    kind="error",
+                    timeout_ms=7000,
+                )
+                return
             self._apply_by_id(
                 custom_id,
                 show_dialog=True,
@@ -4675,9 +4732,10 @@ class MainWindow(QMainWindow):
         self.settings["per_role_last_assignments"] = dict(assignments)
         record_shuffle_outcome(self.settings, mixed_id)
         base_id = plan["choice"]["id"] if plan.get("choice") else ""
-        self._apply_by_id(
+        if not self._apply_by_id(
             mixed_id, show_dialog=False, custom_base_id=base_id, defer_preview=True
-        )
+        ):
+            return False
         self.save_settings()
         self._refresh_mixed_after_rotation(mixed_id, _mixed_path, old_mixed_paths)
         self._update_status_indicator()
@@ -4813,6 +4871,21 @@ class MainWindow(QMainWindow):
         self._arm_timer()
         self._update_status_indicator()
         self._tick_countdown()
+
+    def _on_language_selected(self) -> None:
+        """Persist language changes immediately and tell the user a restart is needed."""
+        new_lang = self.lang_combo.currentData()
+        if new_lang not in {"auto", "vi", "en"}:
+            return
+        if new_lang == self.settings.get("language", "auto"):
+            return
+
+        self.settings["language"] = new_lang
+        self.save_settings()
+        set_default_language(new_lang)
+        self.i18n.set_language(new_lang)
+        message = f"{self.tr_key('msg_saved_body')}\n{self.tr_key('msg_language_restart')}"
+        self.show_toast(message, kind="info", timeout_ms=8000)
 
     def save_preferences(self) -> None:
         old_lang = self.settings.get("language", "auto")

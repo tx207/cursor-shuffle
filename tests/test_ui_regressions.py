@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QCursor, QIcon, QImage, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QFormLayout, QLabel, QPushButton, QSystemTrayIcon
 
 from cursor_shuffle.i18n import Translator
 from cursor_shuffle.ui import (
@@ -57,6 +57,59 @@ class UiRegressionTests(unittest.TestCase):
         self.assertEqual(spin.value(), 6)
         combo.close()
         spin.close()
+
+    def test_automation_pin_roles_are_localized_and_click_note_wraps(self) -> None:
+        settings = {"random_included_initialized": True, "language": "vi", "hotkey": ""}
+        with (
+            patch("cursor_shuffle.ui.load_settings_file", return_value=settings),
+            patch("cursor_shuffle.ui.can_listen_global_mouse_clicks", return_value=(False, "unsupported")),
+            patch.object(MainWindow, "refresh"),
+        ):
+            window = MainWindow(start_hidden=True)
+        try:
+            pin_layout = window.pin_combos["default"].parentWidget().layout()
+            self.assertEqual(pin_layout.itemAtPosition(1, 0).widget().text(), "Mặc định (mũi tên)")
+            self.assertEqual(pin_layout.itemAtPosition(5, 0).widget().text(), "Tâm ngắm")
+
+            note = window.clicks_unsupported_lbl
+            self.assertTrue(note.wordWrap())
+            form = note.parentWidget().layout()
+            _row, role = form.getWidgetPosition(note)
+            self.assertEqual(role, QFormLayout.ItemRole.SpanningRole)
+        finally:
+            window._quitting = True
+            window.close()
+            window.deleteLater()
+
+    def test_language_selection_persists_without_save_all_button(self) -> None:
+        from cursor_shuffle.i18n import get_translator, set_default_language
+        from cursor_shuffle.randomizer import default_settings, load_settings_file, save_settings_file
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "settings.json"
+            settings = default_settings()
+            settings.update({"language": "en", "random_included_initialized": True})
+            with (
+                patch("cursor_shuffle.ui.load_settings_file", return_value=settings),
+                patch(
+                    "cursor_shuffle.ui.save_settings_file",
+                    side_effect=lambda value: save_settings_file(value, config),
+                ),
+                patch.object(MainWindow, "refresh"),
+            ):
+                window = MainWindow(start_hidden=True)
+                try:
+                    vi_index = window.lang_combo.findData("vi")
+                    window.lang_combo.activated.emit(vi_index)
+                    self.assertEqual(load_settings_file(config)["language"], "vi")
+                    self.assertEqual(window.settings["language"], "vi")
+                    self.assertEqual(window.i18n.lang, "vi")
+                    self.assertEqual(get_translator().lang, "vi")
+                finally:
+                    window._quitting = True
+                    window.close()
+                    window.deleteLater()
+                    set_default_language("auto")
 
     def test_save_language_and_restore_settings_use_translator(self) -> None:
         from cursor_shuffle.i18n import get_translator, set_default_language

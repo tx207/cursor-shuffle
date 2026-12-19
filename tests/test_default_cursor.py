@@ -214,7 +214,7 @@ class DefaultCursorUiTests(unittest.TestCase):
             patch("cursor_shuffle.ui.is_desktop_launcher_installed", return_value=False),
             patch("cursor_shuffle.ui.detect_gnome_tray_support", return_value=(False, "")),
             patch("cursor_shuffle.ui.reset_to_default", return_value=(True, [])) as reset,
-            patch("cursor_shuffle.ui.apply_theme", return_value=(True, [])),
+            patch("cursor_shuffle.ui.apply_theme", return_value=(True, [])) as apply,
         ):
             window = MainWindow(start_hidden=True)
             try:
@@ -262,6 +262,16 @@ class DefaultCursorUiTests(unittest.TestCase):
                 self.assertFalse(window.apply_default_cursor())
                 self.assertIn("reset boom", window.toast_lbl.text())
                 self.assertTrue(window._default_mode)
+
+                # A backend exception while leaving Default must be reported,
+                # not escape the Qt slot and terminate the application.
+                apply.side_effect = RuntimeError("apply boom")
+                with patch.object(window, "_cursor_mappings_for", return_value={}):
+                    window.apply_selected()
+                self.assertTrue(window._default_mode)
+                self.assertTrue(window.settings["default_mode"])
+                self.assertEqual(window.settings["active_theme"], "Demo")
+                self.assertIn("apply boom", window.toast_lbl.text())
             finally:
                 self._close(window)
 
