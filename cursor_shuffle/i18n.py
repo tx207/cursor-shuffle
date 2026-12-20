@@ -245,7 +245,9 @@ EN_TRANSLATIONS: dict[str, str] = {
     "tray_quit": "Quit",
     "btn_mixed_random": "Random",
     "mixed_pack_name": "Cursor Shuffle - Mixed",
-    "mixed_pack_hint": "Randomise each cursor role from the shuffle pool.",
+    # Shown on the Mixed pack card, its tooltip and the pack info dialog.
+    "mixed_pack_hint": "Mixed pack for the “Randomise each cursor function separately” "
+    "mode in Automation: every cursor role comes from your shuffle pool.",
     "active_prefix": "Active",
     "active_unset": "Not set",
     "library_summary": "{total} packs found ({in_pool} in shuffle pool)",
@@ -759,7 +761,8 @@ VI_TRANSLATIONS: dict[str, str] = {
     "tray_quit": "Thoát",
     "btn_mixed_random": "Random",
     "mixed_pack_name": "Cursor Shuffle - Mixed",
-    "mixed_pack_hint": "Random từng vai trò cursor từ danh sách Shuffle.",
+    "mixed_pack_hint": "Pack Mixed dùng cho chế độ “Random riêng theo từng chức năng cursor” "
+    "trong tab Tự động: mỗi chức năng cursor lấy từ danh sách Shuffle.",
     "active_prefix": "Đang dùng",
     "active_unset": "Chưa đặt",
     "library_summary": "Tìm thấy {total} pack ({in_pool} trong danh sách Shuffle)",

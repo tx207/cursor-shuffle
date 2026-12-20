@@ -56,6 +56,17 @@ class TranslationParityTests(unittest.TestCase):
         self.assertTrue(vietnamese)
         self.assertNotEqual(english, vietnamese)
 
+    def test_mixed_pack_hint_names_the_automation_mode(self) -> None:
+        """The Mixed pack description must quote the real per-role trigger label."""
+        for language, mapping in self.dicts.items():
+            with self.subTest(language=language):
+                mode = mapping["trig_per_role"]
+                self.assertIn(
+                    mode,
+                    mapping["mixed_pack_hint"],
+                    f"{language}: mixed_pack_hint no longer mentions the separate mode",
+                )
+
     def test_every_key_used_in_source_exists(self) -> None:
         used: dict[str, set[str]] = {}
         for path in sorted((ROOT / "cursor_shuffle").rglob("*.py")):
