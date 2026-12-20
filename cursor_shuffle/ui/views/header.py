@@ -60,7 +60,7 @@ class HeaderView(QFrame):
         window.view_group = QButtonGroup(window)
         window.view_group.setExclusive(True)
         window.view_tab_buttons = []
-        self._tab_keys = ("tab_library", "tab_automation", "tab_about")
+        self._tab_keys = ("tab_library", "tab_automation", "tab_shop", "tab_about")
         for idx, key in enumerate(self._tab_keys):
             btn = window._translated_button(key)
             btn.setObjectName("viewTabBtn")

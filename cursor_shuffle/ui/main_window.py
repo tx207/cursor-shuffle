@@ -291,7 +291,7 @@ class MainWindow(QMainWindow):
 
         if hasattr(self, "view_tab_buttons"):
             for button, key in zip(
-                self.view_tab_buttons, ("tab_library", "tab_automation", "tab_about")
+                self.view_tab_buttons, ("tab_library", "tab_automation", "tab_shop", "tab_about")
             ):
                 button.setText(self.tr_key(key))
         if hasattr(self, "size_title_lbl"):
@@ -866,7 +866,17 @@ class MainWindow(QMainWindow):
         self.views.auto = AutoView(self)
         self.pages.addWidget(self.views.auto.page)
 
-        # Page 3: About
+        # Page 3: Shop placeholder
+        self.views.shop = QWidget()
+        self.views.shop.setObjectName("shopPage")
+        shop_layout = QVBoxLayout(self.views.shop)
+        shop_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        shop_title = self._translated_label("shop_coming_soon")
+        shop_title.setObjectName("stateTitle")
+        shop_layout.addWidget(shop_title, alignment=Qt.AlignmentFlag.AlignCenter)
+        self.pages.addWidget(self.views.shop)
+
+        # Page 4: About
         self.views.about = AboutView(self)
         self.pages.addWidget(self.views.about.page)
 
