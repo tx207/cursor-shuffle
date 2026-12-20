@@ -11,7 +11,7 @@ The project targets Python 3.10 or later and is licensed under GPL-3.0-only.
 - `main.py` — Minimal application entry point.
 - `cursor_shuffle/app.py` — CLI and GUI bootstrap logic (headless flags, IPC probes).
 - `cursor_shuffle/ipc.py` — Single-instance local socket helper (QtNetwork only).
-- `cursor_shuffle/ui.py` — PySide6 user interface (the largest module; see "UI layering").
+- `cursor_shuffle/ui/` — PySide6 user interface package (see "UI Layering").
 - `cursor_shuffle/randomizer.py` — Shuffle Bag, triggers, and per-role pins.
 - `cursor_shuffle/platform_factory.py` — Runtime platform/backend selection.
 - `cursor_shuffle/platform_backend.py` — Linux platform integration.
@@ -28,13 +28,35 @@ The project targets Python 3.10 or later and is licensed under GPL-3.0-only.
 - `data/`, `flatpak/`, and `scripts/` — Desktop metadata, Flatpak manifest, and release helpers.
 - `installer.nsi`, `build-windows.ps1`, and `cursor-shuffle-win.spec` — Windows packaging configuration.
 
-## UI Layering (`cursor_shuffle/ui.py`)
+## UI Layering (`cursor_shuffle/ui/`)
 
-The module is ~7k lines and holds every screen, so new work must follow the
-existing seams instead of adding more cross-talk:
+The interface is a package so screens stay independently readable:
 
-- Widgets/helpers at the top (`CheckerboardCanvas`, `_BackgroundTask`, decode
-  pools) are generic; feature code goes into the matching `_build_*`/page method.
+- `tokens.py` — design tokens (palettes, spacing, radii, control sizes);
+  views read colours from `tokens.palette()`, never hard-coded hex values.
+- `icons.py` — inline SVG icon set (`icon()`/`pixmap()`, cached, falls back to
+  the `dot` glyph for unknown names).
+- `stylesheet.py` — one generated QSS per appearance (`build_stylesheet(mode)`,
+  `apply_stylesheet(app, mode)`).
+- `widgets.py` — shared building blocks (`make_card`, `make_pill`,
+  `make_icon_button`, `SettingsComboBox`, `ButtonFeedbackController`, …).
+- `deps.py` — `dep(name)` resolver so tests can
+  `patch("cursor_shuffle.ui.<name>")`; re-exported names live in
+  `ui/__init__.py`.
+- `state.py` — immutable `UiState` snapshot plus the pure text builders.
+- `workers.py` — `_BackgroundTask` and the bounded decode pools.
+- `library_list.py` — theme list widget and its item delegate.
+- `preview.py` — `CheckerboardCanvas` and `CursorPreviewWidget`.
+- `dialogs.py` — modal/non-modal dialogs (BLZ guide, win2xcur setup, missing
+  import).
+- `views/` — one module per screen (`header`, `toast`, `library`, `auto`,
+  `about`, `statusbar`); each exposes a `build(window, …)` helper and keeps
+  the window-attribute names the tests expect.
+- `main_window.py` — `MainWindow`: state, signals, shuffling and the glue
+  between views.
+
+Conventions:
+
 - Long operations use `_BackgroundTask` + `_run_background_with_progress`
   (imports, scans, backups, update checks) or the bounded `QThreadPool` decode
   helpers (previews, thumbnails). Results return through signals to the GUI thread.

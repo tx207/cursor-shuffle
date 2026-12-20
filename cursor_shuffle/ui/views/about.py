@@ -1,0 +1,151 @@
+"""About view: hero card with version, update status and diagnostics."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QFormLayout,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ... import APP_ID, APP_NAME, APP_VERSION
+from ...distro_info import distro_label
+from ...randomizer import CONFIG_FILE
+from .. import tokens
+from ..deps import dep
+from ..tokens import ABOUT_VIEW_MAX_WIDTH
+
+
+class AboutView:
+    """Builds the About & diagnostics page."""
+
+    def __init__(self, window):
+        self._window = window
+        self.page = QScrollArea()
+        self.page.setObjectName("aboutScroll")
+        self.page.setWidgetResizable(True)
+        self.page.setFrameShape(QFrame.Shape.NoFrame)
+
+        outer = QWidget()
+        outer.setObjectName("aboutPageRoot")
+        outer_hbox = QHBoxLayout(outer)
+        outer_hbox.setContentsMargins(28, 22, 28, 28)
+        outer_hbox.addStretch(1)
+
+        col_widget = QWidget()
+        col_widget.setObjectName("aboutColumn")
+        col_widget.setMaximumWidth(ABOUT_VIEW_MAX_WIDTH)
+        col_widget.setMinimumWidth(520)
+        col = QVBoxLayout(col_widget)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(16)
+
+        outer_hbox.addWidget(col_widget, 10)
+        outer_hbox.addStretch(1)
+        self.page.setWidget(outer)
+        self.column = col
+
+        self._build_hero()
+        self._build_diagnostics()
+
+    def _build_hero(self) -> None:
+        window = self._window
+        hero = QFrame()
+        hero.setObjectName("card")
+        hero_vbox = QVBoxLayout(hero)
+        hero_vbox.setContentsMargins(20, 20, 20, 20)
+        hero_vbox.setSpacing(8)
+        hero_vbox.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        pal = tokens.palette()
+        self.brand_lbl = QLabel(APP_NAME)
+        self.brand_lbl.setObjectName("stateTitle")
+        self.brand_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hero_vbox.addWidget(self.brand_lbl)
+
+        self.version_pill = QLabel(f"v{APP_VERSION}  ·  {APP_ID}")
+        self.version_pill.setObjectName("versionPill")
+        self.version_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hero_vbox.addWidget(self.version_pill, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        window.check_updates_btn = window._translated_button("check_for_updates")
+        window.check_updates_btn.setObjectName("accentGhostBtn")
+        window.check_updates_btn.setVisible(dep("sys").platform == "win32")
+        window.check_updates_btn.clicked.connect(lambda: window.check_for_updates(manual=True))
+        hero_vbox.addWidget(window.check_updates_btn, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        window.update_status_lbl = QLabel("")
+        window.update_status_lbl.setObjectName("mutedText")
+        window.update_status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        window.update_status_lbl.setWordWrap(True)
+        window.update_status_lbl.setVisible(dep("sys").platform == "win32")
+        hero_vbox.addWidget(window.update_status_lbl)
+
+        sub_about = window._translated_label("app_subtitle")
+        sub_about.setObjectName("mutedText")
+        sub_about.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hero_vbox.addWidget(sub_about)
+
+        self.hero = hero
+        self.column.addWidget(hero)
+        del pal
+
+    def _build_diagnostics(self) -> None:
+        window = self._window
+        self.diag_title = window._translated_section_title("about_diag_title")
+        self.column.addWidget(self.diag_title)
+
+        diag_box = QFrame()
+        diag_box.setObjectName("card")
+        df = QFormLayout(diag_box)
+        df.setContentsMargins(16, 14, 16, 14)
+        df.setHorizontalSpacing(14)
+        df.setVerticalSpacing(10)
+        df.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        df.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+
+        self.distro_value_lbl = QLabel(distro_label())
+        window._add_translated_form_row(df, "about_diag_distro", self.distro_value_lbl)
+
+        self.desktop_value_lbl = QLabel(f"{window.de_name} ({window.display_proto})")
+        window._add_translated_form_row(df, "about_diag_desktop", self.desktop_value_lbl)
+
+        window._about_flatpak_value_key = (
+            "about_flatpak_active" if dep("IS_FLATPAK") else "about_host_native"
+        )
+        window.about_flatpak_value_lbl = window._translated_label(window._about_flatpak_value_key)
+        window._add_translated_form_row(df, "about_diag_flatpak", window.about_flatpak_value_lbl)
+
+        window.about_tray_value_lbl = QLabel(window.tray_status_msg)
+        window._add_translated_form_row(df, "about_diag_tray", window.about_tray_value_lbl)
+
+        dirs_lbl = QLabel(", ".join(str(p) for p in dep("get_user_theme_dirs")()))
+        dirs_lbl.setObjectName("monoText")
+        window._add_translated_form_row(df, "about_diag_user_dirs", dirs_lbl)
+
+        sys_lbl = QLabel(", ".join(str(p) for p in dep("get_system_theme_dirs")()))
+        sys_lbl.setObjectName("monoText")
+        window._add_translated_form_row(df, "about_diag_system_dirs", sys_lbl)
+
+        cfg_lbl = QLabel(str(CONFIG_FILE))
+        cfg_lbl.setObjectName("monoText")
+        window._add_translated_form_row(df, "about_diag_config", cfg_lbl)
+
+        self.diag_card = diag_box
+        self.column.addWidget(diag_box)
+
+        how_row = QHBoxLayout()
+        btn_how = window._translated_button("how_it_works_btn")
+        btn_how.clicked.connect(window._show_how_it_works_dialog)
+        how_row.addStretch()
+        how_row.addWidget(btn_how)
+        how_row.addStretch()
+        self.column.addLayout(how_row)
+        self.column.addStretch()
+
+__all__ = ["AboutView"]

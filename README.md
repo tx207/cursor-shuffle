@@ -290,7 +290,19 @@ cursor_shuffle/
 ├── platform_backend.py     Linux: gsettings/dconf/GTK/KDE/Hyprland
 ├── windows/
 │   └── platform_backend.py Windows: Registry/Win32/hotkeys
-├── ui.py                   PySide6 UI (toasts, progress, async previews)
+├── ui/                     PySide6 UI package
+│   ├── main_window.py      MainWindow: state, shuffling, view glue
+│   ├── tokens.py           palettes, spacing, control sizes
+│   ├── icons.py            inline SVG icon set (cached)
+│   ├── stylesheet.py       generated QSS per appearance (dark/light)
+│   ├── widgets.py          shared cards, pills, buttons, feedback
+│   ├── deps.py             patchable collaborator resolver
+│   ├── state.py            UiState snapshot + pure text builders
+│   ├── workers.py          background tasks + decode pools
+│   ├── library_list.py     theme list + item delegate
+│   ├── preview.py          cursor preview tiles
+│   ├── dialogs.py          BLZ guide, win2xcur, missing-import dialogs
+│   └── views/              header, toast, library, auto, about, statusbar
 ├── randomizer.py           Shuffle Bag + triggers + pins + migration
 ├── cur_image.py            CUR/ANI decoder + animated frames
 ├── windows_cursor.py       pack import + install.inf + win2xcur
