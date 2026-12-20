@@ -15,6 +15,17 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import pytest
+
+# The GUI tests need the full Qt stack (QtWidgets plus the X11/OpenGL system
+# libraries).  A missing Qt *package* and a Qt package whose shared libraries
+# cannot load both have to skip, not error, so the Qt-free logic suite still
+# runs on minimal machines and in containers.
+try:  # pragma: no cover - environment probe
+    import PySide6.QtWidgets  # noqa: F401
+except ImportError as qt_error:  # pragma: no cover
+    pytest.skip(f"Qt GUI stack unavailable: {qt_error}", allow_module_level=True)
+
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtTest import QTest

@@ -1,0 +1,192 @@
+"""Backend interface parity and the safety rules around desktop integration.
+
+These tests need QtWidgets (the Linux backend imports Qt-backed helpers), so
+they are skipped on machines without the full Qt stack.
+"""
+
+from __future__ import annotations
+
+import inspect
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+# The GUI tests need the full Qt stack (QtWidgets plus the X11/OpenGL system
+# libraries).  A missing Qt *package* and a Qt package whose shared libraries
+# cannot load both have to skip, not error, so the Qt-free logic suite still
+# runs on minimal machines and in containers.
+try:  # pragma: no cover - environment probe
+    import PySide6.QtWidgets  # noqa: F401
+except ImportError as qt_error:  # pragma: no cover
+    pytest.skip(f"Qt GUI stack unavailable: {qt_error}", allow_module_level=True)
+
+from cursor_shuffle import platform_backend as pb  # noqa: E402
+from cursor_shuffle.platform_factory import PlatformBackend  # noqa: E402
+from cursor_shuffle.windows import platform_backend as windows_pb  # noqa: E402
+
+
+class BackendProtocolTests(unittest.TestCase):
+    def test_both_backends_implement_the_protocol(self) -> None:
+        protocol_names = {
+            name
+            for name, value in vars(PlatformBackend).items()
+            if callable(value) and not name.startswith("_")
+        }
+        for backend in (pb.LinuxBackend(), windows_pb.WindowsBackend()):
+            for name in protocol_names:
+                self.assertTrue(
+                    callable(getattr(backend, name, None)),
+                    f"{type(backend).__name__} is missing {name}()",
+                )
+
+    def test_shortcut_api_signatures_match(self) -> None:
+        """The GUI calls one signature on both platforms.
+
+        ``register_gnome_custom_shortcut()`` passes ``(accel, entry_script)``; a
+        backend with a narrower signature raised TypeError at runtime.
+        """
+        protocol_params = list(
+            inspect.signature(PlatformBackend.set_global_shortcut).parameters
+        )
+        self.assertIn("entry_script", protocol_params)
+        for backend in (pb.LinuxBackend(), windows_pb.WindowsBackend()):
+            params = list(inspect.signature(backend.set_global_shortcut).parameters)
+            for name in protocol_params:
+                self.assertIn(
+                    name, params, f"{type(backend).__name__}.set_global_shortcut"
+                )
+
+    def test_cli_command_is_built_for_both(self) -> None:
+        for backend in (pb.LinuxBackend(), windows_pb.WindowsBackend()):
+            command = backend.build_cli_command("--random")
+            self.assertIn("--random", command)
+
+
+class WindowsShortcutTests(unittest.TestCase):
+    def test_windows_reports_that_global_shortcuts_are_unsupported(self) -> None:
+        backend = windows_pb.WindowsBackend()
+        self.assertFalse(backend.supports_global_shortcut())
+        ok, message = backend.set_global_shortcut("<Primary><Alt>r")
+        self.assertFalse(ok)
+        self.assertTrue(message)
+
+    def test_windows_hotkey_parser_needs_a_modifier(self) -> None:
+        backend = windows_pb.WindowsBackend()
+        modifiers, vk, error = backend._parse_hotkey("R")
+        self.assertEqual((modifiers, vk, error), (0, 0x52, ""))
+        modifiers, vk, _ = backend._parse_hotkey("Ctrl+Alt+R")
+        self.assertEqual(vk, 0x52)
+        self.assertTrue(modifiers & windows_pb.MOD_CONTROL)
+        self.assertTrue(modifiers & windows_pb.MOD_ALT)
+        # GNOME-style accelerators must not degrade into a bare key.
+        modifiers, vk, _ = backend._parse_hotkey("<Primary><Alt>r")
+        self.assertEqual(vk, 0x52)
+        self.assertTrue(modifiers & windows_pb.MOD_CONTROL)
+        self.assertTrue(modifiers & windows_pb.MOD_ALT)
+        self.assertTrue(backend._parse_hotkey("Ctrl+Alt+Nope")[2])
+
+    def test_windows_remove_shortcut_is_a_noop(self) -> None:
+        ok, message = windows_pb.WindowsBackend().remove_global_shortcut()
+        self.assertTrue(ok)
+        self.assertTrue(message)
+
+
+class GnomeShortcutSafetyTests(unittest.TestCase):
+    """A failed read must never wipe other applications' keybindings."""
+
+    SLOT = pb.LinuxBackend.GNOME_CUSTOM_SLOT
+
+    def test_unreadable_list_aborts_without_writing(self) -> None:
+        backend = pb.LinuxBackend()
+        calls: list[list[str]] = []
+
+        def fake_run(args, timeout=5.0):
+            calls.append(list(args))
+            if "get" in args:
+                return True, "not-a-list-of-paths"
+            return True, ""
+
+        with patch.object(backend, "run", side_effect=fake_run):
+            ok, message = backend.remove_global_shortcut()
+        self.assertFalse(ok)
+        self.assertTrue(message)
+        self.assertFalse(
+            [call for call in calls if "set" in call],
+            "a failed parse must not write the keybinding list",
+        )
+
+    def test_other_applications_keep_their_entries(self) -> None:
+        backend = pb.LinuxBackend()
+        written: list[str] = []
+
+        def fake_run(args, timeout=5.0):
+            if "get" in args:
+                return True, f"['/org/gnome/custom0/', '{self.SLOT}']"
+            if "set" in args:
+                written.append(args[-1])
+            return True, ""
+
+        with patch.object(backend, "run", side_effect=fake_run):
+            ok, _message = backend.remove_global_shortcut()
+        self.assertTrue(ok)
+        self.assertEqual(written[0], "['/org/gnome/custom0/']")
+
+    def test_register_preserves_existing_entries(self) -> None:
+        backend = pb.LinuxBackend()
+        written: list[str] = []
+
+        def fake_run(args, timeout=5.0):
+            if "get" in args:
+                return True, "['/org/gnome/custom0/']"
+            if "set" in args and args[1] != "set":
+                written.append(args[-1])
+            return True, ""
+
+        with patch.object(backend, "run", side_effect=fake_run), patch.object(
+            backend, "build_cli_command", return_value="cursor-shuffle --random"
+        ):
+            ok, _message = backend.set_global_shortcut("<Primary><Alt>r")
+        self.assertTrue(ok)
+        self.assertIn("/org/gnome/custom0/", written[0])
+        self.assertIn(self.SLOT, written[0])
+
+
+class IniWriterTests(unittest.TestCase):
+    def test_update_merges_without_dropping_other_keys(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "gtk-3.0" / "settings.ini"
+            target.parent.mkdir(parents=True)
+            target.write_text(
+                "[Settings]\ngtk-theme-name=Adwaita\n"
+                "gtk-cursor-theme-name=Old\n"
+                "gtk-cursor-theme-size=24\n\n[Other]\nkey=value\n",
+                encoding="utf-8",
+            )
+            pb.update_ini_section(
+                target,
+                "[Settings]",
+                {"gtk-cursor-theme-name": "New", "gtk-cursor-theme-size": "48"},
+            )
+            text = target.read_text(encoding="utf-8")
+            self.assertIn("gtk-theme-name=Adwaita", text)
+            self.assertIn("gtk-cursor-theme-name=New", text)
+            self.assertIn("gtk-cursor-theme-size=48", text)
+            self.assertNotIn("=Old", text)
+            self.assertIn("[Other]", text)
+
+    def test_update_replaces_in_place_and_leaves_no_temp_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "kdeglobals"
+            target.write_text("[Icons]\nTheme=Breeze\n", encoding="utf-8")
+            pb.update_ini_section(target, "[Icons]", {"Theme": "Custom"})
+            self.assertEqual(
+                [path.name for path in Path(tmp).iterdir()], ["kdeglobals"]
+            )
+            self.assertIn("Theme=Custom", target.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -10,6 +10,17 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import pytest
+
+# The GUI tests need the full Qt stack (QtWidgets plus the X11/OpenGL system
+# libraries).  A missing Qt *package* and a Qt package whose shared libraries
+# cannot load both have to skip, not error, so the Qt-free logic suite still
+# runs on minimal machines and in containers.
+try:  # pragma: no cover - environment probe
+    import PySide6.QtWidgets  # noqa: F401
+except ImportError as qt_error:  # pragma: no cover
+    pytest.skip(f"Qt GUI stack unavailable: {qt_error}", allow_module_level=True)
+
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QColor, QCursor, QIcon, QImage, QPainter, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
@@ -923,6 +934,57 @@ class RefreshStatusTests(unittest.TestCase):
             patch.object(MainWindow, "refresh", lambda self, *args, **kwargs: None),
         ):
             return MainWindow(start_hidden=True)
+
+    def test_install_theme_dirs_leaves_settings_to_the_gui_thread(self) -> None:
+        """Import workers must not mutate settings or write the settings file."""
+        window = self._make_window()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                source = root / "src" / "Pack"
+                (source / "cursors").mkdir(parents=True)
+                (source / "cursors" / "default").write_bytes(b"Xcur" + b"\x00" * 24)
+                (source / "index.theme").write_text(
+                    "[Icon Theme]\nName=Pack\nInherits=Adwaita\n", encoding="utf-8"
+                )
+                icons = root / "icons"
+                icons.mkdir()
+                saved: list[int] = []
+                with (
+                    patch("cursor_shuffle.ui.USER_THEMES", icons),
+                    patch.object(window, "save_settings", side_effect=lambda: saved.append(1)),
+                ):
+                    installed = window._install_theme_dirs([source], interactive=False)
+                    self.assertEqual(installed, ["Pack"])
+                    self.assertEqual(saved, [], "worker path must not save settings")
+                    self.assertNotIn("Pack", window.settings.get("random_included", []))
+                    self.assertTrue((icons / "Pack" / "index.theme").is_file())
+
+                    # Pool bookkeeping happens in the completion callback.
+                    window._register_imported_themes(installed)
+                self.assertEqual(saved, [1])
+                self.assertIn("Pack", window.settings.get("random_included", []))
+        finally:
+            self._close_window(window)
+
+    def test_install_theme_dirs_uses_unique_names_off_thread(self) -> None:
+        window = self._make_window()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                source = root / "src" / "Pack"
+                (source / "cursors").mkdir(parents=True)
+                (source / "index.theme").write_text(
+                    "[Icon Theme]\nName=Pack\n", encoding="utf-8"
+                )
+                icons = root / "icons"
+                (icons / "Pack").mkdir(parents=True)
+                with patch("cursor_shuffle.ui.USER_THEMES", icons):
+                    installed = window._install_theme_dirs([source], interactive=False)
+                self.assertEqual(installed, ["Pack-2"])
+                self.assertTrue((icons / "Pack-2" / "index.theme").is_file())
+        finally:
+            self._close_window(window)
 
     def _wait_for_scan(self, window: MainWindow) -> None:
         deadline = time.monotonic() + 5.0

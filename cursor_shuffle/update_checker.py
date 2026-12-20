@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
 
@@ -20,7 +21,7 @@ _INSTALLER_NAME = re.compile(r"^Cursor_Shuffle_Setup_(\d+\.\d+\.\d+(?:\.\d+)?)_x
 _VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:[-+].*)?$", re.IGNORECASE)
 
 
-def _version_parts(version: str) -> tuple[int, int, int] | None:
+def _version_parts(version: str) -> tuple[int, int, int, int] | None:
     match = _VERSION.fullmatch(str(version).strip())
     if not match:
         return None
@@ -62,7 +63,7 @@ def check_latest_release(current_version: str = APP_VERSION, timeout: float = 8.
         page_url = RELEASES_URL
 
     asset_url = page_url
-    installer_asset = None
+    installer_asset: dict[str, Any] | None = None
     assets = payload.get("assets", [])
     if isinstance(assets, list):
         expected = f"Cursor_Shuffle_Setup_{tag.lstrip('v')}_x64.exe".lower()
@@ -82,7 +83,7 @@ def check_latest_release(current_version: str = APP_VERSION, timeout: float = 8.
                 and parsed_url.path.startswith(expected_prefix)
                 and unquote(parsed_url.path.rsplit("/", 1)[-1]) == name
             ):
-                asset_url = download_url
+                asset_url = str(download_url)
                 installer_asset = {
                     "name": name,
                     "url": download_url,
@@ -120,6 +121,7 @@ def download_release_installer(
         or unquote(parsed_url.path.rsplit("/", 1)[-1]) != name
     ):
         raise ValueError("Untrusted installer download URL")
+    url = str(url)
 
     try:
         expected_size = int(asset["size"])
@@ -137,7 +139,7 @@ def download_release_installer(
         if not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
             raise ValueError("Invalid installer checksum")
 
-    request = Request(url, headers={"User-Agent": "Cursor-Shuffle-Updater"})
+    request = Request(url, headers={"User-Agent": "Cursor-Shuffle-Updater"})  # noqa: S310
     fd, tmp_name = tempfile.mkstemp(prefix="cursor-shuffle-update-", suffix=".exe")
     destination = Path(tmp_name)
     received = 0

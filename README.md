@@ -191,8 +191,18 @@ Cursor Shuffle is **single-instance**: launching it again focuses the existing w
 | Print status as JSON | `cursor-shuffle --status` |
 | Launch in background | `cursor-shuffle --background` |
 | Print version (no Qt load) | `cursor-shuffle --version` |
+| Show every option | `cursor-shuffle --help` |
 
-> On GNOME, enable the global hotkey directly inside the **Automation** tab.
+`--status`, `--set-triggers`, `--set-mode`, `--size`, `--quit`, `--version`, and
+`--help` only touch settings and the local IPC socket, so they work over SSH and
+on machines without a display (no Qt GUI libraries needed). `--random` and
+`--apply` also load the platform backend so they work with or without the window
+running.
+
+> On GNOME, enable the system-wide hotkey inside the **Automation** tab (it is
+> registered through `gsettings`). Windows currently has no native
+> `WM_HOTKEY` handler, so the panel is hidden there and only the in-app
+> `Ctrl+Alt+R` shortcut is available.
 >
 > **System Default** removes the cursor overrides applied by Cursor Shuffle and pauses automatic rotation, mouse-click rotation, and hotkeys. It does not delete or reset themes in the library. Apply a theme to leave Default mode and resume the saved triggers.
 
@@ -248,7 +258,10 @@ Wayland blocks global click monitoring, so the trigger tracks *shuffle requests*
 ## 🛠️ Development, Packaging & Architecture
 
 ```bash
-# Run tests (headless Qt)
+# Lint (pyflakes rules: undefined names, unused imports, dead code)
+ruff check cursor_shuffle tests main.py
+
+# Run tests (headless Qt; GUI modules skip themselves when Qt cannot load)
 QT_QPA_PLATFORM=offscreen python3 -m pytest tests/ -q
 
 # Linux: build AppImage

@@ -12,13 +12,15 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 from pathlib import Path
-
-from PySide6.QtNetwork import QLocalSocket
-from PySide6.QtWidgets import QSystemTrayIcon
 
 from . import APP_ID, APP_NAME
 from .i18n import tr
+from .ipc import IPC_SERVER_NAME as IPC_SERVER_NAME  # re-exported for the UI
+from .ipc import send_ipc_command as _send_ipc_command
+from .platform_factory import PlatformBackend
 from .xcursor import (
     IS_FLATPAK,
     XDG_DATA_HOME as USER_XDG_DATA_HOME,
@@ -27,7 +29,7 @@ from .xcursor import (
 )
 
 
-class LinuxBackend:
+class LinuxBackend(PlatformBackend):
     """Linux platform backend using GNOME/KDE/XFCE/Hyprland configs."""
 
     IPC_SERVER_NAME = f"cursor-shuffle-{getpass.getuser()}"
@@ -103,6 +105,8 @@ class LinuxBackend:
         return de_name, proto
 
     def detect_tray_support(self) -> tuple[bool, str]:
+        from PySide6.QtWidgets import QSystemTrayIcon
+
         de_name, _ = self.session_display_info()
         if de_name != "GNOME":
             avail = QSystemTrayIcon.isSystemTrayAvailable()
@@ -135,22 +139,7 @@ class LinuxBackend:
         return False, tr("tray_gnome_hidden")
 
     def update_ini_section(self, target: Path, section_header: str, updates: dict[str, str]) -> None:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        lines = target.read_text(errors="replace").splitlines() if target.exists() else []
-        if section_header not in lines:
-            if lines and lines[-1].strip():
-                lines.append("")
-            lines.append(section_header)
-
-        i = lines.index(section_header) + 1
-        keys_prefix = tuple(f"{k}=" for k in updates)
-        while i < len(lines) and not lines[i].startswith("["):
-            if lines[i].startswith(keys_prefix):
-                lines.pop(i)
-            else:
-                i += 1
-        lines[i:i] = [f"{k}={v}" for k, v in updates.items()]
-        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        update_ini_section(target, section_header, updates)
 
     def apply_theme(self, theme_id: str, size: int) -> tuple[bool, list[str]]:
         """Apply Xcursor theme across GNOME (Wayland/X11), GTK3/4, KDE, XFCE, Hyprland & Xresources."""
@@ -311,9 +300,13 @@ class LinuxBackend:
         if not target.exists():
             return
         lines = target.read_text(errors="replace").splitlines()
-        if section_header not in lines:
+        header_index = next(
+            (i for i, line in enumerate(lines) if line.strip() == section_header),
+            None,
+        )
+        if header_index is None:
             return
-        index = lines.index(section_header) + 1
+        index = header_index + 1
         changed = False
         while index < len(lines) and not lines[index].startswith("["):
             key = lines[index].split("=", 1)[0].strip()
@@ -323,7 +316,7 @@ class LinuxBackend:
             else:
                 index += 1
         if changed:
-            target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            _write_text_atomic(target, "\n".join(lines) + "\n")
 
     def reset_to_default(self, size: int = 24) -> tuple[bool, list[str]]:
         """Remove the cursor overrides written by ``apply_theme``."""
@@ -478,31 +471,20 @@ class LinuxBackend:
         prefix = "".join(f"<{modifiers[part.lower()]}>" for part in parts[:-1] if part.lower() in modifiers)
         return f"{prefix}{key}"
 
+    def supports_global_shortcut(self) -> bool:
+        """GNOME-style shortcuts need ``gsettings`` on the host."""
+        return shutil.which("gsettings") is not None
+
     def set_global_shortcut(
         self, shortcut: str = "<Primary><Alt>r", entry_script: Path | None = None
     ) -> tuple[bool, str]:
         accel = self._gnome_shortcut(shortcut)
-        if not shutil.which("gsettings"):
-            return False, tr("gnome_gsettings_missing")
-
-        ok, raw = self.run(["gsettings", "get", self.GNOME_MEDIA_SCHEMA, "custom-keybindings"])
+        ok, paths, error = self._read_custom_keybindings()
         if not ok:
-            return False, tr("gnome_shortcut_read_failed", detail=raw)
-
-        cleaned = raw.strip()
-        if cleaned.startswith("@as "):
-            cleaned = cleaned[4:].strip()
-        try:
-            paths = list(ast.literal_eval(cleaned)) if cleaned else []
-        except Exception:
-            paths = []
+            return False, error
 
         if self.GNOME_CUSTOM_SLOT not in paths:
-            paths.append(self.GNOME_CUSTOM_SLOT)
-            formatted_list = "[" + ", ".join(f"'{p}'" for p in paths) + "]"
-            ok_set, err_set = self.run(
-                ["gsettings", "set", self.GNOME_MEDIA_SCHEMA, "custom-keybindings", formatted_list]
-            )
+            ok_set, err_set = self._write_custom_keybindings([*paths, self.GNOME_CUSTOM_SLOT])
             if not ok_set:
                 return False, tr("gnome_shortcut_update_failed", detail=err_set)
 
@@ -516,33 +498,66 @@ class LinuxBackend:
         ):
             ok_k, err_k = self.run(["gsettings", "set", item_schema, key, val])
             if not ok_k:
-                return False, tr("gnome_shortcut_key_failed", key=key, detail=err_k)
+                return False, tr("gnome_shortcut_key_failed", item=key, detail=err_k)
 
         return True, tr("gnome_shortcut_registered", accel=accel, cmd=cmd)
 
     def remove_global_shortcut(self) -> tuple[bool, str]:
-        if not shutil.which("gsettings"):
-            return False, tr("gnome_gsettings_missing")
-        ok, raw = self.run(["gsettings", "get", self.GNOME_MEDIA_SCHEMA, "custom-keybindings"])
+        ok, paths, error = self._read_custom_keybindings()
         if not ok:
-            return False, raw
-        cleaned = raw.strip()
-        if cleaned.startswith("@as "):
-            cleaned = cleaned[4:].strip()
-        try:
-            paths = [p for p in ast.literal_eval(cleaned) if p != self.GNOME_CUSTOM_SLOT] if cleaned else []
-        except Exception:
-            paths = []
-        formatted_list = "[" + ", ".join(f"'{p}'" for p in paths) + "]" if paths else "@as []"
-        ok_set, err_set = self.run(
-            ["gsettings", "set", self.GNOME_MEDIA_SCHEMA, "custom-keybindings", formatted_list]
-        )
+            return False, error
+
+        if self.GNOME_CUSTOM_SLOT in paths:
+            remaining = [path for path in paths if path != self.GNOME_CUSTOM_SLOT]
+            ok_set, err_set = self._write_custom_keybindings(remaining)
+            if not ok_set:
+                return False, tr("gnome_shortcut_update_failed", detail=err_set)
+
         item_schema = f"{self.GNOME_MEDIA_SCHEMA}.custom-keybinding:{self.GNOME_CUSTOM_SLOT}"
         for key in ("name", "command", "binding"):
             self.run(["gsettings", "reset", item_schema, key])
-        if not ok_set:
-            return False, err_set
         return True, tr("gnome_shortcut_removed")
+
+    # --- GNOME custom-keybinding helpers ---
+    def _read_custom_keybindings(self) -> tuple[bool, list[str], str]:
+        """Read the GNOME custom-keybindings list without ever guessing.
+
+        Returning a cleared list on a parse error used to make the caller write
+        ``@as []`` back to gsettings, deleting every custom shortcut the user
+        had registered for *other* applications.  A failed read is now an
+        error, and nothing is written.
+        """
+        if not shutil.which("gsettings"):
+            return False, [], tr("gnome_gsettings_missing")
+        ok, raw = self.run(["gsettings", "get", self.GNOME_MEDIA_SCHEMA, "custom-keybindings"])
+        if not ok:
+            return False, [], tr("gnome_shortcut_read_failed", detail=raw)
+
+        cleaned = raw.strip()
+        if cleaned.startswith("@as "):
+            cleaned = cleaned[4:].strip()
+        if not cleaned or cleaned == "[]":
+            return True, [], ""
+        try:
+            parsed = ast.literal_eval(cleaned)
+        except (ValueError, SyntaxError):
+            return False, [], tr("gnome_shortcut_unreadable", detail=cleaned[:200])
+        if not isinstance(parsed, (list, tuple)) or not all(isinstance(p, str) for p in parsed):
+            return False, [], tr("gnome_shortcut_unreadable", detail=cleaned[:200])
+        # Preserve every foreign entry, in order, and drop accidental duplicates
+        # of our own slot.
+        seen: list[str] = []
+        for path in parsed:
+            if path == self.GNOME_CUSTOM_SLOT and self.GNOME_CUSTOM_SLOT in seen:
+                continue
+            seen.append(path)
+        return True, seen, ""
+
+    def _write_custom_keybindings(self, paths: list[str]) -> tuple[bool, str]:
+        formatted = "[" + ", ".join(f"'{path}'" for path in paths) + "]" if paths else "@as []"
+        return self.run(
+            ["gsettings", "set", self.GNOME_MEDIA_SCHEMA, "custom-keybindings", formatted]
+        )
 
     # --- Autostart ---
     def _flatpak_autostart_portal(self, enable: bool) -> tuple[bool, str]:
@@ -692,18 +707,7 @@ class LinuxBackend:
 
     # --- IPC ---
     def send_ipc_command(self, command: str, timeout_ms: int = 350) -> tuple[bool, str]:
-        sock = QLocalSocket()
-        sock.connectToServer(self.IPC_SERVER_NAME)
-        if not sock.waitForConnected(timeout_ms):
-            return False, ""
-        sock.write(command.encode("utf-8"))
-        sock.flush()
-        if sock.waitForReadyRead(1000):
-            resp = bytes(sock.readAll()).decode("utf-8", errors="replace").strip()
-        else:
-            resp = "OK"
-        sock.disconnectFromServer()
-        return True, resp
+        return _send_ipc_command(command, timeout_ms, server_name=self.IPC_SERVER_NAME)
 
     # --- Global Mouse Click Listener (X11 only) ---
     def can_listen_global_mouse_clicks(self) -> tuple[bool, str]:
@@ -747,7 +751,6 @@ HOME = Path.home()
 GNOME_MEDIA_SCHEMA = "org.gnome.settings-daemon.plugins.media-keys"
 GNOME_CUSTOM_BASE = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings"
 GNOME_CUSTOM_SLOT = f"{GNOME_CUSTOM_BASE}/cursor-shuffle-random/"
-IPC_SERVER_NAME = f"cursor-shuffle-{getpass.getuser()}"
 
 _DCONF_GIO_MODULE_PATHS = (
     "/app/lib/gio/modules/libdconfsettings.so",
@@ -779,23 +782,52 @@ def run(args: list[str], timeout: float = 5.0) -> tuple[bool, str]:
         return False, str(e)
 
 
+def _write_text_atomic(target: Path, text: str) -> None:
+    """Replace ``target`` without ever leaving a half-written config file."""
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if target.exists():
+            shutil.copymode(target, tmp_name)
+        os.replace(tmp_name, target)
+    finally:
+        if os.path.exists(tmp_name):
+            Path(tmp_name).unlink(missing_ok=True)
+
+
 def update_ini_section(target: Path, section_header: str, updates: dict[str, str]) -> None:
+    """Merge ``updates`` into one INI section atomically.
+
+    These files (``gtk-3.0/settings.ini``, ``gtk-4.0/settings.ini``,
+    ``kdeglobals``, ``kcminputrc``) are shared with every other GTK/KDE app, so
+    the rewrite goes through a temp file + ``os.replace``: an interrupted write
+    must never truncate the user's desktop configuration.
+    """
+    target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     lines = target.read_text(errors="replace").splitlines() if target.exists() else []
-    if section_header not in lines:
+    header_index = next(
+        (index for index, line in enumerate(lines) if line.strip() == section_header),
+        None,
+    )
+    if header_index is None:
         if lines and lines[-1].strip():
             lines.append("")
         lines.append(section_header)
+        header_index = len(lines) - 1
 
-    i = lines.index(section_header) + 1
-    keys_prefix = tuple(f"{k}=" for k in updates)
+    i = header_index + 1
+    keys_prefix = tuple(f"{k.strip()}=" for k in updates)
     while i < len(lines) and not lines[i].startswith("["):
-        if lines[i].startswith(keys_prefix):
+        if lines[i].strip().startswith(keys_prefix):
             lines.pop(i)
         else:
             i += 1
     lines[i:i] = [f"{k}={v}" for k, v in updates.items()]
-    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _write_text_atomic(target, "\n".join(lines) + "\n")
 
 
 def is_flatpak_override_supported() -> bool:
@@ -900,6 +932,10 @@ def session_display_info() -> tuple[str, str]:
     return _backend().session_display_info()
 
 
+def supports_global_shortcut() -> bool:
+    return _backend().supports_global_shortcut()
+
+
 def register_gnome_custom_shortcut(
     accel: str = "<Primary><Alt>r", entry_script: Path | None = None
 ) -> tuple[bool, str]:
@@ -917,8 +953,8 @@ class GlobalMouseClickListener:
 
     def __init__(self, on_click) -> None:
         self._on_click = on_click
-        self._stop_event = None
-        self._thread = None
+        self._stop_event: threading.Event | None = None
+        self._thread: threading.Thread | None = None
 
     def start(self) -> bool:
         if self._thread is not None and self._thread.is_alive():

@@ -7,7 +7,9 @@
 #>
 
 param(
-    [string]$Version = "1.1.0.1",
+    # Empty = read cursor_shuffle/__init__.py, so the installer can never be
+    # built with a different version than the app reports at runtime.
+    [string]$Version = "",
     [ValidateSet("x64")][string]$Arch = "x64",
     [switch]$SkipPyInstaller,
     [switch]$SkipNSIS,
@@ -18,6 +20,17 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $versionSource = Join-Path $PSScriptRoot "cursor_shuffle\__init__.py"
+    $match = Select-String -Path $versionSource -Pattern '^_FALLBACK_VERSION = "([^"]+)"' |
+        Select-Object -First 1
+    if (-not $match) {
+        throw "Could not read _FALLBACK_VERSION from $versionSource"
+    }
+    $Version = $match.Matches[0].Groups[1].Value
+    Write-Host "==> Version from cursor_shuffle/__init__.py: $Version" -ForegroundColor DarkGray
+}
+
 $Version = $Version -replace '^v', ''
 $versionParts = @($Version -split '\.' | Where-Object { $_ -match '^\d+$' })
 if ($versionParts.Count -ge 1 -and $versionParts.Count -le 4) {
@@ -26,7 +39,7 @@ if ($versionParts.Count -ge 1 -and $versionParts.Count -le 4) {
     }
     $ViVersion = ($versionParts[0..3]) -join '.'
 } else {
-    $ViVersion = "1.1.0.1"
+    throw "Version must be numeric, for example 1.1.1 or 1.1.1.0 (without a leading v)."
 }
 
 if ($SkipNSIS -and $SkipPortable) {

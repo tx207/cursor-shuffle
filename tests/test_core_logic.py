@@ -6,7 +6,6 @@ import io
 import json
 import os
 import re
-import struct
 import tarfile
 import tempfile
 import unittest
@@ -49,36 +48,55 @@ def _symlink(target, link) -> None:
 
 class HeadlessCliTests(unittest.TestCase):
     def test_quit_cli_waits_for_running_gui_to_stop(self) -> None:
-        backend = Mock()
-        backend.send_ipc_command.side_effect = [
-            (True, "QUIT"),
-            (True, "STATUS"),
-            (False, ""),
-        ]
+        send = Mock(side_effect=[(True, "QUIT"), (True, "STATUS"), (False, "")])
         with (
-            patch("cursor_shuffle.app.get_backend", return_value=backend),
+            patch("cursor_shuffle.app.send_ipc_command", send),
             patch("cursor_shuffle.app.time.sleep"),
         ):
             self.assertEqual(run_headless_cli(["--quit"]), 0)
         self.assertEqual(
-            [call.args[0] for call in backend.send_ipc_command.call_args_list],
+            [call.args[0] for call in send.call_args_list],
             ["QUIT", "STATUS", "STATUS"],
         )
 
     def test_quit_cli_is_noop_if_gui_is_not_running(self) -> None:
-        backend = Mock()
-        backend.send_ipc_command.return_value = (False, "")
-        with patch("cursor_shuffle.app.get_backend", return_value=backend):
+        send = Mock(return_value=(False, ""))
+        with patch("cursor_shuffle.app.send_ipc_command", send):
             self.assertEqual(run_headless_cli(["--quit"]), 0)
-        backend.send_ipc_command.assert_called_once_with("QUIT")
+        send.assert_called_once_with("QUIT")
 
     def test_list_triggers_does_not_construct_platform_backend(self) -> None:
         output = io.StringIO()
-        with patch("cursor_shuffle.app.get_backend", side_effect=AssertionError("backend should stay lazy")):
+        with patch(
+            "cursor_shuffle.app._backend",
+            side_effect=AssertionError("backend should stay lazy"),
+        ):
             with redirect_stdout(output):
                 result = run_headless_cli(["--list-triggers"])
         self.assertEqual(result, 0)
         self.assertEqual(output.getvalue().strip(), "timer,clicks,startup,schedule,per_role,idle")
+
+    def test_settings_only_commands_never_load_the_platform_backend(self) -> None:
+        """--status / --set-triggers must work on a machine without Qt GUI libs."""
+        send = Mock(return_value=(False, ""))
+        settings = {
+            "default_mode": False,
+            "active_theme": "Pack",
+            "size": 24,
+            "shuffle_bag": [],
+            "random_enabled": False,
+            "shuffle_triggers": [],
+        }
+        with (
+            patch("cursor_shuffle.app.send_ipc_command", send),
+            patch("cursor_shuffle.app.load_settings_file", return_value=dict(settings)),
+            patch(
+                "cursor_shuffle.app._backend",
+                side_effect=AssertionError("backend should stay lazy"),
+            ),
+        ):
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(run_headless_cli(["--status"]), 0)
 
 
 class ScheduleTests(unittest.TestCase):
@@ -277,12 +295,15 @@ class MetadataTests(unittest.TestCase):
         flatpak = (ROOT / "flatpak" / "io.github.tx207.cursor-shuffle.yml").read_text(encoding="utf-8")
         self.assertIn(f"tag: v{APP_VERSION}", flatpak)
         windows_build = (ROOT / "build-windows.ps1").read_text(encoding="utf-8")
-        self.assertIn(f'[string]$Version = "{APP_VERSION}"', windows_build)
-        vi_version = ".".join((APP_VERSION.split(".") + ["0"] * 4)[:4])
-        self.assertIn(f'$ViVersion = "{vi_version}"', windows_build)
+        # The build script must not carry its own copy of the version: it reads
+        # _FALLBACK_VERSION from the package so the installer and the runtime
+        # version cannot drift apart.
+        self.assertIn("_FALLBACK_VERSION", windows_build)
+        self.assertNotIn(APP_VERSION, windows_build)
         installer = (ROOT / "installer.nsi").read_text(encoding="utf-8")
-        self.assertIn(f'!define VERSION "{APP_VERSION}"', installer)
-        self.assertIn(f'!define VI_VERSION "{vi_version}"', installer)
+        self.assertIn('!error "VERSION is not defined', installer)
+        self.assertIn('!error "VI_VERSION is not defined', installer)
+        self.assertNotIn(APP_VERSION, installer)
         self.assertIn('Delete "$INSTDIR\\cursor-shuffle.exe.previous"', installer)
         self.assertIn('RMDir /r "$INSTDIR\\_internal.previous"', installer)
         self.assertIn('Function .onInstFailed', installer)

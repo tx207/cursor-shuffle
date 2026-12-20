@@ -27,7 +27,7 @@ ${UnStrStr}
     !define WEBSITE "https://github.com/tx207/cursor-shuffle"
 !endif
 !ifndef VERSION
-    !define VERSION "1.1.0.1"
+    !error "VERSION is not defined. Build through build-windows.ps1 (or pass /DVERSION=x.y.z)."
 !endif
 !ifndef ARCH
     !define ARCH "x64"
@@ -89,7 +89,7 @@ SetCompressorDictSize 32
 ; Version & Metadata (after MUI_LANGUAGE so ${LANG_ENGLISH} is defined)
 ;--------------------------------------------------------------------
 !ifndef VI_VERSION
-    !define VI_VERSION "1.1.0.1"
+    !error "VI_VERSION is not defined (4-part numeric version). Build through build-windows.ps1."
 !endif
 VIProductVersion "${VI_VERSION}"
 VIFileVersion "${VI_VERSION}"

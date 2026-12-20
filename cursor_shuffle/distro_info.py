@@ -1,4 +1,9 @@
-"""Distribution detection for win2xcur installation guidance."""
+"""Distribution detection for win2xcur installation guidance.
+
+One table drives both :func:`detect_distro` and :func:`distro_setup_key`, so the
+package-manager hint shown to the user and the command block copied to the
+clipboard can never disagree.
+"""
 
 from __future__ import annotations
 
@@ -6,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-_OS_RELEASE_PATHS = (Path("/etc/os-release"), Path("/usr/lib/os-release"))
+_OS_RELEASE_PATHS = (Path("/etc/os-release"), Path("/usr/lib/os-release"), Path("/usr/local/lib/os-release"))
 
 
 @dataclass
@@ -14,14 +19,61 @@ class DistroInfo:
     id: str              # Normalized ID (e.g., "ubuntu", "fedora", "arch")
     name: str            # Pretty name (e.g., "Ubuntu 24.04")
     version: str         # Version string
-    win2xcur_id: str     # Key for WIN2XCUR_SETUP_COMMANDS
+    win2xcur_id: str     # Always a real key of WIN2XCUR_SETUP_COMMANDS
     package_manager: str # "apt", "dnf", "pacman", "zypper", "apk", etc.
     is_known: bool       # Whether we have specific instructions
 
 
+@dataclass(frozen=True)
+class _DistroEntry:
+    """Single source of truth for one /etc/os-release ID."""
+
+    win2xcur_id: str
+    package_manager: str
+    prefix: str
+
+
+# Keys are /etc/os-release ``ID`` values (lowercased).
+_DISTROS: dict[str, _DistroEntry] = {
+    "ubuntu": _DistroEntry("ubuntu", "apt", "Ubuntu"),
+    "debian": _DistroEntry("debian", "apt", "Debian"),
+    "kali": _DistroEntry("debian", "apt", "Kali Linux"),
+    "linuxmint": _DistroEntry("debian", "apt", "Linux Mint"),
+    "mint": _DistroEntry("debian", "apt", "Linux Mint"),
+    "pop": _DistroEntry("ubuntu", "apt", "Pop!_OS"),
+    "elementary": _DistroEntry("ubuntu", "apt", "elementary OS"),
+    "zorin": _DistroEntry("ubuntu", "apt", "Zorin OS"),
+    "neon": _DistroEntry("ubuntu", "apt", "KDE neon"),
+    "fedora": _DistroEntry("fedora", "dnf", "Fedora"),
+    "rhel": _DistroEntry("fedora", "dnf", "Red Hat Enterprise Linux"),
+    "rocky": _DistroEntry("fedora", "dnf", "Rocky Linux"),
+    "almalinux": _DistroEntry("fedora", "dnf", "AlmaLinux"),
+    "centos": _DistroEntry("fedora", "dnf", "CentOS"),
+    "arch": _DistroEntry("arch", "pacman", "Arch Linux"),
+    "manjaro": _DistroEntry("arch", "pacman", "Manjaro"),
+    "endeavouros": _DistroEntry("arch", "pacman", "EndeavourOS"),
+    "artix": _DistroEntry("arch", "pacman", "Artix Linux"),
+    "garuda": _DistroEntry("arch", "pacman", "Garuda Linux"),
+    "opensuse-tumbleweed": _DistroEntry("opensuse", "zypper", "openSUSE Tumbleweed"),
+    "opensuse-leap": _DistroEntry("opensuse", "zypper", "openSUSE Leap"),
+    "opensuse": _DistroEntry("opensuse", "zypper", "openSUSE"),
+    "sles": _DistroEntry("opensuse", "zypper", "SUSE Linux Enterprise"),
+    "alpine": _DistroEntry("alpine", "apk", "Alpine Linux"),
+    # Known distributions without a dedicated win2xcur block reuse "generic".
+    "void": _DistroEntry("generic", "xbps", "Void Linux"),
+    "nixos": _DistroEntry("generic", "nix", "NixOS"),
+    "gentoo": _DistroEntry("generic", "emerge", "Gentoo"),
+}
+
+# Dedicated setup blocks; "generic"/"other" cover everything else.
+_SETUP_KEYS = frozenset({"ubuntu", "debian", "fedora", "arch", "opensuse", "alpine"})
+
+# ``ID_LIKE`` tokens that are not distro IDs of their own.
+_ID_LIKE_ALIASES = {"suse": "opensuse", "sles": "opensuse", "rhel": "fedora", "centos": "fedora"}
+
+
 def read_os_release() -> dict[str, str]:
-    """Parse /etc/os-release into a dict."""
-    data: dict[str, str] = {}
+    """Parse the first readable os-release file into a dict."""
     content = ""
     for path in _OS_RELEASE_PATHS:
         try:
@@ -30,8 +82,9 @@ def read_os_release() -> dict[str, str]:
         except OSError:
             continue
     if not content:
-        return data
+        return {}
 
+    data: dict[str, str] = {}
     for line in content.splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
@@ -39,6 +92,18 @@ def read_os_release() -> dict[str, str]:
         key, value = line.split("=", 1)
         data[key.strip()] = value.strip().strip('"')
     return data
+
+
+def _entry_for_id_like(id_like: str) -> _DistroEntry | None:
+    """Resolve ``ID_LIKE`` (space separated IDs) through the shared table."""
+    for token in id_like.split():
+        token = token.strip().lower()
+        if not token:
+            continue
+        entry = _DISTROS.get(_ID_LIKE_ALIASES.get(token, token))
+        if entry is not None:
+            return entry
+    return None
 
 
 def detect_distro() -> DistroInfo:
@@ -59,98 +124,26 @@ def detect_distro() -> DistroInfo:
     name = os_release.get("PRETTY_NAME", os_release.get("NAME", "Linux"))
     version = os_release.get("VERSION_ID", "")
 
-    # Map ID to our known distros
-    distro_map: dict[str, tuple[str, str, str]] = {
-        # (win2xcur_id, package_manager, pretty_name_prefix)
-        "ubuntu": ("ubuntu", "apt", "Ubuntu"),
-        "debian": ("debian", "apt", "Debian"),
-        "kali": ("debian", "apt", "Kali Linux"),
-        "linuxmint": ("ubuntu", "apt", "Linux Mint"),
-        "mint": ("ubuntu", "apt", "Linux Mint"),
-        "pop": ("ubuntu", "apt", "Pop!_OS"),
-        "elementary": ("ubuntu", "apt", "elementary OS"),
-        "zorin": ("ubuntu", "apt", "Zorin OS"),
-        "neon": ("ubuntu", "apt", "KDE neon"),
-        "fedora": ("fedora", "dnf", "Fedora"),
-        "rhel": ("fedora", "dnf", "Red Hat Enterprise Linux"),
-        "rocky": ("fedora", "dnf", "Rocky Linux"),
-        "almalinux": ("fedora", "dnf", "AlmaLinux"),
-        "centos": ("fedora", "dnf", "CentOS"),
-        "arch": ("arch", "pacman", "Arch Linux"),
-        "manjaro": ("arch", "pacman", "Manjaro"),
-        "endeavouros": ("arch", "pacman", "EndeavourOS"),
-        "artix": ("arch", "pacman", "Artix Linux"),
-        "garuda": ("arch", "pacman", "Garuda Linux"),
-        "opensuse-tumbleweed": ("opensuse", "zypper", "openSUSE Tumbleweed"),
-        "opensuse-leap": ("opensuse", "zypper", "openSUSE Leap"),
-        "opensuse": ("opensuse", "zypper", "openSUSE"),
-        "sles": ("opensuse", "zypper", "SUSE Linux Enterprise"),
-        "alpine": ("alpine", "apk", "Alpine Linux"),
-        "void": ("void", "xbps", "Void Linux"),
-        "nixos": ("nixos", "nix", "NixOS"),
-        "gentoo": ("gentoo", "emerge", "Gentoo"),
-    }
-
-    # Check direct ID first
-    if distro_id in distro_map:
-        win2xcur_id, pkg_mgr, prefix = distro_map[distro_id]
+    entry = _DISTROS.get(distro_id)
+    if entry is not None:
         return DistroInfo(
             id=distro_id,
-            name=f"{prefix} {version}",
+            name=f"{entry.prefix} {version}".strip(),
             version=version,
-            win2xcur_id=win2xcur_id,
-            package_manager=pkg_mgr,
+            win2xcur_id=entry.win2xcur_id,
+            package_manager=entry.package_manager,
             is_known=True,
         )
 
-    # Check ID_LIKE for derivatives
-    for like_id in id_like.split():
-        if like_id in distro_map:
-            win2xcur_id, pkg_mgr, prefix = distro_map[like_id]
-            return DistroInfo(
-                id=distro_id,
-                name=f"{name} (based on {prefix})",
-                version=version,
-                win2xcur_id=win2xcur_id,
-                package_manager=pkg_mgr,
-                is_known=True,
-            )
-
-    # Fallback: guess from ID_LIKE keywords
-    if "debian" in id_like or "ubuntu" in id_like:
+    # Derivatives (e.g. ID=nobara, ID_LIKE="ubuntu debian").
+    entry = _entry_for_id_like(id_like)
+    if entry is not None:
         return DistroInfo(
             id=distro_id,
-            name=name,
+            name=f"{name} (based on {entry.prefix})",
             version=version,
-            win2xcur_id="ubuntu",
-            package_manager="apt",
-            is_known=True,
-        )
-    if "fedora" in id_like or "rhel" in id_like:
-        return DistroInfo(
-            id=distro_id,
-            name=name,
-            version=version,
-            win2xcur_id="fedora",
-            package_manager="dnf",
-            is_known=True,
-        )
-    if "arch" in id_like:
-        return DistroInfo(
-            id=distro_id,
-            name=name,
-            version=version,
-            win2xcur_id="arch",
-            package_manager="pacman",
-            is_known=True,
-        )
-    if "suse" in id_like or "opensuse" in id_like:
-        return DistroInfo(
-            id=distro_id,
-            name=name,
-            version=version,
-            win2xcur_id="opensuse",
-            package_manager="zypper",
+            win2xcur_id=entry.win2xcur_id,
+            package_manager=entry.package_manager,
             is_known=True,
         )
 
@@ -171,34 +164,20 @@ def get_win2xcur_install_commands(distro: DistroInfo | None = None) -> tuple[str
     if distro is None:
         distro = detect_distro()
 
-    commands = WIN2XCUR_SETUP_COMMANDS.get(distro.win2xcur_id, WIN2XCUR_SETUP_COMMANDS["other"])
-    return commands
+    key = distro.win2xcur_id if distro.win2xcur_id in WIN2XCUR_SETUP_COMMANDS else "other"
+    return WIN2XCUR_SETUP_COMMANDS[key]
 
 
 def distro_setup_key() -> str:
     """Return the setup-command key, using ``other`` for unknown distros."""
-    info = detect_distro()
-    direct = {
-        "ubuntu": "ubuntu", "debian": "debian", "kali": "debian",
-        "linuxmint": "debian", "mint": "debian", "pop": "ubuntu",
-        "elementary": "ubuntu", "zorin": "ubuntu", "neon": "ubuntu",
-        "fedora": "fedora", "rhel": "fedora", "rocky": "fedora",
-        "almalinux": "fedora", "centos": "fedora", "arch": "arch",
-        "manjaro": "arch", "endeavouros": "arch", "artix": "arch",
-        "garuda": "arch", "opensuse-tumbleweed": "opensuse",
-        "opensuse-leap": "opensuse", "opensuse": "opensuse", "sles": "opensuse",
-        "alpine": "alpine",
-    }
-    if info.id in direct:
-        return direct[info.id]
-    id_like = read_os_release().get("ID_LIKE", "").lower().split()
-    for family in id_like:
-        if family in direct:
-            return direct[family]
-    return "other"
+    key = detect_distro().win2xcur_id
+    return key if key in _SETUP_KEYS else "other"
 
 
 def distro_label() -> str:
     """Return the distribution's human-readable name without inventing one."""
-    info = detect_distro()
-    return read_os_release().get("PRETTY_NAME") or info.name or "Linux"
+    os_release = read_os_release()
+    pretty = os_release.get("PRETTY_NAME")
+    if pretty:
+        return pretty
+    return detect_distro().name or "Linux"

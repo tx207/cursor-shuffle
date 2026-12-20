@@ -10,6 +10,7 @@ import shutil
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from . import LEGACY_CONFIG_DIRS
 
@@ -103,7 +104,7 @@ def is_mixed_theme(theme: dict) -> bool:
     # Some callers generate a mixed theme with the generic CursorShuffle-
     # prefix.  Recognise that form only for app-managed records; an ordinary
     # user pack may happen to use the same display name.
-    return (
+    return bool(
         is_generated_theme_id(theme.get("id")) or theme.get("generated") or theme.get("generated_pack")
     ) and name == MIXED_THEME_NAME.lower()
 
@@ -425,6 +426,23 @@ def canonical_role_assignments(assignments: object) -> dict[str, str]:
 # Theme pool selection
 # ---------------------------------------------------------------------------
 
+def ensure_pool_initialized(settings: dict, themes: list[dict]) -> bool:
+    """Seed ``random_included`` on first run; return True when settings changed.
+
+    Both the GUI and the headless CLI call this, so ``cursor-shuffle --random``
+    (hotkey / autostart, before the window ever ran) starts from the same pool
+    instead of reporting an empty shuffle pool.  An already-initialised config
+    keeps whatever the user selected, including a deliberately empty pool.
+    """
+    if settings.get("random_included_initialized", False):
+        return False
+    sources = [t for t in themes if not is_generated_theme(t)]
+    user_ids = [t["id"] for t in sources if t.get("user", False)]
+    settings["random_included"] = user_ids or [t["id"] for t in sources]
+    settings["random_included_initialized"] = True
+    return True
+
+
 def get_shuffle_pool(themes: list[dict], settings: dict) -> list[dict]:
     # Generated packs (Mixed / Pinned / custom copies) are artifacts, never
     # mixing sources — even when they are visible/pinned in the library.
@@ -434,17 +452,10 @@ def get_shuffle_pool(themes: list[dict], settings: dict) -> list[dict]:
         return themes
     if mode == "user_only":
         return [t for t in themes if t.get("user", False)]
-    # "selected"
+    # "selected": an empty list means the user cleared the pool.  First-run
+    # seeding lives in ensure_pool_initialized() so it happens once, on the
+    # thread that owns the settings file.
     included = set(settings.get("random_included") or [])
-    if (
-        not included
-        and "random_included" not in settings
-        and not settings.get("random_included_initialized", False)
-    ):
-        # First run: default to all user themes.  An explicitly stored empty
-        # list means the user cleared the pool — never fall back to unchecked
-        # themes in that case.
-        included = {t["id"] for t in themes if t.get("user", False)}
     return [t for t in themes if t["id"] in included]
 
 
@@ -457,7 +468,7 @@ def bag_draw(
     bag: list[str],
     *,
     exclude_id: str = "",
-    rng: random.Random | None = None,
+    rng: Any = None,
 ) -> tuple[str, list[str]]:
     rng = rng or random
     pool_set = set(pool_ids)
@@ -490,7 +501,7 @@ def _plan_per_role(
     pool_ids: list[str],
     all_ids: set[str],
     settings: dict,
-    rng: random.Random | None = None,
+    rng: Any = None,
     base_id: str | None = None,
 ) -> tuple[dict[str, str], dict[str, list[str]]]:
     rng = rng or random
@@ -530,7 +541,7 @@ def _plan_per_role(
 def plan_per_role_assignments(
     pool: list[dict],
     settings: dict,
-    rng: random.Random | None = None,
+    rng: Any = None,
 ) -> dict[str, str]:
     rng = rng or random
     assignments, _bags = _plan_per_role(
@@ -543,7 +554,7 @@ def plan_mixed_shuffle(
     themes: list[dict],
     settings: dict,
     *,
-    rng: random.Random | None = None,
+    rng: Any = None,
 ) -> dict:
     """Plan one re-randomisation of the Mixed pack's components.
 
@@ -597,7 +608,7 @@ def plan_shuffle(
     settings: dict,
     *,
     trigger: str = "manual",
-    rng: random.Random | None = None,
+    rng: Any = None,
     now: float | None = None,
 ) -> dict:
     import time as _time

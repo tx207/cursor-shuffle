@@ -25,5 +25,16 @@ cursor-shuffle-cli = "cursor_shuffle.app:main"
 [tool.setuptools.packages.find]
 include = ["cursor_shuffle*"]
 
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+exclude = [".venv", "build", "dist", "AppDir", "tools"]
+
+[tool.ruff.lint]
+# Pyflakes only: undefined names, unused imports, dead code. Style churn stays out.
+select = ["E9", "F"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# pytest-timeout is installed in CI (``--timeout=120``); keeping it out of the
+# ini file avoids a warning on developer machines without the plugin.

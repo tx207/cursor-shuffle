@@ -75,7 +75,7 @@ class WindowsImportResult:
 
 
 # Standard Xcursor alias symlinks per canonical anchor (relative targets).
-SYMLINK_ALIASES: dict[str, tuple[str, ...]] = {
+SYMLINK_ALIASES: dict[str, list[str]] = {
     "default": (
         "left_ptr arrow alias copy link context-menu grab openhand dnd-copy "
         "dnd-link dotbox dot_box_mask icon target zoom-in zoom-out pirate "
@@ -571,9 +571,9 @@ def _prepare_windows_pack(source: Path, tmp_path: Path) -> tuple[dict[str, Path]
     for cursor_file in group_files:
         if cursor_file in role_to_file.values():
             continue
-        role = map_windows_filename(cursor_file.name)
-        if role and role not in role_to_file:
-            role_to_file[role] = cursor_file
+        mapped = map_windows_filename(cursor_file.name)
+        if mapped and mapped not in role_to_file:
+            role_to_file[mapped] = cursor_file
 
     missing = [role for role in CANONICAL_ROLES if role not in role_to_file]
     if missing and len(group_files) >= len(missing):
