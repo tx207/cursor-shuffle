@@ -99,6 +99,12 @@ class GnomeShortcutSafetyTests(unittest.TestCase):
 
     SLOT = pb.LinuxBackend.GNOME_CUSTOM_SLOT
 
+    def setUp(self) -> None:
+        # Pretend gsettings exists so the tests work on CI images without it.
+        patcher = patch("cursor_shuffle.platform_backend.shutil.which", return_value="/usr/bin/gsettings")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_unreadable_list_aborts_without_writing(self) -> None:
         backend = pb.LinuxBackend()
         calls: list[list[str]] = []

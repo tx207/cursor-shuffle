@@ -71,6 +71,7 @@ class BackupCreationTests(unittest.TestCase):
             self.assertTrue(any(name.endswith("index.theme") for name in names))
             self.assertFalse(any(name.endswith("cursors/extra") for name in names))
 
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "POSIX only")
     def test_special_files_are_never_written(self) -> None:
         """A FIFO would block ``zipfile.write`` forever, so it must be skipped."""
         with tempfile.TemporaryDirectory() as tmp:
