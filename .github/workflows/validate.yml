@@ -30,8 +30,27 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
+          set -o pipefail
           python -m compileall -q main.py cursor_shuffle tests
-          python -m pytest tests/ -q --timeout=120 --cov=cursor_shuffle --cov-report=term-missing
+          python -m pytest tests/ -q --timeout=120 --cov=cursor_shuffle --cov-report=term-missing 2>&1 | tee pytest.log
+      # Job logs are not always reachable from outside GitHub; a PR comment
+      # keeps the failure text where the contributor can actually read it.
+      - name: Report failures on the pull request
+        if: failure() && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -s pytest.log ]; then
+            {
+              echo "Ubuntu test failures:"
+              echo '```text'
+              tail -60 pytest.log
+              echo '```'
+            } > report.md
+            gh pr comment "$PR_NUMBER" --body-file report.md || true
+          fi
 
   tests-windows:
     runs-on: windows-latest
@@ -46,7 +65,21 @@ jobs:
       - name: Run Windows test suite
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m pytest tests/ -q --timeout=120
+        run: python -m pytest tests/ -q --timeout=120 2>&1 | Tee-Object -FilePath pytest.log
+      - name: Report failures on the pull request
+        if: failure() && github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if (Test-Path pytest.log) {
+            "Windows failures:" | Out-File -Encoding utf8 report.md
+            "```text" | Out-File -Encoding utf8 -Append report.md
+            Get-Content pytest.log -Tail 60 | Out-File -Encoding utf8 -Append report.md
+            "```" | Out-File -Encoding utf8 -Append report.md
+            gh pr comment $env:PR_NUMBER --body-file report.md
+          }
 
   metadata:
     runs-on: ubuntu-24.04
