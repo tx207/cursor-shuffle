@@ -9,6 +9,17 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import pytest
+
+# The GUI tests need the full Qt stack (QtWidgets plus the X11/OpenGL system
+# libraries).  A missing Qt *package* and a Qt package whose shared libraries
+# cannot load both have to skip, not error, so the Qt-free logic suite still
+# runs on minimal machines and in containers.
+try:  # pragma: no cover - environment probe
+    import PySide6.QtWidgets  # noqa: F401
+except ImportError as qt_error:  # pragma: no cover
+    pytest.skip(f"Qt GUI stack unavailable: {qt_error}", allow_module_level=True)
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
@@ -377,6 +388,9 @@ class DefaultCursorCliTests(unittest.TestCase):
         output = io.StringIO()
         with (
             patch("cursor_shuffle.app.get_backend", return_value=backend),
+            patch(
+                "cursor_shuffle.app.send_ipc_command", Mock(return_value=(False, ""))
+            ),
             patch("cursor_shuffle.app.load_settings_file", return_value=settings),
             patch("cursor_shuffle.app.save_settings_file") as save,
             redirect_stdout(output),
@@ -404,6 +418,9 @@ class DefaultCursorCliTests(unittest.TestCase):
         output = io.StringIO()
         with (
             patch("cursor_shuffle.app.get_backend", return_value=backend),
+            patch(
+                "cursor_shuffle.app.send_ipc_command", Mock(return_value=(False, ""))
+            ),
             patch("cursor_shuffle.app.load_settings_file", return_value=settings),
             patch("cursor_shuffle.app.save_settings_file") as save,
             redirect_stdout(output),
@@ -426,6 +443,9 @@ class DefaultCursorCliTests(unittest.TestCase):
         output = io.StringIO()
         with (
             patch("cursor_shuffle.app.get_backend", return_value=backend),
+            patch(
+                "cursor_shuffle.app.send_ipc_command", Mock(return_value=(False, ""))
+            ),
             patch("cursor_shuffle.app.load_settings_file", return_value=settings),
             patch("cursor_shuffle.xcursor.scan_themes") as scan,
             redirect_stdout(output),
@@ -442,6 +462,9 @@ class HeadlessRandomCliTests(unittest.TestCase):
         output = io.StringIO()
         with (
             patch("cursor_shuffle.app.get_backend", return_value=backend),
+            patch(
+                "cursor_shuffle.app.send_ipc_command", Mock(return_value=(False, ""))
+            ),
             patch("cursor_shuffle.app.load_settings_file", return_value=settings),
             patch("cursor_shuffle.app.save_settings_file") as save,
             patch("cursor_shuffle.app.plan_shuffle", return_value=plan),

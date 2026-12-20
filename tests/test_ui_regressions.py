@@ -10,6 +10,17 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import pytest
+
+# The GUI tests need the full Qt stack (QtWidgets plus the X11/OpenGL system
+# libraries).  A missing Qt *package* and a Qt package whose shared libraries
+# cannot load both have to skip, not error, so the Qt-free logic suite still
+# runs on minimal machines and in containers.
+try:  # pragma: no cover - environment probe
+    import PySide6.QtWidgets  # noqa: F401
+except ImportError as qt_error:  # pragma: no cover
+    pytest.skip(f"Qt GUI stack unavailable: {qt_error}", allow_module_level=True)
+
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QColor, QCursor, QIcon, QImage, QPainter, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
@@ -924,6 +935,57 @@ class RefreshStatusTests(unittest.TestCase):
         ):
             return MainWindow(start_hidden=True)
 
+    def test_install_theme_dirs_leaves_settings_to_the_gui_thread(self) -> None:
+        """Import workers must not mutate settings or write the settings file."""
+        window = self._make_window()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                source = root / "src" / "Pack"
+                (source / "cursors").mkdir(parents=True)
+                (source / "cursors" / "default").write_bytes(b"Xcur" + b"\x00" * 24)
+                (source / "index.theme").write_text(
+                    "[Icon Theme]\nName=Pack\nInherits=Adwaita\n", encoding="utf-8"
+                )
+                icons = root / "icons"
+                icons.mkdir()
+                saved: list[int] = []
+                with (
+                    patch("cursor_shuffle.ui.USER_THEMES", icons),
+                    patch.object(window, "save_settings", side_effect=lambda: saved.append(1)),
+                ):
+                    installed = window._install_theme_dirs([source], interactive=False)
+                    self.assertEqual(installed, ["Pack"])
+                    self.assertEqual(saved, [], "worker path must not save settings")
+                    self.assertNotIn("Pack", window.settings.get("random_included", []))
+                    self.assertTrue((icons / "Pack" / "index.theme").is_file())
+
+                    # Pool bookkeeping happens in the completion callback.
+                    window._register_imported_themes(installed)
+                self.assertEqual(saved, [1])
+                self.assertIn("Pack", window.settings.get("random_included", []))
+        finally:
+            self._close_window(window)
+
+    def test_install_theme_dirs_uses_unique_names_off_thread(self) -> None:
+        window = self._make_window()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                source = root / "src" / "Pack"
+                (source / "cursors").mkdir(parents=True)
+                (source / "index.theme").write_text(
+                    "[Icon Theme]\nName=Pack\n", encoding="utf-8"
+                )
+                icons = root / "icons"
+                (icons / "Pack").mkdir(parents=True)
+                with patch("cursor_shuffle.ui.USER_THEMES", icons):
+                    installed = window._install_theme_dirs([source], interactive=False)
+                self.assertEqual(installed, ["Pack-2"])
+                self.assertTrue((icons / "Pack-2" / "index.theme").is_file())
+        finally:
+            self._close_window(window)
+
     def _wait_for_scan(self, window: MainWindow) -> None:
         deadline = time.monotonic() + 5.0
         while window._scan_running and time.monotonic() < deadline:
@@ -1105,9 +1167,22 @@ class RefreshStatusTests(unittest.TestCase):
         finally:
             self._close_window(window)
 
+    def _wait_for_toast_reveal(self, window: MainWindow) -> None:
+        """The reveal animation expands the bar from 0 px; wait for it to finish."""
+        deadline = time.monotonic() + 5.0
+        while getattr(window, "_toast_anim_group", None) is not None:
+            if time.monotonic() > deadline:
+                self.fail("toast reveal animation never finished")
+            QTest.qWait(20)
+        QTest.qWait(20)
+
     def test_toast_icon_tracks_kind_and_preserves_message_text(self) -> None:
         window = self._make_window()
         try:
+            # QWidget.isVisible() is False for children of a hidden window, so
+            # the window has to be shown before the toast assertions make sense.
+            window.show()
+            self.app.processEvents()
             for kind, expected_icon in (("success", "\u2713"), ("error", "!"), ("info", "i")):
                 msg = f"Message for {kind}"
                 window.show_toast(msg, kind=kind, timeout_ms=5000)
@@ -1115,14 +1190,18 @@ class RefreshStatusTests(unittest.TestCase):
                 self.assertEqual(window.toast_bar.property("kind"), kind)
                 self.assertEqual(window.toast_icon_lbl.text(), expected_icon)
                 self.assertEqual(window.toast_lbl.text(), msg)
-                self.assertEqual(window.toast_bar.maximumHeight(), 16777215)
+                self._wait_for_toast_reveal(window)
+                self.assertEqual(
+                    window.toast_bar.maximumHeight(),
+                    16777215,
+                    "expanded toast must not stay clamped after the reveal animation",
+                )
                 self.assertAlmostEqual(window._toast_opacity.opacity(), 1.0, places=2)
             # Stopping an in-flight animated hide must restore height and opacity.
-            window.show()
-            self.app.processEvents()
             window.show_toast("Visible toast", kind="info", timeout_ms=5000)
             window.hide_toast(animated=True)
             window.show_toast("Interrupted", kind="success", timeout_ms=5000)
+            self._wait_for_toast_reveal(window)
             self.assertEqual(window.toast_bar.maximumHeight(), 16777215)
             window.hide_toast(animated=False)
             self.assertFalse(window.toast_bar.isVisible())

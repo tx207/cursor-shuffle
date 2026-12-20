@@ -10,6 +10,7 @@ import ctypes
 import ctypes.wintypes
 import getpass
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -19,11 +20,10 @@ try:
 except ImportError:  # Allows parser/unit tests on non-Windows hosts.
     winreg = None  # type: ignore[assignment]
 
-from PySide6.QtNetwork import QLocalSocket
-from PySide6.QtWidgets import QSystemTrayIcon
-
 from .. import APP_ID, APP_NAME
 from ..i18n import tr
+from ..ipc import send_ipc_command as _send_ipc_command
+from ..platform_factory import PlatformBackend
 from ..randomizer import CANONICAL_ROLES
 
 
@@ -34,6 +34,17 @@ from ..randomizer import CANONICAL_ROLES
 # Registry paths
 CURSOR_REGISTRY_KEY = r"Control Panel\Cursors"
 USER_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+# Virtual-key codes for the accelerators the app documents.
+VK_CODES: dict[str, int] = {
+    **{chr(code).lower(): code for code in range(0x41, 0x5B)},   # A-Z
+    **{str(digit): 0x30 + digit for digit in range(10)},          # 0-9
+    **{f"f{index}": 0x6F + index for index in range(1, 13)},      # F1-F12
+    "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
+    "space": 0x20, "enter": 0x0D, "tab": 0x09, "esc": 0x1B,
+    "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
+    "insert": 0x2D, "delete": 0x2E,
+}
 
 # SystemParametersInfo
 SPI_SETCURSORS = 0x0057
@@ -86,13 +97,15 @@ CANONICAL_TO_WIN: dict[str, str] = {v: k for k, v in WIN_CURSOR_MAP.items()}
 # Windows Backend Implementation
 # ---------------------------------------------------------------------------
 
-class WindowsBackend:
+class WindowsBackend(PlatformBackend):
     """Windows platform backend using Registry and Win32 APIs."""
 
     # Class attribute for IPC (matches Linux backend)
     IPC_SERVER_NAME = f"cursor-shuffle-{getpass.getuser()}"
 
     def __init__(self) -> None:
+        # Kept for API compatibility with the Linux backend; no hotkey is
+        # registered until a native WM_HOTKEY handler exists.
         self._hotkey_id = 1
         self._hotkey_registered = False
         self._theme_dir = self._get_theme_dir()
@@ -212,7 +225,8 @@ class WindowsBackend:
 
     def detect_tray_support(self) -> tuple[bool, str]:
         """Check if system tray is available on Windows."""
-        # Windows always supports system tray
+        from PySide6.QtWidgets import QSystemTrayIcon
+
         avail = QSystemTrayIcon.isSystemTrayAvailable()
         return avail, tr("tray_available") if avail else tr("tray_unavailable")
 
@@ -242,7 +256,7 @@ class WindowsBackend:
     # Autostart (Registry Run key)
     # -----------------------------------------------------------------------
 
-    def set_autostart_enabled(self, enabled: bool, entry_script: str | None = None) -> tuple[bool, str]:
+    def set_autostart_enabled(self, enabled: bool, entry_script: Path | None = None) -> tuple[bool, str]:
         """Enable/disable autostart via HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run."""
         try:
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, USER_RUN_KEY) as key:
@@ -274,7 +288,7 @@ class WindowsBackend:
     # Desktop Launcher (Start Menu shortcut)
     # -----------------------------------------------------------------------
 
-    def set_desktop_launcher_installed(self, enabled: bool, entry_script: str | None = None) -> tuple[bool, str]:
+    def set_desktop_launcher_installed(self, enabled: bool, entry_script: Path | None = None) -> tuple[bool, str]:
         """Create/remove a Start Menu shortcut using PowerShell."""
         try:
             if enabled:
@@ -333,102 +347,68 @@ if (Test-Path $shortcutPath) {{ Remove-Item $shortcutPath }}
 
     def send_ipc_command(self, command: str, timeout_ms: int = 350) -> tuple[bool, str]:
         """Send command to running instance via local socket."""
-        sock = QLocalSocket()
-        sock.connectToServer(self.IPC_SERVER_NAME)
-        if not sock.waitForConnected(timeout_ms):
-            return False, ""
-        sock.write(command.encode("utf-8"))
-        sock.flush()
-        if sock.waitForReadyRead(1000):
-            resp = bytes(sock.readAll()).decode("utf-8", errors="replace").strip()
-        else:
-            resp = "OK"
-        sock.disconnectFromServer()
-        return True, resp
+        return _send_ipc_command(command, timeout_ms, server_name=self.IPC_SERVER_NAME)
 
     # -----------------------------------------------------------------------
     # Global Hotkey (RegisterHotKey)
     # -----------------------------------------------------------------------
 
-    def set_global_shortcut(self, shortcut: str) -> tuple[bool, str]:
-        """Register a global hotkey (e.g., 'Ctrl+Alt+R')."""
-        # Parse shortcut string
-        mods = 0
-        vk = 0
-        parts = [p.strip().lower() for p in shortcut.split("+")]
+    def supports_global_shortcut(self) -> bool:
+        """No native ``WM_HOTKEY`` handler exists yet, so nothing is registered."""
+        return False
 
-        # Virtual key codes
-        VK_MAP = {
-            # Letters
-            "a": 0x41, "b": 0x42, "c": 0x43, "d": 0x44, "e": 0x45, "f": 0x46,
-            "g": 0x47, "h": 0x48, "i": 0x49, "j": 0x4A, "k": 0x4B, "l": 0x4C,
-            "m": 0x4D, "n": 0x4E, "o": 0x4F, "p": 0x50, "q": 0x51, "r": 0x52,
-            "s": 0x53, "t": 0x54, "u": 0x55, "v": 0x56, "w": 0x57, "x": 0x58,
-            "y": 0x59, "z": 0x5A,
-            # Digits
-            "0": 0x30, "1": 0x31, "2": 0x32, "3": 0x33, "4": 0x34,
-            "5": 0x35, "6": 0x36, "7": 0x37, "8": 0x38, "9": 0x39,
-            # Function keys
-            "f1": 0x70, "f2": 0x71, "f3": 0x72, "f4": 0x73, "f5": 0x74,
-            "f6": 0x75, "f7": 0x76, "f8": 0x77, "f9": 0x78, "f10": 0x79,
-            "f11": 0x7A, "f12": 0x7B,
-            # Arrow keys
-            "up": 0x26, "down": 0x28, "left": 0x25, "right": 0x27,
-            # Special keys
-            "space": 0x20, "enter": 0x0D, "tab": 0x09, "esc": 0x1B,
-            "home": 0x24, "end": 0x23, "pageup": 0x21, "pagedown": 0x22,
-            "insert": 0x2D, "delete": 0x2E,
-        }
+    def set_global_shortcut(
+        self, shortcut: str = "Ctrl+Alt+R", entry_script: Path | None = None
+    ) -> tuple[bool, str]:
+        """Report that system-wide shortcuts are unavailable on Windows.
 
-        key_map = {
-            "ctrl": MOD_CONTROL,
-            "control": MOD_CONTROL,
-            "alt": MOD_ALT,
-            "shift": MOD_SHIFT,
-            "win": MOD_WIN,
-            "windows": MOD_WIN,
-            **VK_MAP,
-        }
-
-        for part in parts:
-            if part in key_map:
-                if part in ("ctrl", "control", "alt", "shift", "win", "windows"):
-                    mods |= key_map[part]
-                else:
-                    vk = key_map[part]
-
+        ``RegisterHotKey`` would need a native ``WM_HOTKEY`` filter, which this
+        backend does not install.  Registering anyway used to leave the key
+        swallowed system-wide (an unmodified ``R`` for the GNOME-style
+        accelerator) while nothing ever reacted to it, so the call now fails
+        loudly instead.  The in-app ``QShortcut`` still works.
+        """
+        modifiers, vk, parse_error = self._parse_hotkey(shortcut)
+        if parse_error:
+            return False, parse_error
         if vk == 0:
-            return False, "Invalid key"
-
-        try:
-            user32 = ctypes.windll.user32
-            hwnd = getattr(self, "_hotkey_hwnd", None)
-            # Unregister any existing hotkey first
-            user32.UnregisterHotKey(hwnd, self._hotkey_id)
-
-            user32.RegisterHotKey.argtypes = [
-                ctypes.wintypes.HWND, ctypes.c_int, ctypes.wintypes.UINT, ctypes.wintypes.UINT,
-            ]
-            user32.RegisterHotKey.restype = ctypes.wintypes.BOOL
-            user32.UnregisterHotKey.argtypes = [ctypes.wintypes.HWND, ctypes.c_int]
-            user32.UnregisterHotKey.restype = ctypes.wintypes.BOOL
-            if user32.RegisterHotKey(hwnd, self._hotkey_id, mods | 0x4000, vk):  # MOD_NOREPEAT
-                self._hotkey_registered = True
-                return True, tr("hotkey_registered")
-            return False, f"{tr('hotkey_failed')} (Win32 error {ctypes.get_last_error()})"
-        except Exception as e:
-            return False, str(e)
+            return False, tr("hotkey_needs_key", accel=shortcut)
+        if not modifiers:
+            return False, tr("hotkey_needs_modifier", accel=shortcut)
+        return False, tr("hotkey_global_unsupported", accel=shortcut)
 
     def remove_global_shortcut(self) -> tuple[bool, str]:
-        """Unregister the global hotkey."""
-        try:
-            user32 = ctypes.windll.user32
-            if self._hotkey_registered:
-                user32.UnregisterHotKey(getattr(self, "_hotkey_hwnd", None), self._hotkey_id)
-                self._hotkey_registered = False
-            return True, tr("hotkey_removed")
-        except Exception as e:
-            return False, str(e)
+        """No-op: nothing is registered without a native hotkey handler."""
+        return True, tr("hotkey_removed")
+
+    def _parse_hotkey(self, shortcut: str) -> tuple[int, int, str]:
+        """Parse ``Ctrl+Alt+R`` or ``<Primary><Alt>r`` into (modifiers, vk, error).
+
+        Both spellings reach this method: the in-app hotkey field uses the
+        Windows form, while the GNOME accelerator stored for Linux does not use
+        ``+`` separators at all.
+        """
+        parts = [
+            part.lower()
+            for part in re.split(r"[<>+]", str(shortcut))
+            if part.strip()
+        ]
+        modifiers = 0
+        vk = 0
+        for part in parts:
+            if part in ("ctrl", "control", "primary"):
+                modifiers |= MOD_CONTROL
+            elif part == "alt":
+                modifiers |= MOD_ALT
+            elif part == "shift":
+                modifiers |= MOD_SHIFT
+            elif part in ("win", "windows", "super", "meta"):
+                modifiers |= MOD_WIN
+            elif part in VK_CODES:
+                vk = VK_CODES[part]
+            else:
+                return 0, 0, tr("hotkey_invalid", accel=shortcut)
+        return modifiers, vk, ""
 
     # -----------------------------------------------------------------------
     # Idle Detection (GetLastInputInfo)

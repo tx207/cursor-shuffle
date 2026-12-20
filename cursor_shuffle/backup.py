@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import APP_VERSION
+from .i18n import tr
 from .randomizer import (
     canonical_role_assignments,
     default_settings,
@@ -30,6 +31,12 @@ SETTINGS_NAME = "settings.json"
 THEMES_DIR_NAME = "themes"
 BACKUP_ROOT_NAME = "cursor-shuffle-backup"
 BACKUP_FORMAT = "cursor-shuffle-backup"
+
+# Backups are user-initiated and may legitimately be large, but restore must
+# never let a crafted archive fill the disk before validation finishes.
+MAX_BACKUP_MEMBERS = 200_000
+MAX_BACKUP_ENTRY_BYTES = 1024 * 1024 * 1024
+MAX_BACKUP_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
 
 PORTABLE_SETTINGS_KEYS = {
     "size", "interval_minutes", "random_pool_mode", "random_included",
@@ -109,8 +116,37 @@ def _read_manifest(archive: zipfile.ZipFile) -> tuple[dict, str]:
     return manifest, root
 
 
+def _check_archive_budget(members: list[zipfile.ZipInfo]) -> None:
+    """Reject oversized backups before the first byte is extracted."""
+    if len(members) > MAX_BACKUP_MEMBERS:
+        raise ValueError(
+            tr("err_archive_too_many_entries", count=len(members), limit=MAX_BACKUP_MEMBERS)
+        )
+    total = 0
+    for member in members:
+        if member.is_dir():
+            continue
+        if member.file_size > MAX_BACKUP_ENTRY_BYTES:
+            raise ValueError(
+                tr(
+                    "err_archive_entry_too_large",
+                    name=member.filename,
+                    limit=f"{MAX_BACKUP_ENTRY_BYTES // (1024 * 1024)} MB",
+                )
+            )
+        total += member.file_size
+        if total > MAX_BACKUP_TOTAL_BYTES:
+            raise ValueError(
+                tr(
+                    "err_archive_expands_too_large",
+                    limit=f"{MAX_BACKUP_TOTAL_BYTES // (1024 * 1024)} MB",
+                )
+            )
+
+
 def _validate_archive(archive: zipfile.ZipFile) -> tuple[dict, str]:
     manifest, root = _read_manifest(archive)
+    _check_archive_budget(archive.infolist())
     expected_prefix = f"{root}/" if root else ""
     for member in archive.infolist():
         name = _safe_member_name(member.filename)
@@ -133,6 +169,7 @@ def _extract_regular_files(archive: zipfile.ZipFile, root_name: str, destination
     backup_root = destination / root_name if root_name else destination
     prefix = f"{root_name}/" if root_name else ""
     destination.mkdir(parents=True, exist_ok=True)
+    remaining = MAX_BACKUP_TOTAL_BYTES
     for member in archive.infolist():
         if member.is_dir():
             continue
@@ -141,7 +178,19 @@ def _extract_regular_files(archive: zipfile.ZipFile, root_name: str, destination
         target = backup_root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         with archive.open(member) as source, target.open("wb") as output:
-            shutil.copyfileobj(source, output)
+            while True:
+                chunk = source.read(1024 * 1024)
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                if remaining < 0:
+                    raise ValueError(
+                        tr(
+                            "err_archive_expands_too_large",
+                            limit=f"{MAX_BACKUP_TOTAL_BYTES // (1024 * 1024)} MB",
+                        )
+                    )
+                output.write(chunk)
     return backup_root
 
 
@@ -160,6 +209,40 @@ def _validate_theme_tree(theme_dir: Path) -> list[tuple[str, str]]:
             raise ValueError(f"Cursor symlink escapes theme: {path}")
         links.append((path.relative_to(theme_dir).as_posix(), os.readlink(path)))
     return links
+
+
+def _write_theme_file(
+    archive: zipfile.ZipFile,
+    path: Path,
+    arcname: str,
+    budget: list[int],
+) -> None:
+    """Add one regular file to the archive, tolerating a theme tree in flux.
+
+    A user may rename, delete, or replace files while the backup runs: the walk
+    lists paths first, so by the time a file is written it can be gone (skip it)
+    or no longer a regular file (a FIFO would block ``archive.write`` forever).
+    """
+    try:
+        info = path.stat(follow_symlinks=False)
+    except OSError:
+        return
+    if not stat.S_ISREG(info.st_mode):
+        return
+    if info.st_size > MAX_BACKUP_ENTRY_BYTES:
+        raise ValueError(
+            tr("backup_file_too_large", name=path.name, limit=f"{MAX_BACKUP_ENTRY_BYTES // (1024 * 1024)} MB")
+        )
+    budget[0] += info.st_size
+    if budget[0] > MAX_BACKUP_TOTAL_BYTES:
+        raise ValueError(
+            tr("backup_too_large", limit=f"{MAX_BACKUP_TOTAL_BYTES // (1024 * 1024)} MB")
+        )
+    try:
+        archive.write(path, arcname)
+    except FileNotFoundError:
+        # Deleted between stat() and write(): the snapshot simply misses it.
+        budget[0] -= info.st_size
 
 
 def create_backup(
@@ -186,6 +269,7 @@ def create_backup(
     }
     output_path.parent.mkdir(parents=True, exist_ok=True)
     temporary_output = output_path.with_name(f".{output_path.name}.{os.getpid()}.tmp")
+    budget = [0]
     try:
         with zipfile.ZipFile(temporary_output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
             if icons_root.is_dir():
@@ -201,7 +285,12 @@ def create_backup(
                     for path in sorted(theme_dir.rglob("*")):
                         if path.is_symlink() or not path.is_file():
                             continue
-                        archive.write(path, f"{BACKUP_ROOT_NAME}/{THEMES_DIR_NAME}/{theme_dir.name}/{path.relative_to(theme_dir).as_posix()}")
+                        _write_theme_file(
+                            archive,
+                            path,
+                            f"{BACKUP_ROOT_NAME}/{THEMES_DIR_NAME}/{theme_dir.name}/{path.relative_to(theme_dir).as_posix()}",
+                            budget,
+                        )
             archive.writestr(
                 f"{BACKUP_ROOT_NAME}/{BACKUP_MANIFEST_NAME}",
                 json.dumps(manifest, ensure_ascii=False, indent=2),

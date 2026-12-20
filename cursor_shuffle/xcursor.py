@@ -14,10 +14,12 @@ import sys
 import threading
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
-from PySide6.QtGui import QIcon, QImage, QPixmap
+# Qt GUI classes are imported inside the decoding helpers: theme discovery,
+# backup, and restore must stay importable without the Qt GUI libraries.
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from PySide6.QtGui import QIcon, QImage
 
 from . import APP_ID
 from .randomizer import CANONICAL_ROLES
@@ -55,7 +57,7 @@ CUSTOM_THEME_MARKERS = (
     ".cursorpack-manager-custom-theme.json",
 )
 
-CursorFrame = tuple[QImage, int, int, int]
+CursorFrame = tuple["QImage", int, int, int]
 _ROLE_ALIASES = {
     "default": ("left_ptr", "arrow"),
     "pointer": ("hand", "hand2", "pointing_hand"),
@@ -83,6 +85,7 @@ def _cursor_role_for_filename(filename: str) -> str | None:
     """Map a cursor file name to a canonical role, including common aliases."""
     path = Path(filename)
     stem = path.stem
+    map_windows_filename: Callable[[str], str | None] | None
     try:
         from .windows_cursor import map_windows_filename
     except ImportError:  # pragma: no cover - only for unusual partial imports
@@ -124,8 +127,10 @@ def get_user_theme_dirs() -> tuple[Path, ...]:
     return tuple(dirs)
 
 
-def image_to_png_bytes(image: QImage) -> bytes:
+def image_to_png_bytes(image: "QImage") -> bytes:
     """Encode a QImage as PNG for Qt/SVG consumers."""
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+
     data = QByteArray()
     buffer = QBuffer(data)
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
@@ -152,6 +157,8 @@ def parse_xcursor(
     also accepted for compatibility with early Cursor Shuffle exports.
     Malformed/truncated chunks are ignored instead of causing huge allocations.
     """
+    from PySide6.QtGui import QImage
+
     filepath = Path(filepath)
     if should_cancel is not None and should_cancel():
         return []
@@ -547,7 +554,7 @@ _THUMBNAIL_BYTE_LIMIT = 8 * 1024 * 1024
 _FRAME_BYTE_LIMIT = 32 * 1024 * 1024
 
 
-def _image_bytes(image: QImage) -> int:
+def _image_bytes(image: "QImage") -> int:
     try:
         return max(0, int(image.sizeInBytes()))
     except (AttributeError, TypeError, ValueError):
@@ -573,7 +580,8 @@ def _evict_theme_cache_locked(theme_dir: Path) -> None:
             except (OSError, TypeError, ValueError):
                 continue
             if path == root or root in path.parents:
-                cache.pop(key, None)
+                # The three caches use different key types; mypy cannot unify them.
+                cache.pop(key, None)  # type: ignore[call-overload]
 
 
 def evict_theme_cache(theme_dir: Path) -> None:
@@ -607,8 +615,11 @@ def _trim_thumbnail_images(incoming_bytes: int) -> bool:
     return True
 
 
-def get_thumbnail_if_cached(theme_dir: Path, preferred_size: int = 24) -> QIcon | None:
+def get_thumbnail_if_cached(theme_dir: Path, preferred_size: int = 24) -> "QIcon | None":
     """Non-blocking thumbnail lookup on the GUI thread; None on cache miss."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QIcon, QPixmap
+
     theme_dir = Path(theme_dir)
     cursor_file = _thumbnail_source(theme_dir)
     if cursor_file is None:
@@ -653,6 +664,8 @@ def prime_thumbnail_cache(
     should_cancel: Callable[[], bool] | None = None,
 ) -> bool:
     """Decode and cache a small thumbnail QImage on a worker thread."""
+    from PySide6.QtCore import Qt
+
     if should_cancel is not None and should_cancel():
         return False
     theme_dir = Path(theme_dir)
@@ -714,7 +727,7 @@ def get_cached_xcursor_images(
     preferred_size: int = 32,
     *,
     should_cancel: Callable[[], bool] | None = None,
-) -> list[tuple[QImage, int, int, int]]:
+) -> list[tuple["QImage", int, int, int]]:
     """LRU-cached, cancellation-aware variant of :func:`parse_xcursor_images`."""
     if should_cancel is not None and should_cancel():
         return []

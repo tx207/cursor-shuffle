@@ -12,10 +12,11 @@ import sys
 import time
 
 from . import APP_ID, APP_NAME, APP_SLUG, APP_VERSION
-from .platform_factory import get_backend
+from .ipc import IPC_SERVER_NAME, send_ipc_command
 from .randomizer import (
     LEGACY_MODE_TO_TRIGGERS,
     TRIGGER_IDS,
+    ensure_pool_initialized,
     load_settings_file,
     plan_shuffle,
     record_shuffle_outcome,
@@ -23,6 +24,70 @@ from .randomizer import (
     sanitize_triggers,
     save_settings_file,
 )
+
+
+_VALUE_FLAGS = ("--apply", "--size", "--set-triggers", "--set-mode")
+_BOOL_FLAGS = (
+    "--version", "-v", "--status", "--random", "--shuffle-force",
+    "--list-triggers", "--default", "--quit", "--background", "--help", "-h",
+)
+
+_USAGE = f"""{APP_NAME} {APP_VERSION}
+
+Usage: cursor-shuffle [options]
+
+Shuffle / apply
+  --random              Rotate using the configured triggers
+  --shuffle-force       Rotate immediately, ignoring triggers and cooldown
+  --apply <theme-id>    Apply one theme by id
+  --default             Switch every cursor back to the system default
+  --size <16-64>        Cursor size in pixels
+  --status              Print the current state as JSON
+
+Automation
+  --list-triggers                  List trigger ids
+  --set-triggers <id,id,...>       Replace the enabled triggers
+  --set-mode <legacy-mode-id>      Compat shim for 2.0 mode ids
+
+Window
+  --background          Start hidden (tray / background mode)
+  --quit                Ask the running window to close
+  --version, -v         Print the version without loading Qt
+  --help, -h            Show this help
+
+Commands that only read or write settings talk to the running window over a
+local socket and do not need a display; --random/--apply also load the platform
+backend so they work with or without the GUI running.
+"""
+
+
+def get_backend():
+    """Return the platform backend, importing it only when a command needs it.
+
+    Kept as a module-level function (not an import) so settings-only commands
+    never touch the Qt-backed backend, while tests can still patch this name.
+    """
+    from .platform_factory import get_backend as _platform_backend
+
+    return _platform_backend()
+
+
+def unknown_arguments(args: list[str]) -> list[str]:
+    """Return flags that no command understands (typos must not open the GUI)."""
+    unknown: list[str] = []
+    index = 0
+    while index < len(args):
+        arg = args[index]
+        if arg in _VALUE_FLAGS:
+            index += 2
+            continue
+        if arg in _BOOL_FLAGS:
+            index += 1
+            continue
+        if arg.startswith("-"):
+            unknown.append(arg)
+        index += 1
+    return unknown
 
 
 def run_headless_cli(args: list[str]) -> int:
@@ -40,19 +105,21 @@ def run_headless_cli(args: list[str]) -> int:
         print(f"{APP_NAME} {APP_VERSION}")
         return 0
 
+    if "--help" in args or "-h" in args:
+        print(_USAGE, end="")
+        return 0
+
     if "--list-triggers" in args:
         print(",".join(TRIGGER_IDS))
         return 0
 
-    backend = get_backend()
-
     if "--quit" in args:
-        sent, _response = backend.send_ipc_command("QUIT")
+        sent, _response = send_ipc_command("QUIT")
         if not sent:
             return 0  # The GUI is not running.
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
-            still_running, _status = backend.send_ipc_command("STATUS")
+            still_running, _status = send_ipc_command("STATUS")
             if not still_running:
                 return 0
             time.sleep(0.2)
@@ -60,7 +127,7 @@ def run_headless_cli(args: list[str]) -> int:
         return 1
 
     if "--default" in args:
-        sent, resp = backend.send_ipc_command("DEFAULT")
+        sent, resp = send_ipc_command("DEFAULT")
         if sent:
             print(resp)
             return 0 if resp == "DEFAULT" else 1
@@ -68,7 +135,7 @@ def run_headless_cli(args: list[str]) -> int:
         settings["default_mode"] = True
         save_settings_file(settings)
         try:
-            ok, errors = backend.reset_to_default(int(settings.get("size", 24)))
+            ok, errors = get_backend().reset_to_default(int(settings.get("size", 24)))
         except Exception as exc:
             ok, errors = False, [str(exc)]
         if not ok or errors:
@@ -79,7 +146,7 @@ def run_headless_cli(args: list[str]) -> int:
         return 0
 
     if "--status" in args:
-        sent, resp = backend.send_ipc_command("STATUS")
+        sent, resp = send_ipc_command("STATUS")
         if sent:
             print(resp)
             return 0
@@ -115,7 +182,7 @@ def run_headless_cli(args: list[str]) -> int:
                   file=sys.stderr)
             return 2
 
-        sent, resp = backend.send_ipc_command("SETTRIGGERS:" + ",".join(wanted))
+        sent, resp = send_ipc_command("SETTRIGGERS:" + ",".join(wanted))
         if sent:
             print(resp)
             return 0
@@ -141,7 +208,7 @@ def run_headless_cli(args: list[str]) -> int:
                   file=sys.stderr)
             return 2
 
-        sent, resp = backend.send_ipc_command(f"SETMODE:{mode_id}")
+        sent, resp = send_ipc_command(f"SETMODE:{mode_id}")
         if sent:
             print(resp)
             return 0
@@ -161,14 +228,14 @@ def run_headless_cli(args: list[str]) -> int:
             return 2
         size_val = max(16, min(64, int(args[idx + 1])))
 
-        sent, resp = backend.send_ipc_command(f"SIZE:{size_val}")
+        sent, resp = send_ipc_command(f"SIZE:{size_val}")
         if sent:
             print(resp)
             return 0
         settings = load_settings_file()
         tid = settings.get("active_theme", "")
         if tid and not settings.get("default_mode", False):
-            backend.apply_theme(tid, size_val)
+            get_backend().apply_theme(tid, size_val)
         settings["size"] = size_val
         save_settings_file(settings)
         print(f"SIZE:{size_val}")
@@ -176,7 +243,7 @@ def run_headless_cli(args: list[str]) -> int:
 
     force = "--shuffle-force" in args
     if "--random" in args or force:
-        sent, resp = backend.send_ipc_command("RANDOM_FORCE" if force else "RANDOM")
+        sent, resp = send_ipc_command("RANDOM_FORCE" if force else "RANDOM")
         if sent:
             print(resp)
             return 0
@@ -187,6 +254,9 @@ def run_headless_cli(args: list[str]) -> int:
             print("DEFAULT_PAUSED")
             return 0
         themes = scan_themes()
+        # Seed the first-run pool in memory; the save below persists it together
+        # with the shuffle state, so settings are written exactly once.
+        ensure_pool_initialized(settings, themes)
         plan = plan_shuffle(themes, settings, trigger="manual" if not force else "force")
         if not plan["pool_size"]:
             settings["shuffle_click_counter"] = plan["click_counter"]
@@ -235,7 +305,7 @@ def run_headless_cli(args: list[str]) -> int:
                 return 1
             custom_base_id = choice["id"]
 
-        apply_result = backend.apply_theme(applied_id, size)
+        apply_result = get_backend().apply_theme(applied_id, size)
         if isinstance(apply_result, tuple) and len(apply_result) == 2:
             ok, errors = apply_result
             if not ok or errors:
@@ -265,13 +335,13 @@ def run_headless_cli(args: list[str]) -> int:
             return 2
         tid = args[idx + 1]
 
-        sent, resp = backend.send_ipc_command(f"APPLY:{tid}")
+        sent, resp = send_ipc_command(f"APPLY:{tid}")
         if sent:
             print(resp)
             return 0
         settings = load_settings_file()
         size = int(settings.get("size", 24))
-        backend.apply_theme(tid, size)
+        get_backend().apply_theme(tid, size)
         settings["active_theme"] = tid
         settings["active_role_assignments"] = {}
         settings["custom_cursor_base_id"] = ""
@@ -289,19 +359,33 @@ def main() -> None:
     if cli_code >= 0:
         sys.exit(cli_code)
 
-    # GUI path: import Qt / the window only now.
-    from PySide6.QtWidgets import QApplication
+    unknown = unknown_arguments(args)
+    if unknown:
+        print(f"Unknown option(s): {' '.join(unknown)}\n", file=sys.stderr)
+        print(_USAGE, end="", file=sys.stderr)
+        sys.exit(2)
 
-    backend = get_backend()
+    # GUI path: import Qt / the window only now.
+    try:
+        from PySide6.QtWidgets import QApplication
+    except ImportError as exc:
+        print(
+            "Cannot start the Cursor Shuffle window: PySide6 could not load "
+            f"({exc}).\nInstall the Qt system libraries listed in README.md "
+            "(libgl1, libegl1, libxkbcommon-x11-0, …) or run --status/--help, "
+            "which do not need a display.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     background_mode = "--background" in args
 
     if not background_mode:
-        sent, _ = backend.send_ipc_command("SHOW")
+        sent, _ = send_ipc_command("SHOW", server_name=IPC_SERVER_NAME)
         if sent:
             sys.exit(0)
     else:
-        sent, _ = backend.send_ipc_command("STATUS")
+        sent, _ = send_ipc_command("STATUS", server_name=IPC_SERVER_NAME)
         if sent:
             sys.exit(0)
 

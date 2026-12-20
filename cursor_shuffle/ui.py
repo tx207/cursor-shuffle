@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -108,6 +109,7 @@ from .platform_backend import (
     is_flatpak_override_supported,
     is_gnome_shortcut_registered,
     register_gnome_custom_shortcut,
+    supports_global_shortcut,
     session_display_info,
     set_autostart_enabled,
     set_desktop_launcher_installed,
@@ -125,6 +127,7 @@ from .randomizer import (
     CONFIG_DIR,
     CONFIG_FILE,
     LEGACY_MODE_TO_TRIGGERS,
+    ensure_pool_initialized,
     MIXED_THEME_ID,
     TRIGGER_IDS,
     detect_conflicts,
@@ -166,6 +169,12 @@ from .xcursor import (
     resolve_theme_inheritance_chain,
     scan_themes,
 )
+
+# The GNOME/gsettings shortcut panel is Linux-only.  Windows has no native
+# WM_HOTKEY handler, so showing the control there would promise something the
+# backend cannot deliver (it used to register a bare "R" key system-wide).
+GLOBAL_SHORTCUT_SUPPORTED = sys.platform != "win32"
+
 
 class SettingsComboBox(QComboBox):
     """Keep wheel scrolling on the settings page from changing selections."""
@@ -2844,9 +2853,6 @@ class CursorPreviewWidget(QFrame):
 
         cursor_path, inherited_from = cursor_info
         raw_frames = parse_xcursor(cursor_path, self._current_size)
-        native_size = (
-            (raw_frames[0][0].width(), raw_frames[0][0].height()) if raw_frames else (0, 0)
-        )
         frames: list[tuple[QPixmap, int, int, int]] = []
         for frame_img, xhot, yhot, delay in raw_frames:
             pix, scaled_xhot, scaled_yhot = self._pixmap_for_tile(frame_img, xhot, yhot)
@@ -3061,6 +3067,7 @@ class MainWindow(QMainWindow):
         self.tray_supported, self.tray_status_msg = detect_gnome_tray_support()
 
         self._background_tasks: list[_BackgroundTask] = []
+        self._apply_in_progress = False
         self._scan_running = False
         self._toggle_sync_running = False
         self._toggle_sync_revision = 0
@@ -4585,6 +4592,7 @@ class MainWindow(QMainWindow):
 
         gnome_sc_row = QHBoxLayout()
         gnome_sc_row.setSpacing(8)
+        gnome_sc_row.setContentsMargins(0, 0, 0, 0)
         self.gnome_accel = QLineEdit(self.settings.get("gnome_shortcut", "<Primary><Alt>r"))
         self.gnome_accel.setPlaceholderText("<Primary><Alt>r")
         btn_update_gnome = self._translated_button("btn_update_accel")
@@ -4592,6 +4600,10 @@ class MainWindow(QMainWindow):
         btn_update_gnome.clicked.connect(self._on_update_gnome_accel)
         gnome_sc_row.addWidget(self.gnome_accel, 1)
         gnome_sc_row.addWidget(btn_update_gnome)
+        # QFormLayout hides labels and fields separately, so the accelerator row
+        # needs its own container to disappear with the checkbox on Windows.
+        self.gnome_accel_row = QWidget()
+        self.gnome_accel_row.setLayout(gnome_sc_row)
 
         self.flatpak_override_toggle = self._translated_checkbox("chk_flatpak_override")
         self.flatpak_override_toggle.setEnabled(is_flatpak_override_supported())
@@ -4613,7 +4625,17 @@ class MainWindow(QMainWindow):
 
         f_toggles.addRow(self.autostart_toggle)
         f_toggles.addRow(self.gnome_shortcut_toggle)
-        self._add_translated_form_row(f_toggles, "lbl_gnome_accel", gnome_sc_row)
+        self._gnome_accel_label = self._add_translated_form_row(
+            f_toggles, "lbl_gnome_accel", self.gnome_accel_row
+        )
+        if not GLOBAL_SHORTCUT_SUPPORTED:
+            # No system-wide shortcut backend: hide instead of failing on toggle.
+            for widget in (
+                self.gnome_shortcut_toggle,
+                self._gnome_accel_label,
+                self.gnome_accel_row,
+            ):
+                widget.setVisible(False)
         f_toggles.addRow(self.flatpak_override_toggle)
         self._add_translated_form_row(f_toggles, "lbl_app_hotkey", self.hotkey)
         self._add_translated_form_row(f_toggles, "lbl_cli_cmd", cli_row)
@@ -4899,6 +4921,12 @@ class MainWindow(QMainWindow):
     def _on_gnome_shortcut_toggled(self, checked: bool) -> None:
         if self._syncing_toggles:
             return
+        if checked and not supports_global_shortcut():
+            self._syncing_toggles = True
+            self.gnome_shortcut_toggle.setChecked(False)
+            self._syncing_toggles = False
+            QMessageBox.warning(self, APP_NAME, self.tr_key("gnome_gsettings_missing"))
+            return
         if checked:
             accel = self.gnome_accel.text().strip() or "<Primary><Alt>r"
             self.settings["gnome_shortcut"] = accel
@@ -5143,7 +5171,6 @@ class MainWindow(QMainWindow):
         active_text = self.tr_key("status_default") if paused else f"{self.tr_key('active_prefix')}: {theme_txt} · {px}px"
         self._set_label_if_changed(self.active_badge, active_text)
 
-        bag = self.settings.get("shuffle_bag", [])
         self._set_label_if_changed(self.bag_status_lbl, self._shuffle_status_text())
         if hasattr(self, "trigger_checks"):
             self._on_triggers_changed()
@@ -5463,8 +5490,31 @@ class MainWindow(QMainWindow):
         if hasattr(self, "_thumb_pool"):
             self._cancel_thumbnail_priming()
 
+    def _cancel_background_tasks(self, wait_ms: int = 3000) -> None:
+        """Ask worker threads to stop and give them a bounded moment to do so.
+
+        ``_BackgroundTask`` objects are parented to the window; destroying a
+        running QThread aborts the process, so an import in flight must be
+        cancelled before the window goes away.
+        """
+        tasks = list(self._background_tasks)
+        for task in tasks:
+            try:
+                task.request_cancel()
+            except RuntimeError:  # C++ object already deleted
+                continue
+        deadline = time.monotonic() + (wait_ms / 1000)
+        for task in tasks:
+            try:
+                if task.isRunning():
+                    task.wait(max(0, int((deadline - time.monotonic()) * 1000)))
+            except RuntimeError:
+                continue
+        self._background_tasks.clear()
+
     def _quit_application(self) -> None:
         self._quitting = True
+        self._cancel_background_tasks()
         self._shutdown_preview_workers()
         if self.tray:
             self.tray.hide()
@@ -5472,6 +5522,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         if self._quitting:
+            self._cancel_background_tasks()
             self._shutdown_preview_workers()
             super().closeEvent(event)
             return
@@ -5494,6 +5545,7 @@ class MainWindow(QMainWindow):
             self.showMinimized()
             return
 
+        self._cancel_background_tasks()
         self._shutdown_preview_workers()
         super().closeEvent(event)
 
@@ -5676,13 +5728,7 @@ class MainWindow(QMainWindow):
                 visible = [self._virtual_mixed_theme(), *visible]
         self.themes = visible
 
-        if not self.settings.get("random_included_initialized", False):
-            sources = [t for t in self.themes if not is_generated_theme(t)]
-            user_ids = [t["id"] for t in sources if t.get("user")]
-            self.settings["random_included"] = (
-                user_ids if user_ids else [t["id"] for t in sources]
-            )
-            self.settings["random_included_initialized"] = True
+        if ensure_pool_initialized(self.settings, self.themes):
             self.save_settings()
 
         included_set = set(self.settings.get("random_included", []))
@@ -6004,9 +6050,26 @@ class MainWindow(QMainWindow):
         t = self.selected()
         if not t:
             return
-        url = QUrl.fromLocalFile(t["path"])
-        if not QDesktopServices.openUrl(url) and shutil.which("xdg-open"):
-            subprocess.Popen(["xdg-open", t["path"]])
+        target = Path(t["path"])
+        if not target.exists():
+            # A theme deleted outside the app would otherwise give no feedback.
+            QMessageBox.warning(
+                self,
+                APP_NAME,
+                self.tr_key("folder_missing", path=target),
+            )
+            self.refresh()
+            return
+        if QDesktopServices.openUrl(QUrl.fromLocalFile(str(target))):
+            return
+        opener = shutil.which("xdg-open")
+        if opener:
+            try:
+                subprocess.Popen([opener, str(target)])
+                return
+            except OSError:
+                pass
+        QMessageBox.warning(self, APP_NAME, self.tr_key("folder_open_failed", path=target))
 
     def _update_list_active_labels(self) -> None:
         self._populating_list = True
@@ -6098,10 +6161,22 @@ class MainWindow(QMainWindow):
         custom_base_id: str = "",
         defer_preview: bool = False,
     ) -> bool:
+        if self._apply_in_progress:
+            # A slow backend (dconf/gsettings timeouts) must not let a timer
+            # tick or a second click interleave two applies and two saves.
+            return False
+        self._apply_in_progress = True
+        busy_message = self.tr_key("apply_busy")
+        self.statusBar().showMessage(busy_message, 0)
         try:
             ok, errors = apply_theme(theme_id, self.size.value())
         except Exception as exc:
             ok, errors = False, [str(exc)]
+        finally:
+            self._apply_in_progress = False
+            # Keep the "active: … (N px)" message the happy path just posted.
+            if self.statusBar().currentMessage() == busy_message:
+                self.statusBar().clearMessage()
         errors = list(errors or [])
         if not ok:
             detail = "\n".join(errors[:5]) or self.tr_key("default_reset_unknown_error")
@@ -6504,8 +6579,14 @@ class MainWindow(QMainWindow):
         *,
         interactive: bool = True,
         progress=None,
+        installing_label: str | None = None,
     ) -> list[str]:
-        """Copy Xcursor theme dirs into USER_THEMES.
+        """Copy Xcursor theme dirs into USER_THEMES and return their ids.
+
+        This method is filesystem-only on purpose: it runs on import worker
+        threads, so it must never touch ``self.settings``, the translator, or
+        the settings file.  Pool bookkeeping happens on the GUI thread in
+        :meth:`_register_imported_themes` once the worker reports back.
 
         ``interactive=True`` (legacy GUI path) asks before overwriting a
         duplicate name. Worker-thread callers must pass ``interactive=False``
@@ -6514,19 +6595,22 @@ class MainWindow(QMainWindow):
         """
         USER_THEMES.mkdir(parents=True, exist_ok=True)
         installed: list[str] = []
-        included = list(self.settings.get("random_included", []))
         total = max(1, len(candidates))
+        label = installing_label or ""
         for idx, src in enumerate(candidates):
             if progress is not None:
-                progress(20 + int(70 * idx / total), self.tr_key("import_progress_installing_theme", name=src.name))
+                progress(
+                    20 + int(70 * idx / total),
+                    label.format(name=src.name) if label else src.name,
+                )
             validate_internal_symlinks(src)
             dest_name = src.name
             dest = USER_THEMES / dest_name
             if dest.exists() and interactive:
                 new_name, ok = QInputDialog.getText(
                     self,
-                    "Duplicate theme folder",
-                    f"Theme '{dest_name}' already exists in {USER_THEMES}.\nEnter a new folder name (or keep to overwrite):",
+                    self.tr_key("dup_theme_title"),
+                    self.tr_key("dup_theme_prompt", name=dest_name, path=USER_THEMES),
                     text=f"{dest_name}-imported",
                 )
                 if not ok:
@@ -6547,12 +6631,22 @@ class MainWindow(QMainWindow):
 
             shutil.copytree(src, dest, symlinks=True)
             installed.append(dest_name)
-            if dest_name not in included:
-                included.append(dest_name)
 
-        self.settings["random_included"] = included
-        self.save_settings()
         return installed
+
+    def _register_imported_themes(self, installed_ids: list[str]) -> None:
+        """Add freshly imported packs to the shuffle pool (GUI thread only)."""
+        if not installed_ids:
+            return
+        included = list(self.settings.get("random_included", []))
+        changed = False
+        for theme_id in installed_ids:
+            if theme_id not in included:
+                included.append(theme_id)
+                changed = True
+        if changed:
+            self.settings["random_included"] = included
+            self.save_settings()
 
     def _after_import_done(self, installed_ids: list[str]) -> None:
         if not installed_ids:
@@ -6582,19 +6676,33 @@ class MainWindow(QMainWindow):
         if not path:
             return
         archive_path = Path(path)
-        staging = CONFIG_DIR / "import-staging"
+        # A per-import directory: a crashed run can never leave packs behind
+        # that the next import would silently install.
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix="import-staging-", dir=CONFIG_DIR))
+        # Translator access stays on the GUI thread; the worker only formats
+        # these pre-built strings.
+        reading_label = self.tr_key("import_progress_reading")
+        extracting_label = self.tr_key("import_progress_extracting")
+        installing_label = self.tr_key("import_progress_installing_theme", name="{name}")
 
         def _work(progress):
-            progress(5, self.tr_key("import_progress_reading"))
+            progress(5, reading_label)
             candidates = extract_themes_safely(archive_path, staging)
-            progress(15, self.tr_key("import_progress_extracting"))
-            return self._install_theme_dirs(candidates, interactive=False, progress=progress)
+            progress(15, extracting_label)
+            return self._install_theme_dirs(
+                candidates,
+                interactive=False,
+                progress=progress,
+                installing_label=installing_label,
+            )
 
         def _cleanup(_result=None) -> None:
             shutil.rmtree(staging, ignore_errors=True)
 
         def _done(installed: list[str]) -> None:
             _cleanup()
+            self._register_imported_themes(installed)
             if installed:
                 self._after_import_done(installed)
 
@@ -6627,11 +6735,20 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, self.tr_key("no_themes_found"))
             return
 
+        installing_label = self.tr_key("import_progress_installing_theme", name="{name}")
+        installing_message = self.tr_key("import_progress_installing")
+
         def _work(progress):
-            progress(15, self.tr_key("import_progress_installing"))
-            return self._install_theme_dirs(candidates, interactive=False, progress=progress)
+            progress(15, installing_message)
+            return self._install_theme_dirs(
+                candidates,
+                interactive=False,
+                progress=progress,
+                installing_label=installing_label,
+            )
 
         def _done(installed: list[str]) -> None:
+            self._register_imported_themes(installed)
             if installed:
                 self._after_import_done(installed)
 
@@ -6753,8 +6870,8 @@ class MainWindow(QMainWindow):
             return
         new_title, ok = QInputDialog.getText(
             self,
-            self.tr_key("btn_rename"),
-            "New display Name in index.theme:",
+            self.tr_key("rename_prompt_title"),
+            self.tr_key("rename_prompt_body"),
             text=t["name"],
         )
         if not ok or not new_title.strip():
@@ -6763,8 +6880,41 @@ class MainWindow(QMainWindow):
             idx_path = Path(t["path"]) / "index.theme"
             update_ini_section(idx_path, "[Icon Theme]", {"Name": new_title.strip()})
             self.refresh()
-        except OSError as e:
+        except (OSError, ValueError) as e:
             QMessageBox.critical(self, APP_NAME, str(e))
+
+    def _forget_theme_state(self, theme_id: str) -> None:
+        """Drop every persisted reference to a deleted theme.
+
+        Only ``random_included`` and ``shuffle_bag`` used to be cleaned, so a
+        deleted pack kept reappearing as a pinned role, inside role bags, in the
+        history/stats panels, and as a per-role last assignment.
+        """
+
+        def without(values) -> list:
+            return [value for value in values if value != theme_id]
+
+        self.settings["random_included"] = without(self.settings.get("random_included", []))
+        self.settings["shuffle_bag"] = without(self.settings.get("shuffle_bag", []))
+        self.settings["shuffle_history"] = without(
+            [entry for entry in self.settings.get("shuffle_history", []) if isinstance(entry, str)]
+        )
+        bags = self.settings.get("role_bags")
+        if isinstance(bags, dict):
+            self.settings["role_bags"] = {
+                role: without(theme_ids)
+                for role, theme_ids in bags.items()
+                if isinstance(theme_ids, list)
+            }
+        stats = self.settings.get("shuffle_stats")
+        if isinstance(stats, dict):
+            stats.pop(theme_id, None)
+        for key in ("pinned_roles", "per_role_last_assignments"):
+            mapping = self.settings.get(key)
+            if isinstance(mapping, dict):
+                self.settings[key] = {
+                    role: value for role, value in mapping.items() if value != theme_id
+                }
 
     def delete_pack(self) -> None:
         t = self.selected()
@@ -6772,8 +6922,13 @@ class MainWindow(QMainWindow):
             return
         answer = QMessageBox.question(
             self,
-            self.tr_key("btn_delete"),
-            f"Delete '{t['name']}' ({t['id']}) from {Path(t['path']).parent}?",
+            self.tr_key("delete_confirm_title"),
+            self.tr_key(
+                "delete_confirm_body",
+                name=t["name"],
+                id=t["id"],
+                path=Path(t["path"]).parent,
+            ),
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
@@ -6785,15 +6940,10 @@ class MainWindow(QMainWindow):
                 self.current_id = ""
                 self._default_saved_theme_id = ""
                 self.settings["active_theme"] = ""
-            self.settings["random_included"] = [
-                x for x in self.settings.get("random_included", []) if x != t["id"]
-            ]
-            self.settings["shuffle_bag"] = [
-                x for x in self.settings.get("shuffle_bag", []) if x != t["id"]
-            ]
+            self._forget_theme_state(t["id"])
             self.save_settings()
             self.refresh()
-        except OSError as e:
+        except (OSError, ValueError) as e:
             QMessageBox.critical(self, APP_NAME, str(e))
 
     def export_pack(self) -> None:
@@ -6805,8 +6955,14 @@ class MainWindow(QMainWindow):
             return
         try:
             export_theme_zip(Path(t["path"]), Path(dest))
-            QMessageBox.information(self, APP_NAME, f"Exported to:\n{dest}")
-        except OSError as e:
+            QMessageBox.information(
+                self,
+                self.tr_key("export_done_title"),
+                self.tr_key("export_done_body", path=dest),
+            )
+        except (OSError, ValueError) as e:
+            # export_theme_zip() rejects external symlinks with ValueError; the
+            # user must see that message instead of a lost callback exception.
             QMessageBox.critical(self, APP_NAME, str(e))
 
     # --- Backup / Restore (portable across distros and machines) ---
@@ -6821,9 +6977,10 @@ class MainWindow(QMainWindow):
         dest_path = Path(dest)
         settings_snapshot = dict(self.settings)
         active_theme = self.current_id
+        backup_label = self.tr_key("import_progress_backup")
 
         def _work(progress):
-            progress(5, self.tr_key("import_progress_backup"))
+            progress(5, backup_label)
             return create_backup(
                 USER_THEMES,
                 settings_snapshot,
@@ -6960,6 +7117,7 @@ class MainWindow(QMainWindow):
             return
         settings_snapshot = dict(self.settings)
         active_theme = self.current_id
+        restoring_label = self.tr_key("import_progress_restoring")
 
         def _work(progress):
             # Safety copy of the current setup, taken off the GUI thread.
@@ -6978,7 +7136,7 @@ class MainWindow(QMainWindow):
                 )
             except (OSError, ValueError):
                 pass
-            progress(5, self.tr_key("import_progress_restoring"))
+            progress(5, restoring_label)
             return restore_backup(archive_path, USER_THEMES, progress=progress)
 
         def _done(result) -> None:

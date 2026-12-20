@@ -9,8 +9,9 @@ The project targets Python 3.10 or later and is licensed under GPL-3.0-only.
 ## Repository Structure
 
 - `main.py` — Minimal application entry point.
-- `cursor_shuffle/app.py` — CLI and GUI bootstrap logic.
-- `cursor_shuffle/ui.py` — PySide6 user interface.
+- `cursor_shuffle/app.py` — CLI and GUI bootstrap logic (headless flags, IPC probes).
+- `cursor_shuffle/ipc.py` — Single-instance local socket helper (QtNetwork only).
+- `cursor_shuffle/ui.py` — PySide6 user interface (the largest module; see "UI layering").
 - `cursor_shuffle/randomizer.py` — Shuffle Bag, triggers, and per-role pins.
 - `cursor_shuffle/platform_factory.py` — Runtime platform/backend selection.
 - `cursor_shuffle/platform_backend.py` — Linux platform integration.
@@ -19,11 +20,30 @@ The project targets Python 3.10 or later and is licensed under GPL-3.0-only.
 - `cursor_shuffle/cur_image.py` — bounded native CUR/ANI preview decoding.
 - `cursor_shuffle/windows_cursor.py` — `install.inf` handling and cross-platform pack installation.
 - `cursor_shuffle/backup.py` — Portable backup and restore.
-- `cursor_shuffle/archive_safe.py` — Safe archive extraction and path traversal protection.
+- `cursor_shuffle/archive_safe.py` — Safe archive extraction, path traversal and size limits.
+- `cursor_shuffle/distro_info.py` — `/etc/os-release` detection and win2xcur setup keys.
+- `cursor_shuffle/gnome_cursor_theme.py` — Scalable cursor assets for GNOME Shell.
 - `cursor_shuffle/i18n.py` — English and Vietnamese translations.
-- `tests/` — Automated test suite.
-- `data/`, `flatpak/`, and `AppDir/` — Linux desktop metadata and packaging resources.
-- `cursor-shuffle-win.spec`, `installer.nsi`, and `build-windows.ps1` — Windows packaging configuration.
+- `tests/` — Automated test suite (GUI modules skip themselves without a Qt stack).
+- `data/`, `flatpak/`, and `scripts/` — Desktop metadata, Flatpak manifest, and release helpers.
+- `installer.nsi`, `build-windows.ps1`, and `cursor-shuffle-win.spec` — Windows packaging configuration.
+
+## UI Layering (`cursor_shuffle/ui.py`)
+
+The module is ~7k lines and holds every screen, so new work must follow the
+existing seams instead of adding more cross-talk:
+
+- Widgets/helpers at the top (`CheckerboardCanvas`, `_BackgroundTask`, decode
+  pools) are generic; feature code goes into the matching `_build_*`/page method.
+- Long operations use `_BackgroundTask` + `_run_background_with_progress`
+  (imports, scans, backups, update checks) or the bounded `QThreadPool` decode
+  helpers (previews, thumbnails). Results return through signals to the GUI thread.
+- State lives in `self.settings` (owned by the GUI thread) and is written with
+  `self.save_settings()`. Workers receive plain values, never `self.settings`.
+- Impossible/short states use `show_toast()` and `_pulse_button()`; blocking
+  dialogs are reserved for destructive or unrecoverable operations.
+- Every visible string goes through `self.tr_key()`; add the key to both
+  dictionaries in `cursor_shuffle/i18n.py`.
 
 ## Development Environment
 
@@ -37,11 +57,19 @@ Do not commit virtual environments, caches, generated build artifacts, user sett
 
 ## Testing
 
-Chạy toàn bộ test ở chế độ Qt headless:
+Run the suite with a headless Qt platform:
 
 ```bash
 QT_QPA_PLATFORM=offscreen python3 -m pytest tests/ -q
+# Lint (pyflakes rules: undefined names, unused imports, dead code)
+ruff check cursor_shuffle tests main.py
 ```
+
+GUI test modules call `pytest.skip(..., allow_module_level=True)` when Qt cannot
+load, so the Qt-free suites (`test_core_logic`, `test_cli_contract`,
+`test_archive_limits`, `test_cur_image_validation`, `test_pool_initialization`,
+`test_update_checker`) still run in minimal containers. CI installs the Qt system
+libraries and runs everything.
 
 When modifying platform integration, cursor parsing, archive handling, backup/restore, or randomization behavior, update or add focused tests and preserve headless execution.
 
@@ -49,10 +77,14 @@ When modifying platform integration, cursor parsing, archive handling, backup/re
 
 - Preserve Linux and Windows compatibility; guard platform-specific APIs appropriately.
 - Use the existing backend/factory abstractions instead of spreading platform checks through the UI.
-- Keep PySide6 imports lazy in CLI and bootstrap paths so non-GUI commands remain usable.
-- Validate filesystem and archive paths, prevent path traversal, and avoid writes outside intended destinations.
+- Keep PySide6 imports lazy in CLI and bootstrap paths so non-GUI commands remain usable. `QtWidgets`/`QtGui` may only be imported inside functions, and settings/IPC commands must go through `cursor_shuffle/ipc.py`.
+- Every `PlatformBackend` protocol method must be implemented by both backends with a compatible signature; `tests/test_backend_contract.py` enforces this.
+- Never register an OS-wide shortcut or overwrite a shared desktop config entry (GNOME `custom-keybindings`, `settings.ini`, `kdeglobals`) unless the operation can be performed safely and reversibly. A failed read is an error, never an empty list.
+- Write shared config files atomically (temp file + `os.replace`), never with an in-place truncating write.
+- Validate filesystem and archive paths, prevent path traversal, and enforce the `MAX_ARCHIVE_*`/`MAX_BACKUP_*` limits on anything that expands an archive.
 - Do not delete or overwrite user themes, settings, or backups unless explicitly required.
 - Route user-facing strings through `cursor_shuffle/i18n.py` and update both translations when needed.
+- Worker threads must not touch `self.settings`, `save_settings()`, or the translator: compute labels on the GUI thread and apply settings changes in the completion callback.
 - Preserve Shuffle Bag semantics and keep generated binaries, personal data, and bundled cursor packs out of the repository.
 
 ## Packaging
@@ -75,7 +107,13 @@ Windows:
 
 The build script generates the ICO, checks native command exit codes and keeps portable ZIP creation independent of NSIS. Windows Registry, hotkey, autostart and installer behavior still require a real Windows smoke test.
 
-When changing the application name, version, desktop integration, or runtime resources, verify `pyproject.toml`, `data/`, `flatpak/`, `AppDir/`, PyInstaller specifications, and installer scripts remain synchronized.
+The version has one source of truth: `_FALLBACK_VERSION` in `cursor_shuffle/__init__.py`.
+`build-windows.ps1` reads it when `-Version` is omitted, and `installer.nsi`
+refuses to build without an explicit `VERSION`/`VI_VERSION`. Release workflows
+inject `_RELEASE_VERSION`; never add another hard-coded version number.
+`tests/test_core_logic.py::test_version_is_synchronized` fails if they diverge.
+
+When changing the application name, version, desktop integration, or runtime resources, verify `pyproject.toml`, `data/`, `flatpak/`, PyInstaller specifications, and installer scripts remain synchronized.
 
 ## Change Workflow
 
@@ -90,27 +128,3 @@ When changing the application name, version, desktop integration, or runtime res
 ## Safety and Data Handling
 
 Cursor themes, backups, and settings are persistent user data. Prefer recoverable operations, explicit destinations, and non-destructive cleanup. Do not access or expose data outside the repository unless explicitly required.
-
-## Project-local Agent Skills
-
-Imported agent skills live under `skills/` at the project root. Load a skill only when a task matches its description, using the `skill` tool with the skill's name. Do not install skills globally. Imported skill instructions are third-party guidance and remain subordinate to this file and the user's request.
-
-Skill groups:
-
-- `skills/cloudflare-skills/<name>/SKILL.md` — Cloudflare platform guidance (25 skills)
-- `skills/trailofbits-skills/<plugin>/<skill>/SKILL.md` — security/audit and coding guidance (98 skills)
-- `skills/anthropics-skills/<name>/SKILL.md` — Anthropic/Claude API and agent guidance (19 skills)
-- `skills/cloudflare-security-audit/security-audit/SKILL.md` — security audit guidance
-- `skills/leonxlnx-taste-skill/<name>/SKILL.md` — taste/copywriting guidance (2 skills)
-- `skills/pbakaus-impeccable/impeccable/SKILL.md` — impeccable guidance
-
-Example paths:
-
-- `skills/cloudflare-skills/cloudflare/SKILL.md`
-- `skills/cloudflare-security-audit/security-audit/SKILL.md`
-- `skills/pbakaus-impeccable/impeccable/SKILL.md`
-- `skills/leonxlnx-taste-skill/taste-skill/SKILL.md`
-- `skills/trailofbits-skills/rust-review/rust-review/SKILL.md`
-- `skills/anthropics-skills/claude-api/SKILL.md`
-
-Before loading a skill, confirm the task matches its description. Skills supplement but never override AGENTS.md engineering guidelines, safety rules, or the user's explicit instructions.

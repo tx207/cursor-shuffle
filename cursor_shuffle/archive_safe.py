@@ -13,6 +13,70 @@ from pathlib import Path, PurePosixPath
 
 from .i18n import tr
 
+# Refuse archives that would exhaust the disk before the user sees a result.
+# These are deliberately generous for real cursor packs (the largest published
+# packs are a few hundred files and a few dozen MB) while stopping ZIP/TAR
+# bombs, which rely on a tiny download expanding into gigabytes.
+MAX_ARCHIVE_MEMBERS = 20_000
+MAX_ARCHIVE_ENTRY_BYTES = 256 * 1024 * 1024
+MAX_ARCHIVE_TOTAL_BYTES = 512 * 1024 * 1024
+
+
+def _format_limit(limit: int) -> str:
+    if limit >= 1024 * 1024:
+        return f"{limit // (1024 * 1024)} MB"
+    return f"{limit} bytes"
+
+
+def _check_member_count(count: int) -> None:
+    if count > MAX_ARCHIVE_MEMBERS:
+        raise ValueError(
+            tr(
+                "err_archive_too_many_entries",
+                count=count,
+                limit=MAX_ARCHIVE_MEMBERS,
+            )
+        )
+
+
+def _check_declared_sizes(entries: list[tuple[str, int]]) -> None:
+    """Validate declared member sizes before a single byte is written."""
+    limit = _format_limit(MAX_ARCHIVE_ENTRY_BYTES)
+    total = 0
+    for name, size in entries:
+        if size < 0:
+            raise ValueError(f"Invalid archive member size: {name}")
+        if size > MAX_ARCHIVE_ENTRY_BYTES:
+            raise ValueError(tr("err_archive_entry_too_large", name=name, limit=limit))
+        total += size
+        if total > MAX_ARCHIVE_TOTAL_BYTES:
+            raise ValueError(
+                tr("err_archive_expands_too_large", limit=_format_limit(MAX_ARCHIVE_TOTAL_BYTES))
+            )
+
+
+class _WriteBudget:
+    """Track bytes written so a lying size header cannot fill the disk."""
+
+    def __init__(self, limit: int = MAX_ARCHIVE_TOTAL_BYTES) -> None:
+        self._remaining = limit
+
+    def consume(self, amount: int) -> None:
+        self._remaining -= amount
+        if self._remaining < 0:
+            raise ValueError(
+                tr("err_archive_expands_too_large", limit=_format_limit(MAX_ARCHIVE_TOTAL_BYTES))
+            )
+
+
+def _copy_member(source, output, budget: _WriteBudget) -> None:
+    while True:
+        chunk = source.read(1024 * 1024)
+        if not chunk:
+            return
+        budget.consume(len(chunk))
+        output.write(chunk)
+
 
 def _member_path(name: str) -> PurePosixPath:
     normalized = name.replace("\\", "/")
@@ -54,12 +118,17 @@ def _extract_zip_safely(archive_path: Path, dest: Path, dest_resolved: Path) -> 
     extracted: set[Path] = set()
     with zipfile.ZipFile(archive_path) as archive:
         members = archive.infolist()
+        _check_member_count(len(members))
         # Validate the complete archive before writing the first file.
         for member in members:
             _target(dest, dest_resolved, member.filename)
             mode = member.external_attr >> 16
             if stat.S_ISLNK(mode):
                 raise ValueError(f"ZIP symlinks are not accepted: {member.filename}")
+        _check_declared_sizes(
+            [(member.filename, member.file_size) for member in members if not member.is_dir()]
+        )
+        budget = _WriteBudget()
         for member in members:
             target = _target(dest, dest_resolved, member.filename)
             if member.is_dir():
@@ -67,7 +136,7 @@ def _extract_zip_safely(archive_path: Path, dest: Path, dest_resolved: Path) -> 
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
             with archive.open(member) as source, target.open("wb") as output:
-                shutil.copyfileobj(source, output)
+                _copy_member(source, output, budget)
             if target.name == "index.theme":
                 extracted.add(target.parent)
     return sorted(extracted)
@@ -77,6 +146,10 @@ def _extract_tar_safely(archive_path: Path, dest: Path, dest_resolved: Path) -> 
     links: list[tuple[Path, str]] = []
     with tarfile.open(archive_path, "r:*") as archive:
         members = archive.getmembers()
+        _check_member_count(len(members))
+        _check_declared_sizes(
+            [(member.name, member.size) for member in members if member.isfile()]
+        )
         # Validate every member and every link before extraction.  This path is
         # deliberately manual on all Python versions; behaviour must not change
         # when tarfile.data_filter is unavailable or mocked out.
@@ -107,6 +180,7 @@ def _extract_tar_safely(archive_path: Path, dest: Path, dest_resolved: Path) -> 
 
         # Files first, links last: archive order cannot make a later file write
         # through an earlier malicious symlink.
+        budget = _WriteBudget()
         for member in members:
             if not (member.isfile() or member.isdir()):
                 continue
@@ -119,7 +193,7 @@ def _extract_tar_safely(archive_path: Path, dest: Path, dest_resolved: Path) -> 
             if source is None:
                 raise ValueError(f"Unreadable TAR member: {member.name}")
             with source, target.open("wb") as output:
-                shutil.copyfileobj(source, output)
+                _copy_member(source, output, budget)
         for target, linkname in links:
             target.parent.mkdir(parents=True, exist_ok=True)
             if target.exists() or target.is_symlink():

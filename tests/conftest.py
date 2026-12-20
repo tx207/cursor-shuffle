@@ -1,4 +1,8 @@
-"""Shared test bootstrap: headless Qt plus the project root on sys.path."""
+"""Shared test bootstrap: headless Qt plus the project root on sys.path.
+
+Tests that touch settings or themes point ``CONFIG_DIR``/``USER_THEMES`` at a
+temporary directory themselves, so the runner's real config is never written.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +12,7 @@ from pathlib import Path
 
 # Qt must stay headless on CI and on developer machines without a display.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_LOGGING_RULES", "qt.qpa.*=false")
 
 # Make ``import cursor_shuffle`` work regardless of how pytest was invoked
 # (``pytest`` vs ``python -m pytest``), where it was invoked from, and which

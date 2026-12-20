@@ -19,7 +19,11 @@ if "--version" in sys.argv[1:] or "-v" in sys.argv[1:]:
     sys.exit(0)
 
 try:
-    import PySide6.QtWidgets  # noqa: F401
+    # QtCore is enough to prove PySide6 is installed.  The GUI imports
+    # QtWidgets later, so a machine without the X11/OpenGL system libraries can
+    # still run the headless commands (--status, --set-triggers, --help, …)
+    # instead of being told that PySide6 is missing.
+    import PySide6.QtCore  # noqa: F401
 except ImportError as import_error:
     root_dir = Path(__file__).resolve().parent
     if sys.platform == "win32":

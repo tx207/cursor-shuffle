@@ -1,7 +1,6 @@
 """Cursor Shuffle core tests."""
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import os
@@ -11,11 +10,21 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
+# The GUI tests need the full Qt stack (QtWidgets plus the X11/OpenGL system
+# libraries).  A missing Qt *package* and a Qt package whose shared libraries
+# cannot load both have to skip, not error, so the Qt-free logic suite still
+# runs on minimal machines and in containers.
+try:  # pragma: no cover - environment probe
+    import PySide6.QtWidgets  # noqa: F401
+except ImportError as qt_error:  # pragma: no cover
+    pytest.skip(f"Qt GUI stack unavailable: {qt_error}", allow_module_level=True)
+
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -23,7 +32,6 @@ ROOT = Path(__file__).resolve().parent.parent
 import sys
 sys.path.insert(0, str(ROOT))
 
-from cursor_shuffle import APP_NAME, APP_VERSION
 from cursor_shuffle.cursor_customization import (
     cleanup_stale_mixed_cursor_themes,
     generate_mixed_cursor_theme,
@@ -32,23 +40,14 @@ from cursor_shuffle.gnome_cursor_theme import ensure_scalable_cursor_theme
 from cursor_shuffle.i18n import Translator
 from cursor_shuffle.platform_backend import LinuxBackend
 from cursor_shuffle.randomizer import (
-    CANONICAL_ROLES,
-    default_settings,
-    detect_conflicts,
     load_settings_file,
-    migrate_legacy_config,
-    parse_schedule_times,
     plan_shuffle,
-    record_shuffle_outcome,
-    sanitize_pinned_roles,
-    sanitize_triggers,
     save_settings_file,
 )
 from cursor_shuffle.xcursor import (
     USER_THEMES,
     _resolve_xdg_data_home,
     _windows_theme_dir,
-    extract_preview_frames,
     get_system_theme_dirs,
     get_user_theme_dirs,
     load_theme_info,

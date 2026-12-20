@@ -10,12 +10,18 @@ from __future__ import annotations
 
 import struct
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from PySide6.QtGui import QColor, QImage
+if TYPE_CHECKING:  # Qt is imported lazily so byte-level validation stays headless.
+    from PySide6.QtGui import QImage
 
-CursorFrame = tuple[QImage, int, int, int]
+CursorFrame = tuple["QImage", int, int, int]
 MAX_CURSOR_FILE_SIZE = 64 * 1024 * 1024
 MAX_IMAGE_PIXELS = 16_000_000
+# Cursor thumbnails are painted at <= 64 px; decoding a 4K frame pixel by pixel
+# only stalls the preview pool.  Larger frames are rejected for previews (the
+# original file is still what Windows applies).
+MAX_PREVIEW_DIMENSION = 1024
 
 
 def _u16(data: bytes, offset: int) -> int:
@@ -51,6 +57,8 @@ def _closest_frame(frames: list[CursorFrame], preferred_size: int) -> CursorFram
 
 
 def _decode_dib(payload: bytes, xhot: int, yhot: int, *, cursor: bool) -> CursorFrame | None:
+    from PySide6.QtGui import QImage
+
     if len(payload) < 40:
         return None
     header_size = _u32(payload, 0)
@@ -66,7 +74,11 @@ def _decode_dib(payload: bytes, xhot: int, yhot: int, *, cursor: bool) -> Cursor
     height = abs(stored_height) // 2 if cursor else abs(stored_height)
     if height <= 0:
         height = abs(stored_height)
-    if width > 4096 or height > 4096 or width * height > MAX_IMAGE_PIXELS:
+    if (
+        width > MAX_PREVIEW_DIMENSION
+        or height > MAX_PREVIEW_DIMENSION
+        or width * height > MAX_IMAGE_PIXELS
+    ):
         return None
     if compression != 0:  # Bitfields/RLE are deliberately rejected, not misdecoded.
         return None
@@ -97,14 +109,13 @@ def _decode_dib(payload: bytes, xhot: int, yhot: int, *, cursor: bool) -> Cursor
     has_mask = mask_offset + mask_stride * height <= len(payload)
     has_alpha = False
     if bpp == 32:
-        has_alpha = any(
-            payload[pixel_offset + row * row_stride + column * 4 + 3] != 0
-            for row in range(height)
-            for column in range(width)
-        )
+        # 32 bpp rows have no padding, so every fourth byte is the alpha
+        # channel.  A strided slice runs in C instead of a Python double loop.
+        alpha_bytes = payload[pixel_offset + 3 : pixel_offset + row_stride * height : 4]
+        has_alpha = bool(alpha_bytes.strip(b"\x00"))
 
     image = QImage(width, height, QImage.Format.Format_ARGB32)
-    image.fill(QColor(0, 0, 0, 0))
+    image.fill(0)
     for y in range(height):
         source_y = y if top_down else height - 1 - y
         row_offset = pixel_offset + source_y * row_stride
@@ -143,7 +154,8 @@ def _decode_dib(payload: bytes, xhot: int, yhot: int, *, cursor: bool) -> Cursor
                     alpha = 0
                 elif bpp != 32 or not has_alpha:
                     alpha = 255
-            image.setPixelColor(x, y, QColor(red, green, blue, alpha))
+            # setPixel() takes a QRgb int: no per-pixel QColor allocation.
+            image.setPixel(x, y, (alpha << 24) | (red << 16) | (green << 8) | blue)
     return image, xhot, yhot, 0
 
 
@@ -158,14 +170,20 @@ def _parse_cur_blob(data: bytes) -> list[CursorFrame]:
     frames: list[CursorFrame] = []
     for index in range(count):
         offset = 6 + index * 16
-        width_byte, height_byte = data[offset], data[offset + 1]
         xhot, yhot, size, image_offset = struct.unpack_from("<HHII", data, offset + 4)
         if size == 0 or image_offset + size > len(data):
             continue
         payload = data[image_offset:image_offset + size]
         if payload.startswith(b"\x89PNG\r\n\x1a\n"):
+            from PySide6.QtGui import QImage
+
             image = QImage.fromData(payload)
-            frame = (image, xhot, yhot, 0) if not image.isNull() else None
+            oversized = (
+                image.width() > MAX_PREVIEW_DIMENSION
+                or image.height() > MAX_PREVIEW_DIMENSION
+                or image.width() * image.height() > MAX_IMAGE_PIXELS
+            )
+            frame = (image, xhot, yhot, 0) if not image.isNull() and not oversized else None
         else:
             frame = _decode_dib(payload, xhot, yhot, cursor=(kind == 2))
         if frame is not None:
@@ -222,9 +240,12 @@ def _parse_ani_blob(data: bytes, preferred_size: int) -> list[CursorFrame]:
         order = order[:frame_count]
     frames: list[CursorFrame] = []
     for index, icon_index in enumerate(order):
-        if not 0 <= icon_index < len(decoded) or decoded[icon_index] is None:
+        if not 0 <= icon_index < len(decoded):
             continue
-        image, xhot, yhot, _delay = decoded[icon_index]
+        frame = decoded[icon_index]
+        if frame is None:
+            continue
+        image, xhot, yhot, _delay = frame
         rate = rates[index] if index < len(rates) else default_rate
         delay = max(1, round(rate * 1000 / 60))
         frames.append((image.copy(), xhot, yhot, delay))
