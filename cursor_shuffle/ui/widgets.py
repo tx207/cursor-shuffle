@@ -67,8 +67,13 @@ class SettingsSpinBox(QSpinBox):
         )
 
         painter = QPainter(self)
-        # Keep the historical glyph colour: tests sample the painted pixel.
-        color = QColor("#cbd5e1" if self.isEnabled() else "#626b79")
+        # Dark appearance keeps the historical slate colour (tests sample the
+        # painted pixel); light appearance uses a darker glyph for contrast.
+        pal = tokens.palette()
+        if pal.mode == "light":
+            color = QColor(pal.text_secondary if self.isEnabled() else pal.text_disabled)
+        else:
+            color = QColor("#cbd5e1" if self.isEnabled() else "#626b79")
         painter.setPen(QPen(color, 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         half_length = 4
         for rect, draw_vertical in ((plus_rect, True), (minus_rect, False)):

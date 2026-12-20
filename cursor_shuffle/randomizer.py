@@ -186,6 +186,7 @@ def default_settings() -> dict:
         "cursor_mappings": {},
         "custom_cursor_base_id": "",
         "language": "auto",
+        "appearance": "dark",
         # --- Shuffle triggers (2.1) ---
         "shuffle_triggers": [],
         "triggers_migrated": False,
@@ -358,6 +359,7 @@ def load_settings_file(config_file: Path | None = None) -> dict:
         data["mixed_theme_id"] = ""
     if not isinstance(data.get("schedule_times"), str):
         data["schedule_times"] = defaults["schedule_times"]
+    data["appearance"] = sanitize_appearance(data.get("appearance"))
     if not isinstance(data.get("random_included"), list):
         data["random_included"] = []
     else:
@@ -401,6 +403,15 @@ def save_settings_file(settings: dict, config_file: Path | None = None) -> None:
 # ---------------------------------------------------------------------------
 # Sanitization helpers
 # ---------------------------------------------------------------------------
+
+APPEARANCE_MODES: tuple[str, ...] = ("dark", "light", "system")
+
+
+def sanitize_appearance(mode: object) -> str:
+    """Normalize the persisted ``appearance`` setting to dark/light/system."""
+    value = str(mode or "").strip().lower()
+    return value if value in APPEARANCE_MODES else "dark"
+
 
 def sanitize_triggers(triggers: object) -> list[str]:
     if not isinstance(triggers, list):

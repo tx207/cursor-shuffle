@@ -139,6 +139,12 @@ class MainWindow(QMainWindow):
         self.settings = dep("load_settings_file")()
         self.i18n = Translator(self.settings.get("language", "auto"))
         set_default_language(self.settings.get("language", "auto"))
+        # The palette must be selected before any widget is constructed: views
+        # read tokens.palette() once when they build their controls and icons.
+        self._style_hints = None
+        self._appearance_mode = self._apply_appearance(
+            dep("sanitize_appearance")(self.settings.get("appearance", "dark")), save=False
+        )
 
         self.setWindowTitle(APP_NAME)
         self.resize(*WINDOW_DEFAULT_SIZE)
@@ -226,10 +232,118 @@ class MainWindow(QMainWindow):
         self.shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
         self.shortcut.activated.connect(self.randomize)
         self._blz_guide_dialog = None
+        self._connect_style_hints()
+        self._update_appearance_buttons()
         self.restore_schedule()
         QTimer.singleShot(600, self._maybe_show_blz_guide_first_run)
         if dep("sys").platform == "win32":
             QTimer.singleShot(2500, lambda: self.check_for_updates(manual=False))
+
+    # --- Appearance (dark / light / follow system) ----------------------------
+    def _connect_style_hints(self) -> None:
+        """React to live OS colour-scheme changes while ``appearance`` is system."""
+        app = QApplication.instance()
+        hints = None
+        if app is not None:
+            try:
+                hints = app.styleHints()
+            except Exception:
+                hints = None
+        self._style_hints = hints
+        if hints is not None and hasattr(hints, "colorSchemeChanged"):
+            try:
+                hints.colorSchemeChanged.connect(self._on_system_color_scheme_changed)
+            except Exception:
+                pass
+
+    def _on_system_color_scheme_changed(self, *_args) -> None:
+        if dep("sanitize_appearance")(self.settings.get("appearance", "dark")) == "system":
+            self._apply_appearance("system", save=False)
+
+    def _on_appearance_selected(self, mode: str) -> None:
+        """Segmented control in Automation: switch appearance immediately."""
+        mode = dep("sanitize_appearance")(mode)
+        self._apply_appearance(mode, save=True)
+        self._update_appearance_buttons(mode)
+        self.show_toast(self.tr_key("msg_appearance_applied"), kind="success", timeout_ms=2200)
+
+    def _on_header_appearance_toggle(self) -> None:
+        """Header button: flip between the dark and light appearance."""
+        target = "dark" if getattr(self, "_appearance_mode", "dark") == "light" else "light"
+        self._apply_appearance(target, save=True)
+        self._update_appearance_buttons(target)
+
+    def _update_appearance_buttons(self, mode: str | None = None) -> None:
+        buttons = getattr(self, "appearance_buttons", None)
+        if not buttons:
+            return
+        mode = dep("sanitize_appearance")(
+            self.settings.get("appearance", "dark") if mode is None else mode
+        )
+        for value, btn in buttons.items():
+            was_blocked = btn.blockSignals(True)
+            btn.setChecked(value == mode)
+            btn.blockSignals(was_blocked)
+        auto = getattr(getattr(self, "views", None), "auto", None)
+        if auto is not None and hasattr(auto, "refresh_appearance_icons"):
+            auto.refresh_appearance_icons()
+
+    def _apply_appearance(self, mode: str, *, save: bool = False) -> str:
+        """Resolve dark/light/system, restyle the app and repaint themed widgets."""
+        requested = dep("sanitize_appearance")(mode)
+        previous = getattr(self, "_appearance_mode", None)
+        app = QApplication.instance()
+        resolved = "dark"
+        try:
+            from .stylesheet import apply_appearance
+
+            resolved = apply_appearance(app, requested)
+        except Exception:
+            try:
+                from . import tokens
+
+                resolved = tokens.set_active_mode(tokens.resolve_appearance(requested))
+            except Exception:
+                resolved = "light" if requested == "light" else "dark"
+        self.settings["appearance"] = requested
+        self._appearance_mode = resolved
+        if save:
+            self.save_settings()
+        # Re-polishing the whole window is only needed when the concrete mode
+        # changed (e.g. dark -> light); a same-mode save is a no-op.
+        if previous != resolved or not hasattr(self, "views"):
+            if hasattr(self, "views"):
+                self._refresh_appearance()
+        return resolved
+
+    def _refresh_appearance(self) -> None:
+        """Repaint widgets that draw palette colours themselves (not via QSS).
+
+        ``QApplication.setStyleSheet`` already re-polishes styled widgets, so
+        this only refreshes the cached SVG icons, the custom-painted library
+        delegate and the preview canvases, which read ``tokens.palette()``
+        directly at paint time.
+        """
+        if not hasattr(self, "views"):
+            return
+        try:
+            self.views.header.refresh_icons()
+            library = getattr(self.views, "library", None)
+            if library is not None and hasattr(library, "refresh_icons"):
+                library.refresh_icons()
+            auto = getattr(self.views, "auto", None)
+            if auto is not None and hasattr(auto, "refresh_appearance_icons"):
+                auto.refresh_appearance_icons()
+            if hasattr(self, "preview"):
+                self.preview.refresh_theme_icons()
+                for canvas, _label in getattr(self.preview, "_tiles", []):
+                    canvas.update()
+        except Exception:
+            pass
+        list_widget = getattr(self, "list", None)
+        if list_widget is not None and hasattr(list_widget, "viewport"):
+            list_widget.viewport().update()
+        self.update()
 
     # --- Translation helpers ---------------------------------------------
     def tr_key(self, key: str, **kwargs) -> str:
@@ -2820,6 +2934,9 @@ class MainWindow(QMainWindow):
                 "gnome_shortcut": self.gnome_accel.text().strip() or "<Primary><Alt>r",
                 "size": self.size.value(),
                 "language": new_lang,
+                "appearance": dep("sanitize_appearance")(
+                    self.settings.get("appearance", "dark")
+                ),
             }
         )
         if triggers_changed:
@@ -3399,6 +3516,10 @@ class MainWindow(QMainWindow):
                 self.lang_combo.setCurrentIndex(idx)
                 set_default_language(self.settings.get("language", "auto"))
                 self.i18n.set_language(self.settings.get("language", "auto"))
+        if hasattr(self, "appearance_buttons"):
+            appearance = dep("sanitize_appearance")(self.settings.get("appearance", "dark"))
+            self._apply_appearance(appearance, save=False)
+            self._update_appearance_buttons(appearance)
         if hasattr(self, "trigger_checks"):
             active_triggers = set(sanitize_triggers(self.settings.get("shuffle_triggers")))
             for tid, chk in self.trigger_checks.items():

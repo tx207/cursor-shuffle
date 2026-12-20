@@ -14,6 +14,8 @@ from .tokens import (
     STATUS_BAR_HEIGHT,
     normalize_mode,
     palette,
+    resolve_appearance,
+    set_active_mode,
 )
 
 # Font stacks — Inter / JetBrains Mono first with solid system fallbacks.
@@ -836,8 +838,35 @@ def stylesheet_for(mode: object) -> str:
     return build_stylesheet(normalize_mode(mode))
 
 
+def _set_app_sheet(app, resolved: str) -> None:
+    """Install the sheet only when it actually differs from the current one.
+
+    ``QApplication.setStyleSheet`` re-polishes every live widget, so calling
+    it with the already-active sheet makes repeated window construction
+    needlessly expensive.
+    """
+    if app is None:
+        return
+    sheet = build_stylesheet(resolved)
+    if app.styleSheet() != sheet:
+        app.setStyleSheet(sheet)
+
+
 def apply_stylesheet(app, mode: object) -> str:
     """Apply the generated sheet for ``mode`` to ``app``; returns the mode."""
     resolved = normalize_mode(mode)
-    app.setStyleSheet(build_stylesheet(resolved))
+    set_active_mode(resolved)
+    _set_app_sheet(app, resolved)
+    return resolved
+
+
+def apply_appearance(app, mode: object) -> str:
+    """Resolve ``dark|light|system``, select the palette and restyle ``app``.
+
+    Returns the resolved concrete mode (``dark`` or ``light``) so callers
+    can record what was actually applied.
+    """
+    resolved = resolve_appearance(mode)
+    set_active_mode(resolved)
+    _set_app_sheet(app, resolved)
     return resolved

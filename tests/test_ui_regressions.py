@@ -131,6 +131,124 @@ class UiRegressionTests(unittest.TestCase):
             window.close()
             window.deleteLater()
 
+    def test_appearance_switch_applies_light_and_persists(self) -> None:
+        """Automation ▸ Appearance switches the sheet, icons and setting live."""
+        from cursor_shuffle.ui import DARK_STYLESHEET, LIGHT_STYLESHEET, tokens
+        from cursor_shuffle.randomizer import default_settings
+
+        self.app.setStyleSheet(DARK_STYLESHEET)
+        settings = default_settings()
+        settings.update({"language": "en", "random_included_initialized": True})
+        with (
+            patch("cursor_shuffle.ui.load_settings_file", return_value=settings),
+            patch("cursor_shuffle.ui.save_settings_file") as save_file,
+            patch.object(MainWindow, "refresh"),
+        ):
+            window = MainWindow(start_hidden=True)
+            try:
+                self.assertEqual(tokens.active_mode(), "dark")
+                self.assertTrue(window.appearance_buttons["dark"].isChecked())
+                self.assertEqual(self.app.styleSheet(), DARK_STYLESHEET)
+                # Header quick toggle shows the mode a click would switch to.
+                self.assertEqual(
+                    window.header_appearance_btn.property("_iconName"), "sun"
+                )
+
+                with patch.object(window, "show_toast") as toast:
+                    QTest.mouseClick(
+                        window.appearance_buttons["light"], Qt.MouseButton.LeftButton
+                    )
+                self.app.processEvents()
+                self.assertEqual(window.settings["appearance"], "light")
+                self.assertEqual(tokens.active_mode(), "light")
+                self.assertEqual(self.app.styleSheet(), LIGHT_STYLESHEET)
+                self.assertTrue(window.appearance_buttons["light"].isChecked())
+                self.assertFalse(window.appearance_buttons["dark"].isChecked())
+                self.assertEqual(
+                    window.header_appearance_btn.property("_iconName"), "moon"
+                )
+                save_file.assert_called()
+                self.assertIn("appearance", toast.call_args.args[0].lower())
+
+                # The selected control survives a normal preferences save and
+                # the header toggle flips back to dark.
+                with patch.object(window, "show_toast"):
+                    window.save_preferences()
+                self.assertEqual(window.settings["appearance"], "light")
+                window.header_appearance_btn.click()
+                self.app.processEvents()
+                self.assertEqual(window.settings["appearance"], "dark")
+                self.assertEqual(self.app.styleSheet(), DARK_STYLESHEET)
+                self.assertEqual(tokens.active_mode(), "dark")
+            finally:
+                self.app.setStyleSheet(DARK_STYLESHEET)
+                with patch.object(window, "show_toast"):
+                    window._on_appearance_selected("dark")
+                window._quitting = True
+                window.close()
+                window.deleteLater()
+
+    def test_appearance_retranslation_and_restore_follow_settings(self) -> None:
+        """Appearance labels are localized and a restored backup reapplies it."""
+        from cursor_shuffle.ui import DARK_STYLESHEET, LIGHT_STYLESHEET, tokens
+        from cursor_shuffle.randomizer import default_settings
+
+        self.app.setStyleSheet(DARK_STYLESHEET)
+        settings = default_settings()
+        settings.update({"language": "en", "random_included_initialized": True})
+        with (
+            patch("cursor_shuffle.ui.load_settings_file", return_value=settings),
+            patch("cursor_shuffle.ui.save_settings_file"),
+            patch.object(MainWindow, "refresh"),
+        ):
+            window = MainWindow(start_hidden=True)
+            try:
+                window.lang_combo.setCurrentIndex(window.lang_combo.findData("vi"))
+                with patch.object(window, "show_toast"):
+                    window.save_preferences()
+                self.assertEqual(window.appearance_buttons["dark"].text(), "Tối")
+                self.assertEqual(window.appearance_buttons["light"].text(), "Sáng")
+                self.assertEqual(window.appearance_buttons["system"].text(), "Theo hệ thống")
+                self.assertIn("giao diện", window.appearance_buttons["light"].toolTip().lower())
+
+                # A restored backup setting switches the live appearance too.
+                window.settings["appearance"] = "light"
+                window._apply_restored_settings_to_ui()
+                self.assertEqual(tokens.active_mode(), "light")
+                self.assertEqual(self.app.styleSheet(), LIGHT_STYLESHEET)
+                self.assertTrue(window.appearance_buttons["light"].isChecked())
+            finally:
+                self.app.setStyleSheet(DARK_STYLESHEET)
+                with patch.object(window, "show_toast"):
+                    window._on_appearance_selected("dark")
+                window._quitting = True
+                window.close()
+                window.deleteLater()
+
+    def test_preview_light_tile_uses_light_checker_palette(self) -> None:
+        """The preview's Light background must stay light in dark appearance."""
+        from cursor_shuffle.ui import tokens
+        from cursor_shuffle.ui.preview import CheckerboardCanvas
+
+        tokens.set_active_mode("dark")
+        canvas = CheckerboardCanvas()
+        try:
+            canvas.set_background_mode("dark")
+            dark_colors = [c.name() for c in canvas._checker_colors()]
+            canvas.set_background_mode("light")
+            light_colors = [c.name() for c in canvas._checker_colors()]
+            self.assertNotEqual(dark_colors, light_colors)
+            self.assertEqual(light_colors, [
+                QColor(tokens.palette("light").checker_a).name(),
+                QColor(tokens.palette("light").checker_b).name(),
+                QColor(tokens.palette("light").checker_border).name(),
+            ])
+            self.assertGreater(
+                QColor(light_colors[0]).lightness(), QColor(dark_colors[0]).lightness()
+            )
+        finally:
+            canvas.deleteLater()
+
     def test_language_selection_waits_for_save(self) -> None:
         from cursor_shuffle.i18n import get_translator, set_default_language
         from cursor_shuffle.randomizer import default_settings

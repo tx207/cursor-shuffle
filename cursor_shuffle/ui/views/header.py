@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QVBoxLayout,
 )
 
 from ... import APP_NAME
 from .. import tokens
+from ..icons import icon as svg_icon
 from ..icons import pixmap as svg_pixmap
 from ..tokens import HEADER_HEIGHT
 
@@ -73,6 +75,20 @@ class HeaderView(QFrame):
         row.addWidget(switcher)
         row.addStretch(1)
 
+        # One-click appearance toggle (dark <-> light).  The full Dark/Light/
+        # System switch lives in Automation ▸ Window & Interface.
+        self.appearance_btn = QPushButton()
+        self.appearance_btn.setObjectName("iconBtn")
+        self.appearance_btn.setFixedSize(32, 32)
+        self.appearance_btn.setIconSize(QSize(16, 16))
+        self.appearance_btn.setToolTip(window.tr_key("appearance_toggle_hint"))
+        window._bind_translation(
+            self.appearance_btn, "appearance_toggle_hint", setter="setToolTip"
+        )
+        self.appearance_btn.clicked.connect(window._on_header_appearance_toggle)
+        window.header_appearance_btn = self.appearance_btn
+        row.addWidget(self.appearance_btn)
+
         self.active_badge = QLabel(f"{window.tr_key('active_prefix')}: —")
         self.active_badge.setObjectName("activeBadge")
         row.addWidget(self.active_badge)
@@ -83,7 +99,7 @@ class HeaderView(QFrame):
         hdr_rand.clicked.connect(window.randomize)
         window.header_random_btn = hdr_rand
         row.addWidget(hdr_rand)
-
+        self._refresh_appearance_button()
 
     # --- Updates ----------------------------------------------------------
     def refresh_icons(self) -> None:
@@ -91,6 +107,14 @@ class HeaderView(QFrame):
         mark = self.findChild(QLabel, "brandMark")
         if mark is not None:
             mark.setPixmap(svg_pixmap("cursor", pal.accent, 20))
+        self._refresh_appearance_button()
+
+    def _refresh_appearance_button(self) -> None:
+        """Show the icon for the appearance a click would switch *to*."""
+        pal = tokens.palette()
+        target = "moon" if pal.mode == "light" else "sun"
+        self.appearance_btn.setIcon(svg_icon(target, pal.text_secondary, 16))
+        self.appearance_btn.setProperty("_iconName", target)
 
     def set_active_badge(self, text: str) -> None:
         if self.active_badge.text() != text:

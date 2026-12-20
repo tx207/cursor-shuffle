@@ -397,9 +397,18 @@ def main() -> None:
     app.setDesktopFileName(APP_ID)
 
     try:
-        from .ui import CURSOR_SHUFFLE_STYLESHEET, MainWindow
+        from .randomizer import load_settings_file, sanitize_appearance
+        from .ui import MainWindow, apply_appearance
 
-        app.setStyleSheet(CURSOR_SHUFFLE_STYLESHEET)
+        # Resolve the saved appearance (dark/light/system) before the window is
+        # built so icons and custom-painted widgets pick up the right palette.
+        try:
+            saved_appearance = sanitize_appearance(
+                load_settings_file().get("appearance", "dark")
+            )
+        except Exception:
+            saved_appearance = "dark"
+        apply_appearance(app, saved_appearance)
         w = MainWindow(start_hidden=background_mode)
         if background_mode:
             if w.tray is not None and w.tray.isVisible() and w.tray_supported:

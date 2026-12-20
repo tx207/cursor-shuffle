@@ -108,6 +108,7 @@ Automation separates **when** a switch happens from **what** changes:
 - **Click-driven cursor preview:** a single click applies one application-wide override cursor (animated frames keep playing) and, on Linux, a temporary desktop theme so the pointer changes outside the window too. One more click, Esc, closing the window, or quitting puts the previous cursor theme back — the throwaway theme lives in `~/.local/share/icons/CursorShufflePreview-*`, never appears in the library, and is cleaned up on the next launch if a crash ever leaves it behind.
 - **Portable ZIP backup & restore** storing a manifest, imported themes, and settings. *(Backups preserve each OS's stored format and do not convert between Windows and Linux.)*
 - **Bilingual UI:** Full English (`en`) and Vietnamese (`vi`) translations.
+- **Dark / Light appearance:** Switch between the dark and light interface in **Automation ▸ Window & Interface ▸ Appearance** (or the quick sun/moon button in the header). Choose **System default** to follow the OS colour scheme; the choice is saved with your settings and included in backups.
 
 ---
 

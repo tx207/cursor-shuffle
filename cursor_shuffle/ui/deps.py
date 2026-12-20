@@ -50,6 +50,7 @@ from ..cursor_customization import (
 from ..randomizer import (
     load_settings_file,
     plan_shuffle,
+    sanitize_appearance,
     sanitize_triggers,
     save_settings_file,
 )
@@ -110,6 +111,7 @@ __all__ = [
     "remove_preview_cursor_themes",
     "reset_to_default",
     "restore_cursor_theme",
+    "sanitize_appearance",
     "sanitize_triggers",
     "save_settings_file",
     "scan_themes",

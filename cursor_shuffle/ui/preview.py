@@ -274,11 +274,9 @@ class CheckerboardCanvas(QLabel):
         super().leaveEvent(event)
 
     def _checker_colors(self) -> tuple[QColor, QColor, QColor]:
-        pal = tokens.palette()
         if self._bg_mode == "checker":
             return QColor("#C9CED8"), QColor("#AEB6C4"), QColor("#8E97A8")
-        if self._bg_mode == "light":
-            return QColor(pal.checker_a), QColor(pal.checker_b), QColor(pal.checker_border)
+        pal = tokens.palette("light" if self._bg_mode == "light" else "dark")
         return QColor(pal.checker_a), QColor(pal.checker_b), QColor(pal.checker_border)
 
     def paintEvent(self, event) -> None:
@@ -387,10 +385,12 @@ class CursorPreviewWidget(QFrame):
         self._override_applied = False
         self._swallow_release = False
         app = QApplication.instance()
+        self._event_filter_installed = False
         if app is not None:
             # Watches the whole application so the preview cursor can be
             # switched/dismissed from anywhere, not just inside the tiles.
             app.installEventFilter(self)
+            self._event_filter_installed = True
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(16, 14, 16, 12)
@@ -963,6 +963,18 @@ class CursorPreviewWidget(QFrame):
                 force=True,
             )
 
+    def _uninstall_event_filter(self) -> None:
+        """Detach this preview from the application-wide event stream."""
+        if not getattr(self, "_event_filter_installed", False):
+            return
+        self._event_filter_installed = False
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                app.removeEventFilter(self)
+            except (RuntimeError, TypeError):
+                pass
+
     def shutdown(self) -> None:
         """Stop timers/work before the owning window is destroyed."""
         self._suspended = True
@@ -971,6 +983,14 @@ class CursorPreviewWidget(QFrame):
             self._feedback.stop_all()
         self.clear_preview()
         self._decode_pool.clear()
+        self._uninstall_event_filter()
+
+    def event(self, event) -> bool:
+        # The widget can be deleted by its parent window; detach the
+        # application-wide filter before Qt destroys the Python object.
+        if event is not None and event.type() == QEvent.Type.DeferredDelete:
+            self._uninstall_event_filter()
+        return super().event(event)
 
     def load_theme(
         self,

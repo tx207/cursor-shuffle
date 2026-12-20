@@ -393,3 +393,39 @@ class DesktopPreviewThemeTests(unittest.TestCase):
             root = Path(tmp)
             with self.assertRaises(ValueError):
                 create_preview_cursor_theme(root / "nope", root / "icons")
+
+
+class AppearanceTests(unittest.TestCase):
+    """The dark/light/system appearance preference is validated and portable."""
+
+    def test_defaults_to_dark_and_sanitizes(self) -> None:
+        from cursor_shuffle.randomizer import sanitize_appearance
+
+        self.assertEqual(default_settings()["appearance"], "dark")
+        self.assertEqual(sanitize_appearance("light"), "light")
+        self.assertEqual(sanitize_appearance("SYSTEM"), "system")
+        self.assertEqual(sanitize_appearance("dark"), "dark")
+        self.assertEqual(sanitize_appearance("neon"), "dark")
+        self.assertEqual(sanitize_appearance(None), "dark")
+        self.assertEqual(sanitize_appearance(123), "dark")
+
+    def test_load_settings_sanitizes_stored_appearance(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            path.write_text(json.dumps({"appearance": "light"}), encoding="utf-8")
+            self.assertEqual(load_settings_file(path)["appearance"], "light")
+            path.write_text(json.dumps({"appearance": "bogus"}), encoding="utf-8")
+            self.assertEqual(load_settings_file(path)["appearance"], "dark")
+
+    def test_appearance_is_a_portable_backup_key(self) -> None:
+        from cursor_shuffle.backup import (
+            PORTABLE_SETTINGS_KEYS,
+            merge_restored_settings,
+            sanitize_settings_for_backup,
+        )
+
+        self.assertIn("appearance", PORTABLE_SETTINGS_KEYS)
+        portable = sanitize_settings_for_backup({"appearance": "light", "size": 32})
+        self.assertEqual(portable["appearance"], "light")
+        merged = merge_restored_settings({"appearance": "dark"}, {"appearance": "light"})
+        self.assertEqual(merged["appearance"], "light")

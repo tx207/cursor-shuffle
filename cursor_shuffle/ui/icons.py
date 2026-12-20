@@ -66,6 +66,17 @@ _ICONS: dict[str, str] = {
     "rotate-ccw": '<path d="M3 4v6h6"/><path d="M3.5 10a9 9 0 1 1 2.4 8.3"/>',
     "cursor": '<path d="M5 3l14 7-6 1.8L10.5 18z"/>',
     "dot": '<circle cx="12" cy="12" r="5"/>',
+    "sun": (
+        '<circle cx="12" cy="12" r="4"/>'
+        '<path d="M12 2v2"/><path d="M12 20v2"/><path d="M4.9 4.9l1.4 1.4"/>'
+        '<path d="M17.7 17.7l1.4 1.4"/><path d="M2 12h2"/><path d="M20 12h2"/>'
+        '<path d="M4.9 19.1l1.4-1.4"/><path d="M17.7 6.3l1.4-1.4"/>'
+    ),
+    "moon": '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>',
+    "monitor": (
+        '<rect x="3" y="4" width="18" height="12" rx="2"/>'
+        '<path d="M8 20h8"/><path d="M12 16v4"/>'
+    ),
 }
 
 

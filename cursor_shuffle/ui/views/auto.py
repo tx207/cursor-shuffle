@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QCheckBox,
     QFormLayout,
     QFrame,
@@ -17,7 +18,9 @@ from PySide6.QtWidgets import (
 )
 
 from ...randomizer import CANONICAL_ROLES, idle_supported
+from .. import tokens
 from ..deps import dep
+from ..icons import icon as svg_icon
 from ..tokens import AUTO_VIEW_MAX_WIDTH
 from ..widgets import SettingsComboBox, SettingsSpinBox, make_card
 
@@ -417,10 +420,47 @@ class AutoView:
         if l_idx >= 0:
             window.lang_combo.setCurrentIndex(l_idx)
 
+        # Appearance switch: Dark / Light / follow the OS colour scheme.
+        # Built as a segmented control so the active look is visible at a glance.
+        window.appearance_selector = QFrame()
+        window.appearance_selector.setObjectName("segmentedControl")
+        appearance_row = QHBoxLayout(window.appearance_selector)
+        appearance_row.setContentsMargins(3, 3, 3, 3)
+        appearance_row.setSpacing(2)
+        window._appearance_group = QButtonGroup(window.appearance_selector)
+        window._appearance_group.setExclusive(True)
+        window.appearance_buttons = {}
+        current_appearance = dep("sanitize_appearance")(window.settings.get("appearance", "dark"))
+        pal = tokens.palette()
+        for idx, (value, icon_name, label_key, hint_key) in enumerate(
+            (
+                ("dark", "moon", "appearance_dark", "appearance_dark_hint"),
+                ("light", "sun", "appearance_light", "appearance_light_hint"),
+                ("system", "monitor", "appearance_system", "appearance_system_hint"),
+            )
+        ):
+            btn = window._translated_button(label_key)
+            btn.setObjectName("segBtn")
+            btn.setCheckable(True)
+            btn.setChecked(value == current_appearance)
+            btn.setIcon(svg_icon(icon_name, pal.text_secondary if value != current_appearance else pal.accent_fg, 14))
+            btn.setIconSize(QSize(14, 14))
+            btn.setProperty("_iconName", icon_name)
+            btn.setProperty("_appearanceValue", value)
+            btn.setToolTip(window.tr_key(hint_key))
+            window._bind_translation(btn, hint_key, setter="setToolTip")
+            btn.clicked.connect(
+                lambda _checked=False, mode=value: window._on_appearance_selected(mode)
+            )
+            window._appearance_group.addButton(btn, idx)
+            window.appearance_buttons[value] = btn
+            appearance_row.addWidget(btn)
+
         form.addRow(window.autostart_toggle)
         form.addRow(window.tray_info_lbl)
         window._add_translated_form_row(form, "lbl_close_action", window.close_behavior_combo)
         window._add_translated_form_row(form, "lbl_language", window.lang_combo)
+        window._add_translated_form_row(form, "lbl_appearance", window.appearance_selector)
         self.column.addWidget(card)
 
     def _build_save_row(self) -> None:
@@ -437,6 +477,17 @@ class AutoView:
         self.column.addStretch()
 
     # --- State updates ------------------------------------------------------
+    def refresh_appearance_icons(self) -> None:
+        """Recolour the dark/light/system glyphs after an appearance change."""
+        buttons = getattr(self._window, "appearance_buttons", None)
+        if not buttons:
+            return
+        pal = tokens.palette()
+        for btn in buttons.values():
+            icon_name = str(btn.property("_iconName") or "sun")
+            color = pal.accent_fg if btn.isChecked() else pal.text_secondary
+            btn.setIcon(svg_icon(icon_name, color, 14))
+
     def set_bag_status(self, text: str) -> None:
         window = self._window
         if window.bag_status_lbl.text() != text:
