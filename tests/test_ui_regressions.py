@@ -444,6 +444,68 @@ class UiRegressionTests(unittest.TestCase):
             window.close()
             window.deleteLater()
 
+    def test_preview_resumes_when_scan_finishes_after_window_is_shown(self) -> None:
+        """The startup scan usually finishes after showEvent already ran.
+
+        showEvent parks the preview as suspended when the list is still empty.
+        A pack selected afterwards must resume the preview and prime library
+        thumbnails instead of leaving the whole details panel blank.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            theme = Path(tmp) / "Demo"
+            (theme / "cursors").mkdir(parents=True)
+            (theme / "index.theme").write_text("[Icon Theme]\nName=Demo\n", encoding="utf-8")
+            for name in ("default", "left_ptr"):
+                (theme / "cursors" / name).write_bytes(b"not a real cursor")
+            record = {
+                "id": "Demo",
+                "name": "Demo",
+                "comment": "",
+                "user": True,
+                "count": 2,
+                "path": str(theme),
+                "inherits": "",
+            }
+            settings = {
+                "random_included_initialized": True,
+                "random_included": ["Demo"],
+                "language": "en",
+                "hotkey": "",
+                "blz_guide_seen": True,
+            }
+            with (
+                patch("cursor_shuffle.ui.load_settings_file", return_value=dict(settings)),
+                patch("cursor_shuffle.ui.save_settings_file"),
+                patch.object(MainWindow, "refresh", lambda self, *args, **kwargs: None),
+            ):
+                window = MainWindow(start_hidden=True)
+            try:
+                window.show()
+                self.app.processEvents()
+                # The background scan completes only now, with the window up.
+                window._populate_themes([dict(record)])
+                self.app.processEvents()
+                self.assertTrue(window.preview._suspended)
+
+                index = next(
+                    row for row in range(window.list.count())
+                    if window.list.item(row).data(Qt.ItemDataRole.UserRole) == "Demo"
+                )
+                window.list.setCurrentRow(index)
+                window.show_details(window.list.currentItem())
+                self.app.processEvents()
+
+                self.assertFalse(window.preview._suspended)
+                self.assertEqual(len(window.preview._tiles), 2)
+                self.assertEqual(window.preview._preview_grid.count(), 2)
+                # Thumbnail priming must not be skipped because of the stale
+                # suspended flag; the window has been visible all along.
+                self.assertTrue(window._thumb_theme_paths)
+            finally:
+                window._quitting = True
+                window.close()
+                window.deleteLater()
+
     def test_preview_load_populates_tiles_and_clear_releases(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             theme = Path(tmp) / "Demo"

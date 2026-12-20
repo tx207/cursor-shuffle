@@ -569,8 +569,14 @@ class MainWindow(QMainWindow):
         return str(path), mtime_ns, int(theme.get("count") or 0)
 
     def _prime_thumbnails_async(self, themes: list[dict]) -> None:
-        """Decode only needed, visible-library thumbnails on worker threads."""
-        if not self.isVisible() or (hasattr(self, "preview") and self.preview._suspended):
+        """Decode only needed, visible-library thumbnails on worker threads.
+
+        Only the window visibility matters here.  The preview can still be
+        suspended while the scan that populates the list finishes (the window
+        is already on screen at that point); gating thumbnails on that stale
+        flag left every row with an empty thumbnail.
+        """
+        if not self.isVisible():
             return
         hidden_paths: set[str] = set()
         if hasattr(self, "list"):
@@ -2191,6 +2197,13 @@ class MainWindow(QMainWindow):
         if not theme_path.is_dir():
             self.preview.clear_preview()
             return
+        if self.isVisible():
+            # The startup scan usually finishes after showEvent already ran
+            # with an empty list, so the preview was parked as suspended and
+            # every load_theme() call below would be deferred forever.  The
+            # window is on screen now, so resume before loading (reload=False
+            # because the requested pack is loaded explicitly right after).
+            self.preview.set_suspended(False, reload=False)
         self.preview.load_theme(
             theme_path,
             self.size.value(),
