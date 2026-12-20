@@ -67,6 +67,67 @@ class BackendProtocolTests(unittest.TestCase):
             self.assertIn("--random", command)
 
 
+class DesktopPreviewBackendTests(unittest.TestCase):
+    """A desktop preview must be readable before it is written."""
+
+    def setUp(self) -> None:
+        patcher = patch(
+            "cursor_shuffle.platform_backend.shutil.which",
+            side_effect=lambda name: f"/usr/bin/{name}",
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_gnome_theme_and_size_are_snapshotted(self) -> None:
+        backend = pb.LinuxBackend()
+        calls: list[list[str]] = []
+
+        def fake_run(args, timeout=5.0):
+            calls.append(list(args))
+            if args[-1] == "cursor-theme":
+                return True, "'Bibata-Modern-Ice'"
+            if args[-1] == "cursor-size":
+                return True, "32"
+            return False, ""
+
+        with patch.object(backend, "run", side_effect=fake_run):
+            snapshot = backend.current_cursor_theme()
+        self.assertEqual(snapshot, {"theme": "Bibata-Modern-Ice", "size": 32})
+        self.assertTrue(any("cursor-theme" in call for call in calls))
+
+    def test_unreadable_desktop_reports_no_snapshot(self) -> None:
+        backend = pb.LinuxBackend()
+        with (
+            patch.object(backend, "run", return_value=(False, "no dconf")),
+            patch.object(backend, "_read_ini_value", return_value=""),
+        ):
+            self.assertEqual(backend.current_cursor_theme(), {})
+
+    def test_restore_reapplies_the_snapshot(self) -> None:
+        backend = pb.LinuxBackend()
+        applied: list[tuple[str, int]] = []
+        with patch.object(
+            backend, "apply_theme", side_effect=lambda theme, size: applied.append((theme, size)) or (True, [])
+        ):
+            backend.restore_cursor_theme({"theme": "Bibata-Modern-Ice", "size": 32})
+        self.assertEqual(applied, [("Bibata-Modern-Ice", 32)])
+
+    def test_restore_without_snapshot_falls_back_to_reset(self) -> None:
+        backend = pb.LinuxBackend()
+        resets: list[int] = []
+        with patch.object(
+            backend, "reset_to_default", side_effect=lambda size=24: resets.append(size) or (True, [])
+        ):
+            backend.restore_cursor_theme({})
+        self.assertEqual(resets, [24])
+
+    def test_windows_has_no_desktop_preview(self) -> None:
+        backend = windows_pb.WindowsBackend()
+        self.assertFalse(backend.supports_desktop_cursor_preview())
+        self.assertEqual(backend.current_cursor_theme(), {})
+        self.assertEqual(backend.restore_cursor_theme({"theme": "x", "size": 24}), (False, []))
+
+
 class WindowsShortcutTests(unittest.TestCase):
     def test_windows_reports_that_global_shortcuts_are_unsupported(self) -> None:
         backend = windows_pb.WindowsBackend()

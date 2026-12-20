@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 
 class PlatformBackend(Protocol):
@@ -13,6 +13,12 @@ class PlatformBackend(Protocol):
     def apply_theme(self, theme_id: str, size: int) -> tuple[bool, list[str]]: ...
 
     def reset_to_default(self, size: int = 24) -> tuple[bool, list[str]]: ...
+
+    def supports_desktop_cursor_preview(self) -> bool: ...
+
+    def current_cursor_theme(self) -> dict[str, Any]: ...
+
+    def restore_cursor_theme(self, snapshot: dict[str, Any]) -> tuple[bool, list[str]]: ...
 
     def session_display_info(self) -> tuple[str, str]: ...
 

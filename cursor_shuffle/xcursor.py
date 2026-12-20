@@ -322,6 +322,17 @@ def load_theme_info(theme_dir: Path, *, include_missing: bool = True) -> dict[st
     return info
 
 
+# Throwaway themes generated for the click-driven desktop preview.  They live
+# in the user theme directory (Xcursor only resolves names from the search
+# path) but must never show up in the library or a shuffle pool.
+PREVIEW_THEME_PREFIX = "CursorShufflePreview-"
+
+
+def is_preview_theme_id(theme_id: object) -> bool:
+    """True for the transient desktop-preview themes this app generates."""
+    return str(theme_id or "").startswith(PREVIEW_THEME_PREFIX)
+
+
 def _iter_theme_dirs(base: Path):
     if not base.is_dir():
         return
@@ -342,6 +353,9 @@ def scan_themes(include_custom: bool = True) -> list[dict[str, Any]]:
     sources.extend((path, True) for path in get_user_theme_dirs())
     for base, user in sources:
         for theme_dir in _iter_theme_dirs(base):
+            if is_preview_theme_id(theme_dir.name):
+                # Transient desktop-preview artifact, never a library entry.
+                continue
             info = load_theme_info(theme_dir)
             if not info:
                 continue

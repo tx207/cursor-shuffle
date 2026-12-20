@@ -33,7 +33,12 @@ from cursor_shuffle.randomizer import (
     save_settings_file,
     seconds_until_next_schedule,
 )
+from cursor_shuffle.cursor_customization import (
+    create_preview_cursor_theme,
+    remove_preview_cursor_themes,
+)
 from cursor_shuffle.windows_cursor import parse_install_inf
+from cursor_shuffle.xcursor import PREVIEW_THEME_PREFIX, is_preview_theme_id, load_theme_info
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -339,3 +344,52 @@ class MetadataTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DesktopPreviewThemeTests(unittest.TestCase):
+    """The desktop preview theme is real enough for Xcursor and disposable."""
+
+    def _make_source(self, root: Path) -> Path:
+        source = root / "src" / "cursors" / "left_ptr"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"Xcur" + b"\x00" * 512)
+        return source
+
+    def test_every_role_points_at_the_previewed_cursor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = self._make_source(root)
+            output = root / "icons"
+
+            theme_id, theme_path = create_preview_cursor_theme(
+                source, output, inherits="Demo", display_label="left_ptr"
+            )
+            self.assertTrue(theme_id.startswith(PREVIEW_THEME_PREFIX))
+            self.assertTrue(is_preview_theme_id(theme_id))
+            self.assertEqual(theme_path, output / theme_id)
+
+            cursors = {path.name for path in (theme_path / "cursors").iterdir()}
+            for role in CANONICAL_ROLES:
+                self.assertIn(role, cursors, f"missing preview role {role}")
+            index = (theme_path / "index.theme").read_text(encoding="utf-8")
+            self.assertIn("X-CursorShuffle-Preview=true", index)
+            self.assertIn("Inherits=Demo", index)
+            self.assertTrue(load_theme_info(theme_path, include_missing=False))
+            # Same source cursor reuses the same directory instead of piling up.
+            self.assertEqual(
+                create_preview_cursor_theme(source, output, inherits="Demo")[0], theme_id
+            )
+
+            decoy = output / f"{PREVIEW_THEME_PREFIX}user-kept"
+            (decoy / "cursors").mkdir(parents=True)
+            (decoy / "index.theme").write_text("[Icon Theme]\nName=Kept\n", encoding="utf-8")
+
+            removed = remove_preview_cursor_themes(output)
+            self.assertEqual([path.name for path in removed], [theme_id])
+            self.assertTrue(decoy.is_dir(), "only app-generated preview themes may be deleted")
+
+    def test_missing_source_file_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(ValueError):
+                create_preview_cursor_theme(root / "nope", root / "icons")

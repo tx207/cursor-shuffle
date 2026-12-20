@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 try:
     import winreg
@@ -218,6 +219,17 @@ class WindowsBackend(PlatformBackend):
     def session_display_info(self) -> tuple[str, str]:
         """Return (DE name, display protocol) for Windows."""
         return "Windows", "Win32"
+
+    # --- Desktop cursor preview -------------------------------------------
+    def supports_desktop_cursor_preview(self) -> bool:
+        """Windows previews stay inside the app window."""
+        return False
+
+    def current_cursor_theme(self) -> dict[str, Any]:
+        return {}
+
+    def restore_cursor_theme(self, snapshot: dict[str, Any]) -> tuple[bool, list[str]]:
+        return False, []
 
     # -----------------------------------------------------------------------
     # System Tray

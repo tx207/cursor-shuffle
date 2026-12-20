@@ -86,6 +86,7 @@ When modifying platform integration, cursor parsing, archive handling, backup/re
 - Route user-facing strings through `cursor_shuffle/i18n.py` and update both translations when needed.
 - Worker threads must not touch `self.settings`, `save_settings()`, or the translator: compute labels on the GUI thread and apply settings changes in the completion callback.
 - Preserve Shuffle Bag semantics and keep generated binaries, personal data, and bundled cursor packs out of the repository.
+- The click-driven preview may write desktop cursor settings, so it must snapshot the current cursor theme first, restore it on every dismiss/hide/quit path, and delete its `CursorShufflePreview-*` theme (see `_cleanup_interrupted_desktop_preview`). Never preview on the desktop when the snapshot cannot be read.
 
 ## Packaging
 

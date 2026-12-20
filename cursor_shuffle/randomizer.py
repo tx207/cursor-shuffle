@@ -202,6 +202,7 @@ def default_settings() -> dict:
         "role_bags": {},
         "per_role_last_assignments": {},
         "blz_guide_seen": False,
+        "preview_click_hint_seen": False,
         # --- Legacy 2.0 keys (migrated on load; kept only for compat reads) ---
         "shuffle_mode": "theme_bag",
         "shuffle_avoid_repeat": True,

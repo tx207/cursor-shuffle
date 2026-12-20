@@ -65,7 +65,7 @@
 | **Pin any of 15 cursor roles** | Lock your preferred pointer, wait, link, or resize cursor so shuffling never overrides it |
 | **Smart automatic rotation** | 6 configurable triggers + a **Shuffle Bag** that rotates without repeats |
 | **System Default** | Restore the OS cursor and temporarily pause shuffle/hotkey triggers without changing the theme library |
-| **Live animated previews** | Preview animated frames and exact click hotspots before applying any theme |
+| **Live animated previews** | Click a cursor tile to try it in the app and on the whole desktop at native hotspot; click again (or press Esc) to restore your previous cursor |
 | **Portable, scriptable & bilingual** | No-admin Windows Portable ZIP, Linux AppImage, CLI with JSON `--status`, ZIP backup/restore, and English / Vietnamese UI |
 | **Windows updates** | Checks GitHub Releases in the background, downloads and verifies the official installer, then installs it directly without opening a browser |
 
@@ -105,6 +105,7 @@ Automation separates **when** a switch happens from **what** changes:
 
 ### Live Previews, Backups & Localization
 - **Async live previews** with animation playback, hotspot overlay, and LRU caching.
+- **Click-driven cursor preview:** a single click applies one application-wide override cursor (animated frames keep playing) and, on Linux, a temporary desktop theme so the pointer changes outside the window too. One more click, Esc, closing the window, or quitting puts the previous cursor theme back — the throwaway theme lives in `~/.local/share/icons/CursorShufflePreview-*`, never appears in the library, and is cleaned up on the next launch if a crash ever leaves it behind.
 - **Portable ZIP backup & restore** storing a manifest, imported themes, and settings. *(Backups preserve each OS's stored format and do not convert between Windows and Linux.)*
 - **Bilingual UI:** Full English (`en`) and Vietnamese (`vi`) translations.
 

@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
+from typing import Any
 
 from . import APP_ID, APP_NAME
 from .i18n import tr
@@ -294,6 +295,105 @@ class LinuxBackend(PlatformBackend):
         os.environ["XCURSOR_THEME"] = theme_id
         os.environ["XCURSOR_SIZE"] = str(int(size))
         return ok_any, errors
+
+    # --- Click-driven desktop cursor preview ------------------------------
+    def supports_desktop_cursor_preview(self) -> bool:
+        """Whether a preview can be shown on the whole desktop, not just the app."""
+        return True
+
+    @staticmethod
+    def _read_ini_value(target: Path, section_header: str, key: str) -> str:
+        """Return one value from an INI file, or "" when it cannot be read."""
+        try:
+            lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return ""
+        in_section = False
+        for raw_line in lines:
+            line = raw_line.strip()
+            if not line or line.startswith(("#", ";")):
+                continue
+            if line.startswith("["):
+                in_section = line == section_header
+                continue
+            if not in_section or "=" not in line:
+                continue
+            name, value = line.split("=", 1)
+            if name.strip().lower() == key.lower():
+                return value.strip()
+        return ""
+
+    def current_cursor_theme(self) -> dict[str, Any]:
+        """Read the cursor theme the desktop is using right now.
+
+        The snapshot is what ``restore_cursor_theme`` puts back after a
+        preview.  An empty result means the desktop state could not be read
+        confidently, in which case callers must not preview on the desktop.
+        """
+        theme = ""
+        size = 0
+        env = self.desktop_environment()
+        if any(de in env for de in ("gnome", "cinnamon", "mate")) or shutil.which("gsettings"):
+            if IS_FLATPAK and shutil.which("dconf"):
+                ok, out = self.run(["dconf", "read", "/org/gnome/desktop/interface/cursor-theme"])
+                raw_theme = out.strip().strip("'\"") if ok else ""
+                ok, out = self.run(["dconf", "read", "/org/gnome/desktop/interface/cursor-size"])
+                raw_size = out.strip() if ok else ""
+            else:
+                ok, out = self.run(["gsettings", "get", "org.gnome.desktop.interface", "cursor-theme"])
+                raw_theme = out.strip().strip("'\"") if ok else ""
+                ok, out = self.run(["gsettings", "get", "org.gnome.desktop.interface", "cursor-size"])
+                raw_size = out.strip() if ok else ""
+            if raw_theme and raw_theme.lower() not in ("none", "''", '""'):
+                theme = raw_theme
+            try:
+                size = int(raw_size)
+            except (TypeError, ValueError):
+                size = 0
+        if not theme:
+            theme = self._read_ini_value(
+                self.XDG_CONFIG_HOME / "kcminputrc", "[Mouse]", "cursorTheme"
+            )
+            if theme:
+                try:
+                    size = int(
+                        self._read_ini_value(
+                            self.XDG_CONFIG_HOME / "kcminputrc", "[Mouse]", "cursorSize"
+                        )
+                    )
+                except (TypeError, ValueError):
+                    size = 0
+        if not theme:
+            theme = self._read_ini_value(
+                self.XDG_CONFIG_HOME / "gtk-3.0" / "settings.ini",
+                "[Settings]",
+                "gtk-cursor-theme-name",
+            )
+        if not theme:
+            for base_dir in [self.XDG_DATA_HOME / "icons", *get_user_theme_dirs()]:
+                inherits = self._read_ini_value(
+                    base_dir / "default" / "index.theme", "[Icon Theme]", "Inherits"
+                )
+                if inherits:
+                    theme = inherits
+                    break
+        if not theme:
+            return {}
+        return {"theme": theme, "size": int(size) if size > 0 else 0}
+
+    def restore_cursor_theme(self, snapshot: dict[str, Any]) -> tuple[bool, list[str]]:
+        """Put a ``current_cursor_theme`` snapshot back on the desktop."""
+        theme = str(snapshot.get("theme") or "") if isinstance(snapshot, dict) else ""
+        try:
+            size = int(snapshot.get("size") or 0) if isinstance(snapshot, dict) else 0
+        except (TypeError, ValueError):
+            size = 0
+        if size <= 0:
+            size = 24
+        if not theme:
+            # Nothing readable beforehand: fall back to removing app overrides.
+            return self.reset_to_default(size)
+        return self.apply_theme(theme, size)
 
     @staticmethod
     def _remove_ini_keys(target: Path, section_header: str, keys: tuple[str, ...]) -> None:
@@ -898,6 +998,18 @@ def apply_theme(theme_id: str, size: int) -> tuple[bool, list[str]]:
 
 def reset_to_default(size: int = 24) -> tuple[bool, list[str]]:
     return _backend().reset_to_default(size)
+
+
+def supports_desktop_cursor_preview() -> bool:
+    return _backend().supports_desktop_cursor_preview()
+
+
+def current_cursor_theme() -> dict[str, Any]:
+    return _backend().current_cursor_theme()
+
+
+def restore_cursor_theme(snapshot: dict[str, Any]) -> tuple[bool, list[str]]:
+    return _backend().restore_cursor_theme(snapshot)
 
 
 def build_cli_command(args: str, entry_script: Path | None = None) -> str:

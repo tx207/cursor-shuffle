@@ -99,7 +99,10 @@ from .platform_backend import (
     GlobalMouseClickListener,
     IPC_SERVER_NAME,
     apply_theme,
+    current_cursor_theme,
     reset_to_default,
+    restore_cursor_theme,
+    supports_desktop_cursor_preview,
     build_cli_command,
     can_listen_global_mouse_clicks,
     detect_gnome_tray_support,
@@ -119,8 +122,10 @@ from .platform_backend import (
 )
 from .cursor_customization import (
     cleanup_stale_mixed_cursor_themes,
+    create_preview_cursor_theme,
     generate_custom_cursor_theme,
     generate_mixed_cursor_theme,
+    remove_preview_cursor_themes,
 )
 from .randomizer import (
     CANONICAL_ROLES,
@@ -164,6 +169,7 @@ from .xcursor import (
     prime_thumbnail_cache,
     get_system_theme_dirs,
     get_user_theme_dirs,
+    is_preview_theme_id,
     missing_cursor_roles,
     parse_xcursor,
     resolve_theme_inheritance_chain,
@@ -2167,15 +2173,14 @@ class _ThumbnailPrimeTask(QRunnable):
 
 
 class CheckerboardCanvas(QLabel):
-    """Preview tile whose hover cursor faithfully mirrors the painted image.
+    """Preview tile that paints one cursor frame on a checkerboard.
 
-    Cursor-display fix (2.0): the painted preview is scaled down to fit the
-    tile, so the native hover cursor must be built from that *same* scaled
-    image with a proportionally scaled hotspot. The previous implementation
-    handed Qt the full-size pixmap and full-size hotspot, producing an
-    oversized, offset cursor. It also rebuilt the native cursor on every
-    animation frame for every tile; now the cursor object is only replaced
-    when the displayed frame actually changes while hovering.
+    Preview is click-driven: hovering a tile installs nothing. A per-widget
+    cursor only covered the tile itself, so the pointer fell back to the
+    desktop default (Adwaita on Linux) as soon as it left the tile. The
+    owning ``CursorPreviewWidget`` now applies one application-wide override
+    cursor, and this widget only paints visual state (hover highlight and the
+    ring around the cursor currently being previewed).
     """
 
     def __init__(self, size: int = 50):
@@ -2188,10 +2193,17 @@ class CheckerboardCanvas(QLabel):
         self._yhot = 0
         self._light_bg = False
         self._hovering = False
-        self._cursor_key: tuple | None = None
+        self._preview_active = False
 
     def set_light_background(self, light: bool) -> None:
         self._light_bg = light
+        self.update()
+
+    def set_preview_active(self, active: bool) -> None:
+        """Mark the tile whose cursor is currently previewed app-wide."""
+        if self._preview_active == active:
+            return
+        self._preview_active = active
         self.update()
 
     def _scaled_for_display(self) -> tuple[QPixmap | None, int, int]:
@@ -2213,49 +2225,47 @@ class CheckerboardCanvas(QLabel):
         hy = max(0, min(hy, scaled.height() - 1))
         return scaled, hx, hy
 
-    def _make_hover_cursor(self, pixmap: QPixmap, xhot: int, yhot: int) -> QCursor:
+    def cursor_for_display(self) -> QCursor | None:
+        """Build a native cursor from the frame currently painted on the tile.
+
+        The tile paints a scaled copy of the decoded frame, so the preview
+        cursor must be built from that *same* scaled image with a
+        proportionally scaled hotspot; handing Qt the full-size pixmap and
+        hotspot produced an oversized, offset cursor.
+        """
+        pixmap, hx, hy = self._scaled_for_display()
+        if pixmap is None or pixmap.isNull():
+            return None
         # QCursor images want unpremultiplied ARGB32; Xcursor frames arrive
         # premultiplied, which some compositors render with dark fringes.
         image = pixmap.toImage().convertToFormat(QImage.Format.Format_ARGB32)
+        if image.isNull():
+            return None
         cursor_pix = QPixmap.fromImage(image)
-        dpr = self.devicePixelRatio() or 1.0
-        if dpr != 1.0:
-            cursor_pix.setDevicePixelRatio(dpr)
-        hx = max(0, min(int(round(xhot * dpr)), max(0, cursor_pix.width() - 1)))
-        hy = max(0, min(int(round(yhot * dpr)), max(0, cursor_pix.height() - 1)))
+        if cursor_pix.isNull():
+            return None
+        # Hand Qt a 1:1 image: the tile already scaled for the current screen.
+        # A device-pixel-ratio tag here made some Linux compositors reject the
+        # image, which is what fell back to the default Adwaita pointer.
+        cursor_pix.setDevicePixelRatio(1.0)
+        hx = max(0, min(int(hx), max(0, cursor_pix.width() - 1)))
+        hy = max(0, min(int(hy), max(0, cursor_pix.height() - 1)))
         return QCursor(cursor_pix, hx, hy)
-
-    def _apply_hover_cursor(self) -> None:
-        if not self._hovering:
-            return
-        pixmap, hx, hy = self._scaled_for_display()
-        if pixmap is None:
-            self._cursor_key = None
-            self.unsetCursor()
-            return
-        key = (pixmap.cacheKey(), hx, hy, pixmap.width(), pixmap.height(), self.devicePixelRatio())
-        if key == self._cursor_key and self.testAttribute(Qt.WidgetAttribute.WA_SetCursor):
-            return  # same frame: keep the existing native cursor object
-        self._cursor_key = key
-        self.setCursor(self._make_hover_cursor(pixmap, hx, hy))
 
     def set_cursor_frame(self, pixmap: QPixmap | None, xhot: int = 0, yhot: int = 0) -> None:
         self._pixmap = pixmap
         self._xhot = xhot
         self._yhot = yhot
-        if self._hovering:
-            self._apply_hover_cursor()
         self.update()
 
     def enterEvent(self, event: QEnterEvent) -> None:
         self._hovering = True
-        self._apply_hover_cursor()
+        self.update()
         super().enterEvent(event)
 
     def leaveEvent(self, event: QEvent) -> None:
         self._hovering = False
-        self._cursor_key = None
-        self.unsetCursor()
+        self.update()
         super().leaveEvent(event)
 
     def paintEvent(self, event) -> None:
@@ -2278,14 +2288,39 @@ class CheckerboardCanvas(QLabel):
             px = (self.width() - scaled.width()) // 2
             py = (self.height() - scaled.height()) // 2
             painter.drawPixmap(px, py, scaled)
+
+        # Click affordance without touching the native cursor: the tile under
+        # the pointer gets a soft ring, the previewed tile a solid one.
+        if self._preview_active:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor("#3584e4"), 2))
+            painter.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 6, 6)
+        elif self._hovering:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(53, 132, 228, 120), 1))
+            painter.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 6, 6)
         painter.end()
 
 
 class CursorPreviewWidget(QFrame):
-    """Displays static and animated Xcursor previews with Dark/Light switch & parent fallback."""
+    """Displays static and animated Xcursor previews with Dark/Light switch & parent fallback.
+
+    Previewing is click-driven: clicking a tile installs one
+    application-wide override cursor with that tile's image, clicking another
+    tile switches to it, and any other click (or Escape) restores the normal
+    pointer.  Hovering never changes the cursor, so the pointer can no longer
+    snap back to the desktop default (Adwaita on Linux) while it moves between
+    tiles or leaves the preview.
+    """
 
     mappingChanged = Signal(str, str)
     restoreRequested = Signal()
+    # Emitted whenever a tile preview cursor is (re)applied, so the window can
+    # show the one-time "click to dismiss" hint and mirror the preview on the
+    # desktop.
+    previewCursorActivated = Signal(str)
+    # Emitted once when the app-wide preview cursor is removed.
+    previewCursorReleased = Signal()
 
     def __init__(self, i18n: Translator, inherit_enabled: bool = True):
         super().__init__()
@@ -2319,6 +2354,16 @@ class CursorPreviewWidget(QFrame):
         self._decode_pool = QThreadPool(self)
         self._decode_pool.setMaxThreadCount(2)
         self._compact_mode = False
+        # App-wide preview cursor state (see class docstring).
+        self._preview_cursor_active = False
+        self._active_tile_index: int | None = None
+        self._override_applied = False
+        self._swallow_release = False
+        app = QApplication.instance()
+        if app is not None:
+            # Watches the whole application so the preview cursor can be
+            # switched/dismissed from anywhere, not just inside the tiles.
+            app.installEventFilter(self)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(20, 18, 20, 16)
@@ -2495,7 +2540,7 @@ class CursorPreviewWidget(QFrame):
         self.restore_btn.setToolTip(self.i18n.tr("preview_restore_hint"))
         self.target_label.setText(self.i18n.tr("preview_cursor_type"))
         self.source_label.setText(self.i18n.tr("preview_use_cursor"))
-        self.hint_lbl.setText(self.i18n.tr("preview_hint"))
+        self._update_hint()
         self.target_selector.setToolTip(self.i18n.tr("preview_cursor_type_hint"))
         self.source_selector.setToolTip(self.i18n.tr("preview_use_cursor_hint"))
         self.target_selector.lineEdit().setPlaceholderText(self.i18n.tr("preview_search"))
@@ -2576,6 +2621,130 @@ class CursorPreviewWidget(QFrame):
         for canvas, _label in self._tiles:
             canvas.set_light_background(light_checked)
 
+    # --- Click-driven preview cursor ---------------------------------------
+    def is_preview_cursor_active(self) -> bool:
+        return self._preview_cursor_active
+
+    def _update_hint(self) -> None:
+        if not hasattr(self, "hint_lbl"):
+            return
+        key = "preview_hint_active" if self._preview_cursor_active else "preview_hint"
+        self.hint_lbl.setText(self.i18n.tr(key))
+
+    def _tile_index_for(self, widget: QWidget | None) -> int | None:
+        """Return the preview tile that owns ``widget`` (canvas, label or tile)."""
+        node = widget
+        while node is not None:
+            for index, tile in enumerate(self._tile_widgets):
+                if node is tile:
+                    return index
+            node = node.parentWidget()
+        return None
+
+    def _apply_override_cursor(self, cursor: QCursor) -> None:
+        if self._override_applied:
+            QApplication.changeOverrideCursor(cursor)
+            return
+        QApplication.setOverrideCursor(cursor)
+        self._override_applied = True
+
+    def refresh_preview_cursor(self) -> None:
+        """Re-apply the preview cursor for the active tile's current frame."""
+        if not self._preview_cursor_active:
+            return
+        index = self._active_tile_index
+        if index is None or not 0 <= index < len(self._tiles):
+            self.dismiss_preview_cursor()
+            return
+        cursor = self._tiles[index][0].cursor_for_display()
+        if cursor is not None:
+            self._apply_override_cursor(cursor)
+
+    def active_preview_cursor_path(self) -> Path | None:
+        """Return the cursor file shown by the active preview tile, if any."""
+        index = self._active_tile_index
+        if index is None or not 0 <= index < len(self._tile_cursor_names):
+            return None
+        name = self._tile_cursor_names[index]
+        source = self._mappings.get(name, name)
+        info = self._cursor_files.get(source)
+        return info[0] if info else None
+
+    def activate_preview_cursor(self, index: int) -> bool:
+        """Show ``index``'s cursor for the whole app; any click dismisses it."""
+        if not 0 <= index < len(self._tiles):
+            return False
+        canvas = self._tiles[index][0]
+        cursor = canvas.cursor_for_display()
+        if cursor is None:
+            return False
+        if (
+            self._active_tile_index is not None
+            and self._active_tile_index < len(self._tiles)
+        ):
+            self._tiles[self._active_tile_index][0].set_preview_active(False)
+        self._active_tile_index = index
+        self._preview_cursor_active = True
+        canvas.set_preview_active(True)
+        self._apply_override_cursor(cursor)
+        self._update_hint()
+        name = self._tile_cursor_names[index] if index < len(self._tile_cursor_names) else ""
+        self.previewCursorActivated.emit(name)
+        return True
+
+    def dismiss_preview_cursor(self) -> None:
+        """Restore the normal pointer and clear the active tile ring."""
+        was_active = self._preview_cursor_active
+        index = self._active_tile_index
+        if index is not None and 0 <= index < len(self._tiles):
+            self._tiles[index][0].set_preview_active(False)
+        self._active_tile_index = None
+        self._preview_cursor_active = False
+        self._swallow_release = False
+        if self._override_applied:
+            self._override_applied = False
+            QApplication.restoreOverrideCursor()
+        if hasattr(self, "hint_lbl"):
+            self._update_hint()
+        if was_active:
+            self.previewCursorReleased.emit()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        """Turn preview clicks into app-wide cursor preview without extra UI.
+
+        Clicks land here before any widget sees them, so a click that only
+        dismisses (or starts) the preview never triggers the widget underneath.
+        """
+        etype = event.type()
+        if etype == QEvent.Type.KeyPress:
+            key = event.key() if hasattr(event, "key") else None
+            if self._preview_cursor_active and key == Qt.Key.Key_Escape:
+                self.dismiss_preview_cursor()
+                return True
+            return False
+        if etype in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
+            widget = watched if isinstance(watched, QWidget) else None
+            if widget is None:
+                return False
+            index = self._tile_index_for(widget)
+            if self._preview_cursor_active:
+                # Any click removes the preview; a click on a different tile
+                # switches to that tile's cursor in the same gesture.
+                if index is None or index == self._active_tile_index:
+                    self.dismiss_preview_cursor()
+                else:
+                    self.activate_preview_cursor(index)
+                self._swallow_release = event.button() == Qt.MouseButton.LeftButton
+                return True
+            if index is not None and event.button() == Qt.MouseButton.LeftButton:
+                self._swallow_release = self.activate_preview_cursor(index)
+                return self._swallow_release
+            return False
+        if etype == QEvent.Type.MouseButtonRelease and self._swallow_release:
+            self._swallow_release = False
+            return True
+        return False
+
     def _on_inherit_toggled(self, checked: bool) -> None:
         self._inherit_enabled = checked
         if self._current_theme_path is not None:
@@ -2591,6 +2760,8 @@ class CursorPreviewWidget(QFrame):
         self._deferred_decodes.clear()
 
     def clear_preview(self) -> None:
+        # The previewed cursor belongs to the tiles being dropped below.
+        self.dismiss_preview_cursor()
         self._generation += 1
         self._cancel_pending_decodes()
         self._loaded_key = None
@@ -2632,6 +2803,7 @@ class CursorPreviewWidget(QFrame):
     def shutdown(self) -> None:
         """Stop timers/work before the owning window is destroyed."""
         self._suspended = True
+        self.dismiss_preview_cursor()
         if hasattr(self, "_feedback"):
             self._feedback.stop_all()
         self.clear_preview()
@@ -2868,6 +3040,8 @@ class CursorPreviewWidget(QFrame):
 
         pix, xhot, yhot, _delay = frames[0]
         canvas.set_cursor_frame(pix, xhot, yhot)
+        if index == self._active_tile_index:
+            self.refresh_preview_cursor()
         friendly = CURSOR_FRIENDLY_NAMES.get(name, name)
         source_friendly = CURSOR_FRIENDLY_NAMES.get(source, source)
         tip = f"{friendly} ({name}) uses {source_friendly} ({source}) · {pix.width()}x{pix.height()}px"
@@ -2970,6 +3144,8 @@ class CursorPreviewWidget(QFrame):
         else:
             pix, xhot, yhot, _delay = frames_pix[0]
             canvas.set_cursor_frame(pix, xhot, yhot)
+            if index == self._active_tile_index:
+                self.refresh_preview_cursor()
             friendly = CURSOR_FRIENDLY_NAMES.get(name, name)
             source_friendly = CURSOR_FRIENDLY_NAMES.get(source, source)
             tip = f"{friendly} ({name}) uses {source_friendly} ({source}) · {pix.width()}x{pix.height()}px"
@@ -3026,6 +3202,8 @@ class CursorPreviewWidget(QFrame):
                 continue
             pix, xhot, yhot, _delay = frames[self._frame_idx % len(frames)]
             self._tiles[tile_idx][0].set_cursor_frame(pix, xhot, yhot)
+            if tile_idx == self._active_tile_index:
+                self.refresh_preview_cursor()
 
 
 class MainWindow(QMainWindow):
@@ -3051,6 +3229,10 @@ class MainWindow(QMainWindow):
         # Keep the saved selection separately while Default overrides the OS.
         self.current_id: str = "" if self._default_mode else saved_theme
         self._default_saved_theme_id: str = saved_theme if self._default_mode else ""
+        # Click preview on the real desktop: the cursor theme read before the
+        # preview is kept here so the exact previous state can be restored.
+        self._desktop_preview_snapshot: dict | None = None
+        self._desktop_preview_theme_id: str = ""
         self._quitting = False
         self._populating_list = False
         self._syncing_toggles = False
@@ -3105,6 +3287,9 @@ class MainWindow(QMainWindow):
         self.countdown_ticker.start()
 
         self.build_ui()
+        # A crash or force-quit during a desktop preview would otherwise leave
+        # the throwaway theme applied; clean that up before anything else.
+        self._cleanup_interrupted_desktop_preview()
         # The window is not visible during construction.  Defer all image
         # decoding until showEvent; automation can still rotate in the tray.
         self.preview.set_suspended(not self.isVisible())
@@ -4283,6 +4468,8 @@ class MainWindow(QMainWindow):
         self.preview.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
         self.preview.setMinimumHeight(280)
         self.preview.inherit_toggle.toggled.connect(self._on_preview_inherit_saved)
+        self.preview.previewCursorActivated.connect(self._on_preview_cursor_activated)
+        self.preview.previewCursorReleased.connect(self._on_preview_cursor_released)
         self.preview.mappingChanged.connect(self._on_cursor_mapping_changed)
         self.preview.restoreRequested.connect(self._on_restore_cursor_mappings)
         right.addWidget(self.preview, 1)
@@ -4994,6 +5181,112 @@ class MainWindow(QMainWindow):
             for target, source in mappings.items()
             if isinstance(target, str) and isinstance(source, str)
         }
+
+    def _on_preview_cursor_activated(self, name: str) -> None:
+        """Mirror the clicked cursor on the desktop and explain the flow once."""
+        if not self.settings.get("preview_click_hint_seen", False):
+            self.settings["preview_click_hint_seen"] = True
+            self.save_settings()
+            self.show_toast(
+                self.tr_key("toast_preview_cursor_hint"), kind="info", timeout_ms=7000
+            )
+        self._start_desktop_cursor_preview(name)
+
+    def _on_preview_cursor_released(self) -> None:
+        self._stop_desktop_cursor_preview()
+
+    # --- Desktop cursor preview -------------------------------------------
+    def _preview_cursor_size(self) -> int:
+        try:
+            return max(8, int(self.settings.get("size", 24) or 24))
+        except (TypeError, ValueError):
+            return 24
+
+    def _start_desktop_cursor_preview(self, name: str) -> None:
+        """Temporarily apply the previewed cursor to the whole desktop.
+
+        The preview must never cost the user their real cursor, so the current
+        desktop theme is snapshotted first; when it cannot be read confidently
+        the preview stays inside the app instead of guessing a restore value.
+        """
+        try:
+            if not supports_desktop_cursor_preview():
+                return
+            cursor_path = self.preview.active_preview_cursor_path()
+            if cursor_path is None:
+                return
+            if self._desktop_preview_snapshot is None:
+                snapshot = current_cursor_theme()
+                if not snapshot or not snapshot.get("theme"):
+                    return
+                self._desktop_preview_snapshot = snapshot
+            size = self._preview_cursor_size()
+            try:
+                theme_id, _theme_path = create_preview_cursor_theme(
+                    cursor_path,
+                    USER_THEMES,
+                    inherits=self.current_id,
+                    display_label=name or "Preview",
+                )
+            except (OSError, ValueError):
+                self._restore_desktop_cursor_preview()
+                return
+            if theme_id == self._desktop_preview_theme_id:
+                return  # same source cursor: the desktop already shows it
+            ok, _errors = apply_theme(theme_id, size)
+            if not ok:
+                self._restore_desktop_cursor_preview()
+                return
+            self._desktop_preview_theme_id = theme_id
+        except Exception:
+            # A preview is a nicety: never let a backend hiccup break the UI.
+            self._restore_desktop_cursor_preview()
+
+    def _stop_desktop_cursor_preview(self) -> None:
+        self._restore_desktop_cursor_preview()
+
+    def _restore_desktop_cursor_preview(self) -> None:
+        """Put the pre-preview cursor theme back and drop the throwaway theme."""
+        snapshot = self._desktop_preview_snapshot
+        self._desktop_preview_theme_id = ""
+        if snapshot is not None:
+            restored = False
+            try:
+                ok, _errors = restore_cursor_theme(snapshot)
+                restored = bool(ok)
+            except Exception:
+                restored = False
+            if not restored:
+                # Keep both the snapshot and the theme: the desktop may still
+                # reference it, and the next attempt (or launch) retries.
+                return
+            self._desktop_preview_snapshot = None
+        try:
+            remove_preview_cursor_themes(USER_THEMES)
+        except Exception:
+            pass
+
+    def _cleanup_interrupted_desktop_preview(self) -> None:
+        """Repair a desktop left on a preview theme by a crash or force-quit."""
+        try:
+            stale = remove_preview_cursor_themes(USER_THEMES)
+        except Exception:
+            return
+        if not stale:
+            return
+        try:
+            current = current_cursor_theme()
+            active = str(current.get("theme") or "")
+            if not is_preview_theme_id(active):
+                return
+            size = self._preview_cursor_size()
+            saved = str(self.settings.get("active_theme") or "")
+            if saved and not self._default_mode:
+                apply_theme(saved, size)
+            else:
+                reset_to_default(size)
+        except Exception:
+            pass
 
     def _on_cursor_mapping_changed(self, target: str, source: str) -> None:
         theme = self.selected()

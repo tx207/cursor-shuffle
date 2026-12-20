@@ -587,6 +587,23 @@ def _write_solid_xcursor(path: Path, pixel: bytes) -> None:
     path.write_bytes(header + toc + chunk + pixel * (16 * 16))
 
 
+def _write_animated_xcursor(path: Path, pixels: tuple[bytes, ...], size: int = 16) -> None:
+    """Write a valid multi-frame (animated) Xcursor with distinct frames."""
+    count = len(pixels)
+    header = struct.pack("<4sIII", b"Xcur", 16, 0x10000, count)
+    frame_bytes = 36 + size * size * 4
+    base = 16 + 12 * count
+    toc = b"".join(
+        struct.pack("<III", 0xFFFD0002, size, base + index * frame_bytes) for index in range(count)
+    )
+    chunks = b"".join(
+        struct.pack("<IIIIIIIII", 36, 0xFFFD0002, size, 1, size, size, 0, 0, 100)
+        + pixel * (size * size)
+        for pixel in pixels
+    )
+    path.write_bytes(header + toc + chunks)
+
+
 class MixedRotationPreviewTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -772,6 +789,124 @@ class PreviewLifecycleAndDelegateTests(unittest.TestCase):
                 preview.deleteLater()
                 self.app.processEvents()
 
+    def test_preview_cursor_is_click_driven_and_app_wide(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            theme = Path(tmp) / "Demo"
+            (theme / "cursors").mkdir(parents=True)
+            (theme / "index.theme").write_text("[Icon Theme]\nName=Demo\n", encoding="utf-8")
+            _write_solid_xcursor(theme / "cursors" / "default", b"\x00\x00\xff\xff")
+            _write_solid_xcursor(theme / "cursors" / "pointer", b"\x00\xff\x00\xff")
+
+            preview = CursorPreviewWidget(Translator("en"), inherit_enabled=False)
+            preview.resize(500, 400)
+            try:
+                preview.load_theme(theme, 16, blocking=True)
+                preview.show()
+                self.app.processEvents()
+                first = preview._tiles[0][0]
+                second = preview._tiles[1][0]
+                self.assertIsNotNone(first._pixmap)
+                self.assertIsNotNone(second._pixmap)
+
+                # Hovering used to install a tile cursor that snapped back to
+                # the desktop default (Adwaita on Linux) on the way out.
+                QTest.mouseMove(first, first.rect().center())
+                self.app.processEvents()
+                self.assertFalse(preview.is_preview_cursor_active())
+                self.assertIsNone(QApplication.overrideCursor())
+                self.assertFalse(first.testAttribute(Qt.WidgetAttribute.WA_SetCursor))
+
+                # One click previews the cursor across the whole application.
+                QTest.mouseClick(first, Qt.MouseButton.LeftButton)
+                self.app.processEvents()
+                self.assertTrue(preview.is_preview_cursor_active())
+                override = QApplication.overrideCursor()
+                self.assertIsNotNone(override)
+                pixmap, hx, hy = first._scaled_for_display()
+                self.assertEqual(override.hotSpot(), QPoint(hx, hy))
+                self.assertEqual(override.pixmap().width(), pixmap.width())
+                self.assertTrue(first._preview_active)
+
+                # Clicking another tile switches the previewed image.
+                second_pixmap, shx, shy = second._scaled_for_display()
+                QTest.mouseClick(second, Qt.MouseButton.LeftButton)
+                self.app.processEvents()
+                self.assertTrue(preview.is_preview_cursor_active())
+                self.assertEqual(preview._active_tile_index, 1)
+                self.assertEqual(QApplication.overrideCursor().hotSpot(), QPoint(shx, shy))
+                self.assertEqual(
+                    QApplication.overrideCursor().pixmap().width(), second_pixmap.width()
+                )
+                self.assertFalse(first._preview_active)
+                self.assertTrue(second._preview_active)
+
+                # Clicking the previewed tile only removes the preview.
+                QTest.mouseClick(second, Qt.MouseButton.LeftButton)
+                self.app.processEvents()
+                self.assertFalse(preview.is_preview_cursor_active())
+                self.assertIsNone(QApplication.overrideCursor())
+                self.assertFalse(second._preview_active)
+
+                # ... and so does a click outside the tiles.
+                QTest.mouseClick(first, Qt.MouseButton.LeftButton)
+                self.app.processEvents()
+                self.assertTrue(preview.is_preview_cursor_active())
+                QTest.mouseClick(preview.hint_lbl, Qt.MouseButton.LeftButton)
+                self.app.processEvents()
+                self.assertFalse(preview.is_preview_cursor_active())
+                self.assertIsNone(QApplication.overrideCursor())
+
+                # Clearing the preview must never leave an override behind.
+                QTest.mouseClick(first, Qt.MouseButton.LeftButton)
+                self.app.processEvents()
+                self.assertTrue(preview.is_preview_cursor_active())
+                preview.clear_preview()
+                self.app.processEvents()
+                self.assertFalse(preview.is_preview_cursor_active())
+                self.assertIsNone(QApplication.overrideCursor())
+            finally:
+                preview.shutdown()
+                preview.close()
+                preview.deleteLater()
+                self.app.processEvents()
+
+    def test_preview_cursor_follows_animation_frames(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            theme = Path(tmp) / "Animated"
+            (theme / "cursors").mkdir(parents=True)
+            (theme / "index.theme").write_text("[Icon Theme]\nName=Animated\n", encoding="utf-8")
+            _write_animated_xcursor(
+                theme / "cursors" / "wait",
+                (b"\xff\x00\x00\xff", b"\x00\xff\x00\xff"),
+            )
+
+            preview = CursorPreviewWidget(Translator("en"), inherit_enabled=False)
+            preview.resize(500, 400)
+            try:
+                preview.load_theme(theme, 16, blocking=True)
+                preview.show()
+                self.app.processEvents()
+                canvas = preview._tiles[0][0]
+                QTest.mouseClick(canvas, Qt.MouseButton.LeftButton)
+                self.app.processEvents()
+                self.assertTrue(preview.is_preview_cursor_active())
+
+                def previewed_color() -> str:
+                    cursor = QApplication.overrideCursor()
+                    self.assertIsNotNone(cursor)
+                    return cursor.pixmap().toImage().pixelColor(8, 8).name()
+
+                first_color = previewed_color()
+                preview._advance_animation()
+                self.app.processEvents()
+                # Animated previews keep playing while the cursor is applied.
+                self.assertNotEqual(previewed_color(), first_color)
+            finally:
+                preview.shutdown()
+                preview.close()
+                preview.deleteLater()
+                self.app.processEvents()
+
     def test_large_tile_frames_are_capped_with_scaled_hotspots(self) -> None:
         image = QImage(256, 128, QImage.Format.Format_ARGB32)
         image.fill(Qt.GlobalColor.red)
@@ -934,6 +1069,126 @@ class RefreshStatusTests(unittest.TestCase):
             patch.object(MainWindow, "refresh", lambda self, *args, **kwargs: None),
         ):
             return MainWindow(start_hidden=True)
+
+    def test_click_preview_reaches_the_desktop_and_restores_it(self) -> None:
+        window = self._make_window()
+        try:
+            applied: list[tuple[str, int]] = []
+            restored: list[dict] = []
+            snapshot = {"theme": "UserTheme", "size": 32}
+            with tempfile.TemporaryDirectory() as tmp:
+                theme = Path(tmp) / "Demo"
+                (theme / "cursors").mkdir(parents=True)
+                (theme / "index.theme").write_text(
+                    "[Icon Theme]\nName=Demo\n", encoding="utf-8"
+                )
+                _write_solid_xcursor(theme / "cursors" / "default", b"\x00\x00\xff\xff")
+                icons = Path(tmp) / "icons"
+                window.preview.set_suspended(False)
+                window.preview.load_theme(theme, 16, blocking=True)
+                window.preview.show()
+                self.app.processEvents()
+
+                with (
+                    patch("cursor_shuffle.ui.USER_THEMES", icons),
+                    patch(
+                        "cursor_shuffle.ui.supports_desktop_cursor_preview",
+                        return_value=True,
+                    ),
+                    patch(
+                        "cursor_shuffle.ui.current_cursor_theme",
+                        return_value=dict(snapshot),
+                    ),
+                    patch(
+                        "cursor_shuffle.ui.apply_theme",
+                        side_effect=lambda tid, size: applied.append((tid, size)) or (True, []),
+                    ),
+                    patch(
+                        "cursor_shuffle.ui.restore_cursor_theme",
+                        side_effect=lambda snap: restored.append(dict(snap)) or (True, []),
+                    ),
+                    patch(
+                        "cursor_shuffle.ui.remove_preview_cursor_themes",
+                        return_value=[],
+                    ),
+                ):
+                    QTest.mouseClick(window.preview._tiles[0][0], Qt.MouseButton.LeftButton)
+                    self.app.processEvents()
+                    self.assertEqual(len(applied), 1)
+                    desktop_theme, desktop_size = applied[0]
+                    self.assertTrue(desktop_theme.startswith("CursorShufflePreview-"))
+                    self.assertEqual(desktop_size, window._preview_cursor_size())
+                    # Xcursor resolves themes by name, so the throwaway theme
+                    # has to exist on disk while it is applied.
+                    self.assertTrue(
+                        (icons / desktop_theme / "cursors" / "default").is_file()
+                    )
+                    # Clicking again puts the user's own cursor theme back.
+                    QTest.mouseClick(window.preview.hint_lbl, Qt.MouseButton.LeftButton)
+                    self.app.processEvents()
+                    self.assertEqual(restored, [snapshot])
+                    self.assertFalse(window.preview.is_preview_cursor_active())
+        finally:
+            window._quitting = True
+            window.close()
+            window.deleteLater()
+
+    def test_desktop_preview_is_skipped_when_the_desktop_is_unreadable(self) -> None:
+        """No readable snapshot means no desktop writes at all."""
+        window = self._make_window()
+        try:
+            applied: list[tuple[str, int]] = []
+            with tempfile.TemporaryDirectory() as tmp:
+                theme = Path(tmp) / "Demo"
+                (theme / "cursors").mkdir(parents=True)
+                (theme / "index.theme").write_text(
+                    "[Icon Theme]\nName=Demo\n", encoding="utf-8"
+                )
+                _write_solid_xcursor(theme / "cursors" / "default", b"\x00\x00\xff\xff")
+                window.preview.set_suspended(False)
+                window.preview.load_theme(theme, 16, blocking=True)
+                window.preview.show()
+                self.app.processEvents()
+                with (
+                    patch("cursor_shuffle.ui.USER_THEMES", Path(tmp) / "icons"),
+                    patch(
+                        "cursor_shuffle.ui.supports_desktop_cursor_preview",
+                        return_value=True,
+                    ),
+                    patch("cursor_shuffle.ui.current_cursor_theme", return_value={}),
+                    patch(
+                        "cursor_shuffle.ui.apply_theme",
+                        side_effect=lambda tid, size: applied.append((tid, size)) or (True, []),
+                    ),
+                ):
+                    QTest.mouseClick(window.preview._tiles[0][0], Qt.MouseButton.LeftButton)
+                    self.app.processEvents()
+                    # The in-app preview still works; the desktop is untouched.
+                    self.assertTrue(window.preview.is_preview_cursor_active())
+                    self.assertEqual(applied, [])
+                    QTest.mouseClick(window.preview.hint_lbl, Qt.MouseButton.LeftButton)
+                    self.app.processEvents()
+        finally:
+            window._quitting = True
+            window.close()
+            window.deleteLater()
+
+    def test_first_preview_click_shows_guidance_toast_once(self) -> None:
+        window = self._make_window()
+        try:
+            saved: list[int] = []
+            with patch.object(window, "save_settings", side_effect=lambda: saved.append(1)):
+                window._on_preview_cursor_activated("default")
+                self.assertTrue(window.settings["preview_click_hint_seen"])
+                self.assertIn("preview", window.toast_lbl.text().lower())
+                self.assertEqual(saved, [1])
+                # Later previews stay quiet and never rewrite the settings file.
+                window._on_preview_cursor_activated("pointer")
+                self.assertEqual(saved, [1])
+        finally:
+            window._quitting = True
+            window.close()
+            window.deleteLater()
 
     def test_install_theme_dirs_leaves_settings_to_the_gui_thread(self) -> None:
         """Import workers must not mutate settings or write the settings file."""

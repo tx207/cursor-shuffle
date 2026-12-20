@@ -1035,15 +1035,20 @@ class TestMixedThemeAndCursorFix(unittest.TestCase):
         scaled, hx, hy = canvas._scaled_for_display()
         self.assertEqual((scaled.width(), scaled.height()), (40, 40))
         self.assertEqual((hx, hy), (20, 10))
-        # Not hovering: no native cursor must be installed.
+        # No native cursor is installed at rest...
         self.assertFalse(canvas.testAttribute(Qt.WidgetAttribute.WA_SetCursor))
         canvas.show()
         self.app.processEvents()
         QTest.mouseMove(canvas, QPoint(25, 25))
         self.app.processEvents()
-        self.assertTrue(canvas.testAttribute(Qt.WidgetAttribute.WA_SetCursor))
-        self.assertEqual(canvas.cursor().hotSpot(), QPoint(20, 10))
-        self.assertEqual(canvas.cursor().pixmap().width(), 40)
+        # ...and hovering must not install one either: previewing is
+        # click-driven, so the pointer can never fall back to the desktop
+        # default (Adwaita on Linux) while it travels between tiles.
+        self.assertFalse(canvas.testAttribute(Qt.WidgetAttribute.WA_SetCursor))
+        cursor = canvas.cursor_for_display()
+        self.assertIsNotNone(cursor)
+        self.assertEqual(cursor.hotSpot(), QPoint(20, 10))
+        self.assertEqual(cursor.pixmap().width(), 40)
         canvas.close()
 
     def test_preview_async_decode_populates_tiles(self):
