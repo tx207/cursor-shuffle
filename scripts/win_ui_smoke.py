@@ -94,6 +94,17 @@ def _sample_colors(pix) -> int:
     return len(colors)
 
 
+def _grab(window, out_dir: Path, filename: str, label: str) -> int:
+    """Save one window screenshot; return 0 on success, 1 on blank/missing."""
+    pix = window.grab()
+    out = out_dir / filename
+    saved = pix.save(str(out))
+    colors = _sample_colors(pix)
+    print(f"{label} :", "saved" if saved else "FAILED",
+          f"{pix.width()}x{pix.height()}", "colors:", colors, "->", out)
+    return 0 if saved and not pix.isNull() and colors > 3 else 1
+
+
 def main() -> int:
     app = QApplication(["cursor-shuffle"])
 
@@ -120,30 +131,35 @@ def main() -> int:
     print("window title  :", window.windowTitle())
     print("window size   :", f"{window.width()}x{window.height()}")
     print("visible       :", window.isVisible())
-    print("themes loaded :", len(window._themes))
+    themes = getattr(window, "_themes", None)
+    if themes is None:
+        themes = getattr(window, "themes", [])
+    print("themes loaded :", len(themes))
     assert window.isVisible(), "window not visible"
     assert window.width() >= 1000 and window.height() >= 700, "window too small"
 
+    failures = 0
     from PySide6.QtWidgets import QTabWidget
 
     tabs = window.findChild(QTabWidget)
-    assert tabs is not None, "tab widget not found"
-    print("tabs          :", [tabs.tabText(i) for i in range(tabs.count())])
-
-    failures = 0
-    for i in range(tabs.count()):
-        tabs.setCurrentIndex(i)
-        for _ in range(10):
-            app.processEvents()
-            time.sleep(0.02)
-        pix = window.grab()
-        out = OUT_DIR / f"win_ui_smoke_tab{i}.png"
-        saved = pix.save(str(out))
-        colors = _sample_colors(pix)
-        print(f"tab {i} '{tabs.tabText(i)}' :", "saved" if saved else "FAILED",
-              f"{pix.width()}x{pix.height()}", "colors:", colors, "->", out)
-        if not saved or pix.isNull() or colors <= 3:
-            failures += 1
+    if tabs is not None:
+        print("tabs          :", [tabs.tabText(i) for i in range(tabs.count())])
+        shots = [(f"tab {i} '{tabs.tabText(i)}'", i) for i in range(tabs.count())]
+        for label, i in shots:
+            tabs.setCurrentIndex(i)
+            for _ in range(10):
+                app.processEvents()
+                time.sleep(0.02)
+            failures += _grab(window, OUT_DIR, f"win_ui_smoke_tab{i}.png", label)
+    else:
+        # Release UI: single-page layout — screenshot every view instead.
+        print("tabs          : none (release single-page UI)")
+        for i in range(3):
+            window._on_view_switched(i)
+            for _ in range(15):
+                app.processEvents()
+                time.sleep(0.02)
+            failures += _grab(window, OUT_DIR, f"win_ui_smoke_tab{i}.png", f"view {i}")
 
     window.close()
     app.processEvents()
