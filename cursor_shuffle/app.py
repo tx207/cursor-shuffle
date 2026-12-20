@@ -61,11 +61,15 @@ backend so they work with or without the GUI running.
 """
 
 
-def _backend():
-    """Import the platform backend only when a command actually needs it."""
-    from .platform_factory import get_backend
+def get_backend():
+    """Return the platform backend, importing it only when a command needs it.
 
-    return get_backend()
+    Kept as a module-level function (not an import) so settings-only commands
+    never touch the Qt-backed backend, while tests can still patch this name.
+    """
+    from .platform_factory import get_backend as _platform_backend
+
+    return _platform_backend()
 
 
 def unknown_arguments(args: list[str]) -> list[str]:
@@ -131,7 +135,7 @@ def run_headless_cli(args: list[str]) -> int:
         settings["default_mode"] = True
         save_settings_file(settings)
         try:
-            ok, errors = _backend().reset_to_default(int(settings.get("size", 24)))
+            ok, errors = get_backend().reset_to_default(int(settings.get("size", 24)))
         except Exception as exc:
             ok, errors = False, [str(exc)]
         if not ok or errors:
@@ -231,7 +235,7 @@ def run_headless_cli(args: list[str]) -> int:
         settings = load_settings_file()
         tid = settings.get("active_theme", "")
         if tid and not settings.get("default_mode", False):
-            _backend().apply_theme(tid, size_val)
+            get_backend().apply_theme(tid, size_val)
         settings["size"] = size_val
         save_settings_file(settings)
         print(f"SIZE:{size_val}")
@@ -300,7 +304,7 @@ def run_headless_cli(args: list[str]) -> int:
                 return 1
             custom_base_id = choice["id"]
 
-        apply_result = _backend().apply_theme(applied_id, size)
+        apply_result = get_backend().apply_theme(applied_id, size)
         if isinstance(apply_result, tuple) and len(apply_result) == 2:
             ok, errors = apply_result
             if not ok or errors:
@@ -336,7 +340,7 @@ def run_headless_cli(args: list[str]) -> int:
             return 0
         settings = load_settings_file()
         size = int(settings.get("size", 24))
-        _backend().apply_theme(tid, size)
+        get_backend().apply_theme(tid, size)
         settings["active_theme"] = tid
         settings["active_role_assignments"] = {}
         settings["custom_cursor_base_id"] = ""

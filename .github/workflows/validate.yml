@@ -74,10 +74,8 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           if (Test-Path pytest.log) {
-            "Windows failures:" | Out-File -Encoding utf8 report.md
-            "```text" | Out-File -Encoding utf8 -Append report.md
+            "Windows test failures:" | Out-File -Encoding utf8 report.md
             Get-Content pytest.log -Tail 60 | Out-File -Encoding utf8 -Append report.md
-            "```" | Out-File -Encoding utf8 -Append report.md
             gh pr comment $env:PR_NUMBER --body-file report.md
           }
 

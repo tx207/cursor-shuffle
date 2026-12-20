@@ -48,9 +48,11 @@ class BackendProtocolTests(unittest.TestCase):
         ``register_gnome_custom_shortcut()`` passes ``(accel, entry_script)``; a
         backend with a narrower signature raised TypeError at runtime.
         """
-        protocol_params = list(
-            inspect.signature(PlatformBackend.set_global_shortcut).parameters
-        )
+        protocol_params = [
+            name
+            for name in inspect.signature(PlatformBackend.set_global_shortcut).parameters
+            if name != "self"
+        ]
         self.assertIn("entry_script", protocol_params)
         for backend in (pb.LinuxBackend(), windows_pb.WindowsBackend()):
             params = list(inspect.signature(backend.set_global_shortcut).parameters)
@@ -75,17 +77,23 @@ class WindowsShortcutTests(unittest.TestCase):
 
     def test_windows_hotkey_parser_needs_a_modifier(self) -> None:
         backend = windows_pb.WindowsBackend()
-        modifiers, vk, error = backend._parse_hotkey("R")
-        self.assertEqual((modifiers, vk, error), (0, 0x52, ""))
+        module = windows_pb.__file__
+
+        parsed = backend._parse_hotkey("R")
+        self.assertEqual(
+            parsed,
+            (0, 0x52, ""),
+            f"bare key parsed as {parsed!r} using VK_CODES from {module}",
+        )
         modifiers, vk, _ = backend._parse_hotkey("Ctrl+Alt+R")
-        self.assertEqual(vk, 0x52)
-        self.assertTrue(modifiers & windows_pb.MOD_CONTROL)
-        self.assertTrue(modifiers & windows_pb.MOD_ALT)
+        self.assertEqual(vk, 0x52, f"Ctrl+Alt+R parsed as {(modifiers, vk)}")
+        self.assertTrue(modifiers & windows_pb.MOD_CONTROL, hex(modifiers))
+        self.assertTrue(modifiers & windows_pb.MOD_ALT, hex(modifiers))
         # GNOME-style accelerators must not degrade into a bare key.
         modifiers, vk, _ = backend._parse_hotkey("<Primary><Alt>r")
-        self.assertEqual(vk, 0x52)
-        self.assertTrue(modifiers & windows_pb.MOD_CONTROL)
-        self.assertTrue(modifiers & windows_pb.MOD_ALT)
+        self.assertEqual(vk, 0x52, f"<Primary><Alt>r parsed as {(modifiers, vk)}")
+        self.assertTrue(modifiers & windows_pb.MOD_CONTROL, hex(modifiers))
+        self.assertTrue(modifiers & windows_pb.MOD_ALT, hex(modifiers))
         self.assertTrue(backend._parse_hotkey("Ctrl+Alt+Nope")[2])
 
     def test_windows_remove_shortcut_is_a_noop(self) -> None:
@@ -145,19 +153,21 @@ class GnomeShortcutSafetyTests(unittest.TestCase):
         written: list[str] = []
 
         def fake_run(args, timeout=5.0):
+            written.append(list(args))
             if "get" in args:
                 return True, "['/org/gnome/custom0/']"
-            if "set" in args and args[1] != "set":
-                written.append(args[-1])
             return True, ""
 
         with patch.object(backend, "run", side_effect=fake_run), patch.object(
             backend, "build_cli_command", return_value="cursor-shuffle --random"
         ):
-            ok, _message = backend.set_global_shortcut("<Primary><Alt>r")
-        self.assertTrue(ok)
-        self.assertIn("/org/gnome/custom0/", written[0])
-        self.assertIn(self.SLOT, written[0])
+            ok, message = backend.set_global_shortcut("<Primary><Alt>r")
+        self.assertTrue(ok, message)
+        # The keybinding list write must keep the other application's entry.
+        list_writes = [call for call in written if "custom-keybindings" in call]
+        self.assertTrue(list_writes, written)
+        self.assertIn("/org/gnome/custom0/", list_writes[0][-1])
+        self.assertIn(self.SLOT, list_writes[0][-1])
 
 
 class IniWriterTests(unittest.TestCase):

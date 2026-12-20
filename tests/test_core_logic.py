@@ -68,7 +68,7 @@ class HeadlessCliTests(unittest.TestCase):
     def test_list_triggers_does_not_construct_platform_backend(self) -> None:
         output = io.StringIO()
         with patch(
-            "cursor_shuffle.app._backend",
+            "cursor_shuffle.app.get_backend",
             side_effect=AssertionError("backend should stay lazy"),
         ):
             with redirect_stdout(output):
@@ -91,7 +91,7 @@ class HeadlessCliTests(unittest.TestCase):
             patch("cursor_shuffle.app.send_ipc_command", send),
             patch("cursor_shuffle.app.load_settings_file", return_value=dict(settings)),
             patch(
-                "cursor_shuffle.app._backend",
+                "cursor_shuffle.app.get_backend",
                 side_effect=AssertionError("backend should stay lazy"),
             ),
         ):

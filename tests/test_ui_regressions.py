@@ -1170,6 +1170,10 @@ class RefreshStatusTests(unittest.TestCase):
     def test_toast_icon_tracks_kind_and_preserves_message_text(self) -> None:
         window = self._make_window()
         try:
+            # QWidget.isVisible() is False for children of a hidden window, so
+            # the window has to be shown before the toast assertions make sense.
+            window.show()
+            self.app.processEvents()
             for kind, expected_icon in (("success", "\u2713"), ("error", "!"), ("info", "i")):
                 msg = f"Message for {kind}"
                 window.show_toast(msg, kind=kind, timeout_ms=5000)
@@ -1180,8 +1184,6 @@ class RefreshStatusTests(unittest.TestCase):
                 self.assertEqual(window.toast_bar.maximumHeight(), 16777215)
                 self.assertAlmostEqual(window._toast_opacity.opacity(), 1.0, places=2)
             # Stopping an in-flight animated hide must restore height and opacity.
-            window.show()
-            self.app.processEvents()
             window.show_toast("Visible toast", kind="info", timeout_ms=5000)
             window.hide_toast(animated=True)
             window.show_toast("Interrupted", kind="success", timeout_ms=5000)
