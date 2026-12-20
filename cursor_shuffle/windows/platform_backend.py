@@ -10,6 +10,7 @@ import ctypes
 import ctypes.wintypes
 import getpass
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -381,9 +382,17 @@ if (Test-Path $shortcutPath) {{ Remove-Item $shortcutPath }}
         return True, tr("hotkey_removed")
 
     def _parse_hotkey(self, shortcut: str) -> tuple[int, int, str]:
-        """Parse ``Ctrl+Alt+R``-style accelerators into (modifiers, vk, error)."""
-        parts = [part.strip().strip("<>").lower() for part in str(shortcut).split("+")]
-        parts = [part for part in parts if part]
+        """Parse ``Ctrl+Alt+R`` or ``<Primary><Alt>r`` into (modifiers, vk, error).
+
+        Both spellings reach this method: the in-app hotkey field uses the
+        Windows form, while the GNOME accelerator stored for Linux does not use
+        ``+`` separators at all.
+        """
+        parts = [
+            part.lower()
+            for part in re.split(r"[<>+]", str(shortcut))
+            if part.strip()
+        ]
         modifiers = 0
         vk = 0
         for part in parts:

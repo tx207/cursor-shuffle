@@ -1167,6 +1167,15 @@ class RefreshStatusTests(unittest.TestCase):
         finally:
             self._close_window(window)
 
+    def _wait_for_toast_reveal(self, window: MainWindow) -> None:
+        """The reveal animation expands the bar from 0 px; wait for it to finish."""
+        deadline = time.monotonic() + 5.0
+        while getattr(window, "_toast_anim_group", None) is not None:
+            if time.monotonic() > deadline:
+                self.fail("toast reveal animation never finished")
+            QTest.qWait(20)
+        QTest.qWait(20)
+
     def test_toast_icon_tracks_kind_and_preserves_message_text(self) -> None:
         window = self._make_window()
         try:
@@ -1181,12 +1190,18 @@ class RefreshStatusTests(unittest.TestCase):
                 self.assertEqual(window.toast_bar.property("kind"), kind)
                 self.assertEqual(window.toast_icon_lbl.text(), expected_icon)
                 self.assertEqual(window.toast_lbl.text(), msg)
-                self.assertEqual(window.toast_bar.maximumHeight(), 16777215)
+                self._wait_for_toast_reveal(window)
+                self.assertEqual(
+                    window.toast_bar.maximumHeight(),
+                    16777215,
+                    "expanded toast must not stay clamped after the reveal animation",
+                )
                 self.assertAlmostEqual(window._toast_opacity.opacity(), 1.0, places=2)
             # Stopping an in-flight animated hide must restore height and opacity.
             window.show_toast("Visible toast", kind="info", timeout_ms=5000)
             window.hide_toast(animated=True)
             window.show_toast("Interrupted", kind="success", timeout_ms=5000)
+            self._wait_for_toast_reveal(window)
             self.assertEqual(window.toast_bar.maximumHeight(), 16777215)
             window.hide_toast(animated=False)
             self.assertFalse(window.toast_bar.isVisible())

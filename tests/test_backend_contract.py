@@ -164,7 +164,9 @@ class GnomeShortcutSafetyTests(unittest.TestCase):
             ok, message = backend.set_global_shortcut("<Primary><Alt>r")
         self.assertTrue(ok, message)
         # The keybinding list write must keep the other application's entry.
-        list_writes = [call for call in written if "custom-keybindings" in call]
+        list_writes = [
+            call for call in written if call[1] == "set" and call[2].endswith("media-keys")
+        ]
         self.assertTrue(list_writes, written)
         self.assertIn("/org/gnome/custom0/", list_writes[0][-1])
         self.assertIn(self.SLOT, list_writes[0][-1])

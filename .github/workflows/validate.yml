@@ -32,7 +32,7 @@ jobs:
         run: |
           set -o pipefail
           python -m compileall -q main.py cursor_shuffle tests
-          python -m pytest tests/ -q --timeout=120 --cov=cursor_shuffle --cov-report=term-missing 2>&1 | tee pytest.log
+          python -m pytest tests/ -q --timeout=120 -l --tb=short --cov=cursor_shuffle --cov-report=term-missing 2>&1 | tee pytest.log
       # Job logs are not always reachable from outside GitHub; a PR comment
       # keeps the failure text where the contributor can actually read it.
       - name: Report failures on the pull request
@@ -46,7 +46,7 @@ jobs:
             {
               echo "Ubuntu test failures:"
               echo '```text'
-              tail -60 pytest.log
+              tail -120 pytest.log
               echo '```'
             } > report.md
             gh pr comment "$PR_NUMBER" --body-file report.md || true
@@ -65,7 +65,7 @@ jobs:
       - name: Run Windows test suite
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m pytest tests/ -q --timeout=120 2>&1 | Tee-Object -FilePath pytest.log
+        run: python -m pytest tests/ -q --timeout=120 -l --tb=short 2>&1 | Tee-Object -FilePath pytest.log
       - name: Report failures on the pull request
         if: failure() && github.event_name == 'pull_request'
         continue-on-error: true
@@ -75,7 +75,7 @@ jobs:
         run: |
           if (Test-Path pytest.log) {
             "Windows test failures:" | Out-File -Encoding utf8 report.md
-            Get-Content pytest.log -Tail 60 | Out-File -Encoding utf8 -Append report.md
+            Get-Content pytest.log -Tail 120 | Out-File -Encoding utf8 -Append report.md
             gh pr comment $env:PR_NUMBER --body-file report.md
           }
 

@@ -388,6 +388,9 @@ class DefaultCursorCliTests(unittest.TestCase):
         output = io.StringIO()
         with (
             patch("cursor_shuffle.app.get_backend", return_value=backend),
+            patch(
+                "cursor_shuffle.app.send_ipc_command", Mock(return_value=(False, ""))
+            ),
             patch("cursor_shuffle.app.load_settings_file", return_value=settings),
             patch("cursor_shuffle.app.save_settings_file") as save,
             redirect_stdout(output),
@@ -415,6 +418,9 @@ class DefaultCursorCliTests(unittest.TestCase):
         output = io.StringIO()
         with (
             patch("cursor_shuffle.app.get_backend", return_value=backend),
+            patch(
+                "cursor_shuffle.app.send_ipc_command", Mock(return_value=(False, ""))
+            ),
             patch("cursor_shuffle.app.load_settings_file", return_value=settings),
             patch("cursor_shuffle.app.save_settings_file") as save,
             redirect_stdout(output),
@@ -437,6 +443,9 @@ class DefaultCursorCliTests(unittest.TestCase):
         output = io.StringIO()
         with (
             patch("cursor_shuffle.app.get_backend", return_value=backend),
+            patch(
+                "cursor_shuffle.app.send_ipc_command", Mock(return_value=(False, ""))
+            ),
             patch("cursor_shuffle.app.load_settings_file", return_value=settings),
             patch("cursor_shuffle.xcursor.scan_themes") as scan,
             redirect_stdout(output),
@@ -453,6 +462,9 @@ class HeadlessRandomCliTests(unittest.TestCase):
         output = io.StringIO()
         with (
             patch("cursor_shuffle.app.get_backend", return_value=backend),
+            patch(
+                "cursor_shuffle.app.send_ipc_command", Mock(return_value=(False, ""))
+            ),
             patch("cursor_shuffle.app.load_settings_file", return_value=settings),
             patch("cursor_shuffle.app.save_settings_file") as save,
             patch("cursor_shuffle.app.plan_shuffle", return_value=plan),

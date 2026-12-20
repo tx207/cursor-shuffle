@@ -138,7 +138,9 @@ class ReleaseVersionTests(unittest.TestCase):
                 script = helper.read_text(encoding="utf-8")
                 self.assertIn("powershell.exe", command[0])
                 self.assertEqual(env["CS_UPDATE_PARENT_PID"], "456")
-                self.assertEqual(env["CS_UPDATE_INSTALL_DIR"], tmp)
+                self.assertEqual(
+                    Path(env["CS_UPDATE_INSTALL_DIR"]).resolve(), Path(tmp).resolve()
+                )
                 self.assertIn("Get-Process -Id $parent", script)
                 self.assertIn("/S /NOSTARTMENU /NODESKTOP /NOAUTOSTART /D=", script)
                 self.assertIn("Start-Process -FilePath $application", script)
