@@ -254,8 +254,9 @@ def run_headless_cli(args: list[str]) -> int:
             print("DEFAULT_PAUSED")
             return 0
         themes = scan_themes()
-        if ensure_pool_initialized(settings, themes):
-            save_settings_file(settings)
+        # Seed the first-run pool in memory; the save below persists it together
+        # with the shuffle state, so settings are written exactly once.
+        ensure_pool_initialized(settings, themes)
         plan = plan_shuffle(themes, settings, trigger="manual" if not force else "force")
         if not plan["pool_size"]:
             settings["shuffle_click_counter"] = plan["click_counter"]
