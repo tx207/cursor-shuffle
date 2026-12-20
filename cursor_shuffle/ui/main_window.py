@@ -578,14 +578,27 @@ class MainWindow(QMainWindow):
                 item = self.list.item(row)
                 if item.isHidden():
                     hidden_paths.add(str(item.data(ROLE_PATH) or ""))
+        # Get the currently relevant artwork into the cache before spending
+        # worker time on the rest of the library.  In particular, the active
+        # pack and the row whose preview is on screen should not wait behind
+        # alphabetically earlier packs.
+        selected = self.selected() if hasattr(self, "list") else None
+        selected_id = selected.get("id") if selected else None
+        active_id = self.current_id
+        visible_themes = [
+            theme for theme in themes
+            if theme.get("path")
+            and self._theme_path_exists(theme)
+            and str(Path(theme["path"])) not in hidden_paths
+        ]
+        visible_themes.sort(
+            key=lambda theme: (
+                0 if theme.get("id") == selected_id else
+                1 if theme.get("id") == active_id else 2
+            )
+        )
         requested_items: list[tuple[str, int, int]] = []
-        for theme in themes:
-            if len(requested_items) >= 48:
-                break
-            if not theme.get("path") or not self._theme_path_exists(theme):
-                continue
-            if str(Path(theme["path"])) in hidden_paths:
-                continue
+        for theme in visible_themes[:48]:
             requested_items.append(self._thumbnail_request_key(theme))
         requested = tuple(requested_items)
         if requested == self._thumb_theme_paths:
@@ -1961,7 +1974,7 @@ class MainWindow(QMainWindow):
         # explicitly once after the new row has been selected.
         signals_were_blocked = self.list.blockSignals(True)
         self.list.clear()
-        for theme_index, t in enumerate(self.themes):
+        for t in self.themes:
             is_mixed = bool(t.get("is_mixed") or is_mixed_theme(t))
             is_virtual = bool(t.get("virtual"))
             missing_roles = [str(role) for role in (t.get("missing_roles") or [])]
@@ -2026,9 +2039,12 @@ class MainWindow(QMainWindow):
                 item.setCheckState(
                     Qt.CheckState.Checked if t["id"] in included_set else Qt.CheckState.Unchecked
                 )
+            # Cached icons are cheap to reuse regardless of row position;
+            # uncached icons are primed asynchronously with selected/active
+            # packs first below.
             icon = (
                 get_thumbnail_if_cached(Path(t["path"]), 26)
-                if t.get("path") and theme_index < 48
+                if t.get("path")
                 else None
             )
             if icon is not None and not icon.isNull():

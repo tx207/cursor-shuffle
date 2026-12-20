@@ -164,6 +164,11 @@ class LibraryView:
                 lambda _checked=False, source_kind=kind: window.import_windows_pack(kind=source_kind),
             )
             window._bind_translation(action, key)
+        import_menu.addSeparator()
+        act_blz = import_menu.addAction(
+            window.tr_key("blz_guide_menu"), lambda: window.show_blz_guide()
+        )
+        window._bind_translation(act_blz, "blz_guide_menu")
         self.btn_import.setMenu(import_menu)
         bottom_row.addWidget(self.btn_import, 1)
 
@@ -196,10 +201,6 @@ class LibraryView:
             window.tr_key("act_backup_restore"), window.restore_backup_archive
         )
         window._bind_translation(act_restore, "act_backup_restore")
-        act_blz = more_menu.addAction(
-            window.tr_key("blz_guide_menu"), lambda: window.show_blz_guide()
-        )
-        window._bind_translation(act_blz, "blz_guide_menu")
         self.btn_more.setMenu(more_menu)
         bottom_row.addWidget(self.btn_more)
         left.addWidget(bottom)
