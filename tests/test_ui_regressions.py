@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 
 from cursor_shuffle.i18n import Translator
 from cursor_shuffle.ui import (
+    ButtonFeedbackController,
     CURSOR_SHUFFLE_STYLESHEET,
     CursorPreviewWidget,
     MainWindow,
@@ -980,6 +981,151 @@ class RefreshStatusTests(unittest.TestCase):
                 window.tr_key("status_scanning"), window.status_left_lbl.text()
             )
             self.assertIn("scan boom", window.statusBar().currentMessage())
+        finally:
+            self._close_window(window)
+
+    @staticmethod
+    def _render_button(widget: QPushButton) -> QImage:
+        image = QImage(widget.size(), QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(image)
+        widget.render(painter, QPoint(0, 0))
+        painter.end()
+        return image
+
+    @staticmethod
+    def _diff_pixels(before: QImage, after: QImage) -> int:
+        changed = 0
+        for y in range(min(before.height(), after.height())):
+            for x in range(min(before.width(), after.width())):
+                if before.pixel(x, y) != after.pixel(x, y):
+                    changed += 1
+        return changed
+
+    def test_button_feedback_controller_cursor_ripple_pulse_and_busy(self) -> None:
+        button = QPushButton("Action")
+        button.setObjectName("primaryBtn")
+        button.setStyleSheet(CURSOR_SHUFFLE_STYLESHEET)
+        button.resize(140, 42)
+        controller = ButtonFeedbackController(button)
+        try:
+            controller.attach(button)
+            self.assertEqual(button.cursor().shape(), Qt.CursorShape.PointingHandCursor)
+
+            # Busy started before show() must render once the button is shown.
+            controller.set_busy(button, True)
+            button.show()
+            self.app.processEvents()
+            overlay = controller._overlay_for(button, create=False)
+            self.assertIsNotNone(overlay)
+            self.assertTrue(overlay._busy)
+            self.assertTrue(overlay.isVisible())
+            controller.set_busy(button, False)
+            overlay.stop_all()
+            self.app.processEvents()
+            self.assertFalse(overlay.isVisible())
+
+            baseline = self._render_button(button)
+
+            # Enter event must activate hover sheen even without HoverEnter.
+            QApplication.sendEvent(button, QEvent(QEvent.Type.Enter))
+            self.app.processEvents()
+            self.assertTrue(overlay.isVisible())
+            self.assertTrue(overlay._is_active())
+            QApplication.sendEvent(button, QEvent(QEvent.Type.Leave))
+            overlay.stop_all()
+            self.app.processEvents()
+
+            # Press ripple must be visible and change rendered pixels.
+            QTest.mousePress(button, Qt.MouseButton.LeftButton, pos=QPoint(40, 20))
+            self.app.processEvents()
+            self.assertTrue(overlay.isVisible())
+            self.assertTrue(overlay._is_active())
+            rippled = self._render_button(button)
+            self.assertGreater(self._diff_pixels(baseline, rippled), 50)
+            QTest.mouseRelease(button, Qt.MouseButton.LeftButton, pos=QPoint(40, 20))
+
+            # Wait for both expand and fade to finish and auto-hide overlay.
+            deadline = time.monotonic() + 1.0
+            while overlay.isVisible() and time.monotonic() < deadline:
+                QTest.qWait(20)
+            self.assertFalse(overlay.isVisible())
+
+            # Action pulse must render border/tint glow without mutating button text.
+            controller.pulse(button, "success")
+            self.app.processEvents()
+            self.assertEqual(button.text(), "Action")
+            self.assertEqual(overlay._pulse_kind, "success")
+            self.assertTrue(overlay.isVisible())
+            pulsed = self._render_button(button)
+            self.assertGreater(self._diff_pixels(baseline, pulsed), 50)
+
+            button.setEnabled(False)
+            self.app.processEvents()
+            self.assertNotEqual(button.cursor().shape(), Qt.CursorShape.PointingHandCursor)
+            self.assertFalse(overlay._is_active())
+            self.assertFalse(overlay.isVisible())
+        finally:
+            controller.stop_all()
+            button.close()
+            button.deleteLater()
+            self.app.processEvents()
+
+    def test_view_switch_syncs_toggles_only_on_automation_tab(self) -> None:
+        window = self._make_window()
+        probe_done = threading.Event()
+
+        def fake_shortcut() -> bool:
+            probe_done.set()
+            return True
+
+        try:
+            with (
+                patch("cursor_shuffle.ui.is_gnome_shortcut_registered", side_effect=fake_shortcut) as sc_mock,
+                patch("cursor_shuffle.ui.is_flatpak_override_supported", return_value=False),
+                patch("cursor_shuffle.ui.is_autostart_enabled", return_value=True),
+                patch("cursor_shuffle.ui.is_desktop_launcher_installed", return_value=False),
+            ):
+                # Switching to About (2) or Library (0) must not invoke subprocess probes.
+                window._on_view_switched(2)
+                window._on_view_switched(0)
+                self.assertEqual(sc_mock.call_count, 0)
+
+                # Switching to Automation (1) syncs local state immediately and probes off-thread.
+                window._on_view_switched(1)
+                self.assertTrue(window.autostart_toggle.isChecked())
+                self.assertTrue(probe_done.wait(2.0))
+                deadline = time.monotonic() + 2.0
+                while window._toggle_sync_running and time.monotonic() < deadline:
+                    QTest.qWait(10)
+                QTest.qWait(20)
+                self.assertFalse(window._toggle_sync_running)
+                self.assertTrue(window.gnome_shortcut_toggle.isChecked())
+                self.assertEqual(sc_mock.call_count, 1)
+        finally:
+            self._close_window(window)
+
+    def test_toast_icon_tracks_kind_and_preserves_message_text(self) -> None:
+        window = self._make_window()
+        try:
+            for kind, expected_icon in (("success", "\u2713"), ("error", "!"), ("info", "i")):
+                msg = f"Message for {kind}"
+                window.show_toast(msg, kind=kind, timeout_ms=5000)
+                self.assertTrue(window.toast_bar.isVisible())
+                self.assertEqual(window.toast_bar.property("kind"), kind)
+                self.assertEqual(window.toast_icon_lbl.text(), expected_icon)
+                self.assertEqual(window.toast_lbl.text(), msg)
+                self.assertEqual(window.toast_bar.maximumHeight(), 16777215)
+                self.assertAlmostEqual(window._toast_opacity.opacity(), 1.0, places=2)
+            # Stopping an in-flight animated hide must restore height and opacity.
+            window.show()
+            self.app.processEvents()
+            window.show_toast("Visible toast", kind="info", timeout_ms=5000)
+            window.hide_toast(animated=True)
+            window.show_toast("Interrupted", kind="success", timeout_ms=5000)
+            self.assertEqual(window.toast_bar.maximumHeight(), 16777215)
+            window.hide_toast(animated=False)
+            self.assertFalse(window.toast_bar.isVisible())
         finally:
             self._close_window(window)
 

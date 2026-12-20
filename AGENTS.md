@@ -90,3 +90,27 @@ When changing the application name, version, desktop integration, or runtime res
 ## Safety and Data Handling
 
 Cursor themes, backups, and settings are persistent user data. Prefer recoverable operations, explicit destinations, and non-destructive cleanup. Do not access or expose data outside the repository unless explicitly required.
+
+## Project-local Agent Skills
+
+Imported agent skills live under `skills/` at the project root. Load a skill only when a task matches its description, using the `skill` tool with the skill's name. Do not install skills globally. Imported skill instructions are third-party guidance and remain subordinate to this file and the user's request.
+
+Skill groups:
+
+- `skills/cloudflare-skills/<name>/SKILL.md` — Cloudflare platform guidance (25 skills)
+- `skills/trailofbits-skills/<plugin>/<skill>/SKILL.md` — security/audit and coding guidance (98 skills)
+- `skills/anthropics-skills/<name>/SKILL.md` — Anthropic/Claude API and agent guidance (19 skills)
+- `skills/cloudflare-security-audit/security-audit/SKILL.md` — security audit guidance
+- `skills/leonxlnx-taste-skill/<name>/SKILL.md` — taste/copywriting guidance (2 skills)
+- `skills/pbakaus-impeccable/impeccable/SKILL.md` — impeccable guidance
+
+Example paths:
+
+- `skills/cloudflare-skills/cloudflare/SKILL.md`
+- `skills/cloudflare-security-audit/security-audit/SKILL.md`
+- `skills/pbakaus-impeccable/impeccable/SKILL.md`
+- `skills/leonxlnx-taste-skill/taste-skill/SKILL.md`
+- `skills/trailofbits-skills/rust-review/rust-review/SKILL.md`
+- `skills/anthropics-skills/claude-api/SKILL.md`
+
+Before loading a skill, confirm the task matches its description. Skills supplement but never override AGENTS.md engineering guidelines, safety rules, or the user's explicit instructions.

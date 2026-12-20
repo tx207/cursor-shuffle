@@ -9,10 +9,14 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import (
+    QEasingCurve,
     QEvent,
     QObject,
+    QParallelAnimationGroup,
     QPoint,
+    QPointF,
     QRect,
+    QRectF,
     QRunnable,
     QSize,
     QThread,
@@ -20,6 +24,7 @@ from PySide6.QtCore import (
     Qt,
     QTimer,
     QUrl,
+    QVariantAnimation,
     Signal,
 )
 from PySide6.QtGui import (
@@ -33,9 +38,12 @@ from PySide6.QtGui import (
     QIcon,
     QImage,
     QKeySequence,
+    QLinearGradient,
     QPainter,
+    QPainterPath,
     QPen,
     QPixmap,
+    QRadialGradient,
     QShortcut,
 )
 from PySide6.QtNetwork import QLocalServer
@@ -48,6 +56,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
+    QGraphicsOpacityEffect,
     QGridLayout,
     QHBoxLayout,
     QInputDialog,
@@ -322,7 +331,7 @@ QFrame#viewSwitcher, QFrame#segmentedControl {
 }
 QPushButton#viewTabBtn {
     background-color: transparent;
-    border: none;
+    border: 1px solid transparent;
     border-radius: 7px;
     padding: 8px 18px;
     color: #9ca3af;
@@ -335,25 +344,32 @@ QPushButton#viewTabBtn:checked {
     color: #f0f6fc;
 }
 QPushButton#viewTabBtn:hover {
-    color: #f3f4f6;
-    background-color: #20242c;
+    color: #f8fafc;
+    background-color: #222833;
+    border-color: #343c4b;
 }
 QPushButton#viewTabBtn:checked:hover {
-    background-color: #304a68;
-    border-color: #5b8fc5;
+    background-color: #324d6d;
+    border-color: #649bd4;
     color: #ffffff;
 }
 QPushButton#viewTabBtn:pressed {
-    background-color: #171c24;
+    background-color: #161b23;
+    border-color: #4c8ed9;
     color: #ffffff;
+    padding: 9px 18px 7px 18px;
 }
 QPushButton#viewTabBtn:checked:pressed {
-    background-color: #1b2c40;
+    background-color: #192b40;
+    border-color: #5ca2eb;
+    padding: 9px 18px 7px 18px;
+}
+QPushButton#viewTabBtn:focus {
     border-color: #4c8ed9;
 }
 QPushButton#segBtn {
     background-color: transparent;
-    border: none;
+    border: 1px solid transparent;
     border-radius: 6px;
     padding: 3px 10px;
     color: #8b94a5;
@@ -366,20 +382,27 @@ QPushButton#segBtn:checked {
     color: #f3f4f6;
 }
 QPushButton#segBtn:hover {
-    background-color: #20242c;
-    color: #f3f4f6;
+    background-color: #222731;
+    border-color: #323846;
+    color: #f8fafc;
 }
 QPushButton#segBtn:checked:hover {
-    background-color: #354154;
-    border-color: #526079;
+    background-color: #364357;
+    border-color: #596984;
     color: #ffffff;
 }
 QPushButton#segBtn:pressed {
-    background-color: #171b22;
+    background-color: #151920;
+    border-color: #4c8ed9;
     color: #ffffff;
+    padding: 4px 10px 2px 10px;
 }
 QPushButton#segBtn:checked:pressed {
-    background-color: #1d2530;
+    background-color: #1c2430;
+    border-color: #5ca2eb;
+    padding: 4px 10px 2px 10px;
+}
+QPushButton#segBtn:focus {
     border-color: #4c8ed9;
 }
 QLabel#activeBadge {
@@ -508,13 +531,61 @@ QPushButton {
     font-weight: 600;
 }
 QPushButton:hover {
-    background-color: #2c313d;
-    border-color: #4a5366;
+    background-color: #2f3644;
+    border-color: #556178;
+    color: #f8fafc;
 }
 QPushButton:pressed {
-    background-color: #1e222a;
+    background-color: #181c24;
+    border-color: #4c8ed9;
+    color: #ffffff;
+    padding: 9px 16px 7px 16px;
+}
+QPushButton:focus {
+    border-color: #4c8ed9;
 }
 QPushButton:disabled {
+    background-color: #1b1e24;
+    border-color: #262a33;
+    color: #5c6473;
+}
+QPushButton[btnSize="sm"] {
+    padding: 7px 13px;
+    font-size: 12px;
+}
+QPushButton[btnSize="sm"]:pressed {
+    padding: 8px 13px 6px 13px;
+}
+QPushButton[btnSize="xs"] {
+    padding: 5px 12px;
+    font-size: 12px;
+}
+QPushButton[btnSize="xs"]:pressed {
+    padding: 6px 12px 4px 12px;
+}
+QPushButton#infoBtn {
+    border-radius: 12px;
+    padding: 0px;
+    font-weight: 700;
+    font-size: 12px;
+    background-color: #232730;
+    border: 1px solid #353b48;
+    color: #9ca3af;
+}
+QPushButton#infoBtn:hover {
+    background-color: #2f3644;
+    border-color: #5a96d6;
+    color: #f8fafc;
+}
+QPushButton#infoBtn:pressed {
+    background-color: #181c24;
+    border-color: #4c8ed9;
+    color: #ffffff;
+}
+QPushButton#infoBtn:focus {
+    border-color: #4c8ed9;
+}
+QPushButton#infoBtn:disabled {
     background-color: #1b1e24;
     border-color: #262a33;
     color: #5c6473;
@@ -526,10 +597,22 @@ QPushButton#primaryBtn {
     font-weight: 700;
 }
 QPushButton#primaryBtn:hover {
-    background-color: #418ee9;
+    background-color: #4895f0;
+    border-color: #74b4f8;
+    color: #ffffff;
 }
 QPushButton#primaryBtn:pressed {
-    background-color: #266ec7;
+    background-color: #2061b0;
+    border-color: #1b4f8f;
+    color: #e8f1fc;
+}
+QPushButton#primaryBtn:focus {
+    border-color: #93c5fd;
+}
+QPushButton#primaryBtn:disabled {
+    background-color: #1f2b3a;
+    border-color: #2a394c;
+    color: #63748a;
 }
 QPushButton#accentGhostBtn {
     background-color: #1e2c3e;
@@ -538,14 +621,17 @@ QPushButton#accentGhostBtn {
     font-weight: 600;
 }
 QPushButton#accentGhostBtn:hover {
-    background-color: #25384f;
-    border-color: #4a82bf;
+    background-color: #283e58;
+    border-color: #5a96d6;
     color: #ffffff;
 }
 QPushButton#accentGhostBtn:pressed {
-    background-color: #16253a;
+    background-color: #152438;
     border-color: #4c8ed9;
     color: #ffffff;
+}
+QPushButton#accentGhostBtn:focus {
+    border-color: #6db0f7;
 }
 QPushButton#presetBtn {
     background-color: #222630;
@@ -562,20 +648,27 @@ QPushButton#presetBtn:checked {
     color: #dcebfa;
 }
 QPushButton#presetBtn:hover {
-    background-color: #2a2f3b;
-    color: #f3f4f6;
+    background-color: #2d3442;
+    border-color: #4c576e;
+    color: #f8fafc;
 }
 QPushButton#presetBtn:checked:hover {
-    background-color: #29425e;
-    border-color: #5b8fc5;
+    background-color: #2b4563;
+    border-color: #649bd4;
     color: #ffffff;
 }
 QPushButton#presetBtn:pressed {
-    background-color: #171c24;
+    background-color: #151a22;
+    border-color: #4c8ed9;
     color: #ffffff;
+    padding: 8px 12px 6px 12px;
 }
 QPushButton#presetBtn:checked:pressed {
-    background-color: #172b40;
+    background-color: #16293d;
+    border-color: #5ca2eb;
+    padding: 8px 12px 6px 12px;
+}
+QPushButton#presetBtn:focus {
     border-color: #4c8ed9;
 }
 QPushButton#dangerBtn {
@@ -584,14 +677,17 @@ QPushButton#dangerBtn {
     border: 1px solid #4d3034;
 }
 QPushButton#dangerBtn:hover {
-    border-color: #9e3b42;
+    border-color: #c24b54;
     color: #ffffff;
-    background-color: #6e272c;
+    background-color: #7d2b32;
 }
 QPushButton#dangerBtn:pressed {
-    border-color: #c05a63;
+    border-color: #e06c75;
     color: #ffffff;
-    background-color: #4d1d24;
+    background-color: #491a20;
+}
+QPushButton#dangerBtn:focus {
+    border-color: #d46a72;
 }
 QPushButton#dangerBtn:disabled {
     color: #5c6473;
@@ -603,6 +699,9 @@ QCheckBox {
     color: #d8dde6;
     background-color: transparent;
 }
+QCheckBox:hover {
+    color: #f8fafc;
+}
 QCheckBox::indicator {
     width: 16px;
     height: 16px;
@@ -610,9 +709,17 @@ QCheckBox::indicator {
     border: 1px solid #525b6c;
     background-color: #16181d;
 }
+QCheckBox::indicator:hover {
+    border-color: #7c93b5;
+    background-color: #1d222c;
+}
 QCheckBox::indicator:checked {
     background-color: #3584e4;
     border-color: #4c8ed9;
+}
+QCheckBox::indicator:checked:hover {
+    background-color: #4895f0;
+    border-color: #74b4f8;
 }
 QCheckBox::indicator:disabled {
     background-color: #1b1e24;
@@ -634,6 +741,14 @@ QSlider::handle:horizontal {
     height: 14px;
     margin: -5px 0;
     border-radius: 8px;
+}
+QSlider::handle:horizontal:hover {
+    background: #ffffff;
+    border: 2px solid #64a8f5;
+}
+QSlider::handle:horizontal:pressed {
+    background: #dcebfa;
+    border: 2px solid #2264b5;
 }
 QScrollBar:vertical {
     background: transparent;
@@ -668,8 +783,8 @@ QToolTip {
     padding: 4px 8px;
 }
 QFrame#toastBar {
-    background-color: #1b2b3f;
-    border: 1px solid #35608f;
+    background-color: #182b27;
+    border: 1px solid #357561;
     border-radius: 8px;
     margin: 8px 16px 0 16px;
 }
@@ -678,33 +793,57 @@ QFrame#toastBar[kind="error"] {
     border: 1px solid #8a4152;
 }
 QFrame#toastBar[kind="info"] {
-    background-color: #232730;
-    border: 1px solid #3c4454;
+    background-color: #1c2838;
+    border: 1px solid #355f8f;
+}
+QLabel#toastIcon {
+    font-size: 13px;
+    font-weight: 800;
+    color: #54b882;
+    padding: 0px 2px 0px 10px;
+    background-color: transparent;
+}
+QFrame#toastBar[kind="error"] QLabel#toastIcon {
+    color: #f08a92;
+}
+QFrame#toastBar[kind="info"] QLabel#toastIcon {
+    color: #7ab3f0;
 }
 QLabel#toastText {
-    color: #eaf2fd;
+    color: #eafbf3;
     font-size: 12.5px;
     font-weight: 600;
-    padding: 7px 4px 7px 12px;
+    padding: 7px 4px 7px 4px;
+    background-color: transparent;
 }
 QFrame#toastBar[kind="error"] QLabel#toastText {
     color: #fbe3e7;
 }
+QFrame#toastBar[kind="info"] QLabel#toastText {
+    color: #eaf2fd;
+}
 QPushButton#toastCloseBtn {
     background-color: transparent;
-    border: none;
+    border: 1px solid transparent;
+    border-radius: 6px;
     color: #9db8d6;
     font-size: 14px;
     font-weight: 700;
-    padding: 2px 10px 2px 2px;
+    padding: 4px 9px;
 }
 QPushButton#toastCloseBtn:hover {
-    background-color: #2c313d;
+    background-color: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.18);
     color: #ffffff;
 }
 QPushButton#toastCloseBtn:pressed {
-    background-color: #1e222a;
+    background-color: rgba(0, 0, 0, 0.25);
+    border-color: #4c8ed9;
     color: #ffffff;
+    padding: 5px 9px 3px 9px;
+}
+QPushButton#toastCloseBtn:focus {
+    border-color: #4c8ed9;
 }
 QProgressDialog {
     background-color: #1b1e24;
@@ -735,18 +874,33 @@ QPushButton {
     padding: 5px 9px;
     font-size: 12px;
 }
+QPushButton:pressed {
+    padding: 6px 9px 4px 9px;
+}
 QPushButton#viewTabBtn {
     padding: 6px 12px;
 }
+QPushButton#viewTabBtn:pressed, QPushButton#viewTabBtn:checked:pressed {
+    padding: 7px 12px 5px 12px;
+}
 QPushButton#segBtn {
     padding: 4px 8px;
+}
+QPushButton#segBtn:pressed, QPushButton#segBtn:checked:pressed {
+    padding: 5px 8px 3px 8px;
 }
 QPushButton#presetBtn {
     padding: 5px 7px;
     font-size: 11px;
 }
+QPushButton#presetBtn:pressed, QPushButton#presetBtn:checked:pressed {
+    padding: 6px 7px 4px 7px;
+}
 QPushButton#toastCloseBtn {
     padding: 2px 8px;
+}
+QPushButton#toastCloseBtn:pressed {
+    padding: 3px 8px 1px 8px;
 }
 QLineEdit, QComboBox, QSpinBox {
     padding: 5px 8px;
@@ -756,6 +910,414 @@ QComboBox {
     font-size: 11px;
 }
 """
+
+
+def _button_corner_radius(button: QPushButton) -> float:
+    name = button.objectName()
+    if name == "infoBtn":
+        return min(button.width(), button.height()) / 2.0
+    if name in ("viewTabBtn", "presetBtn"):
+        return 7.0
+    if name in ("segBtn", "toastCloseBtn"):
+        return 6.0
+    return 8.0
+
+
+def _pulse_palette(kind: str) -> tuple[QColor, QColor]:
+    if kind == "error":
+        return QColor("#e06c75"), QColor(224, 108, 117, 52)
+    if kind == "info":
+        return QColor("#5aa2f0"), QColor(90, 162, 240, 48)
+    return QColor("#54b882"), QColor(84, 184, 130, 52)
+
+
+class _ButtonRippleOverlay(QWidget):
+    """Non-invasive transient overlay for hover sheen, click ripple, pulse & busy shimmer.
+
+    Sits over a ``QPushButton`` with ``WA_TransparentForMouseEvents`` so it never
+    alters layout geometry, intercepts clicks, mutates button text, or conflicts
+    with ``QGraphicsEffect``.  Hides itself automatically whenever idle.
+    """
+
+    def __init__(self, button: QPushButton):
+        super().__init__(button)
+        self._button = button
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAutoFillBackground(False)
+        self.setGeometry(button.rect())
+        self.hide()
+
+        self._hover_level = 0.0
+        self._hover_anim = QVariantAnimation(self)
+        self._hover_anim.setDuration(140)
+        self._hover_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._hover_anim.valueChanged.connect(self._on_hover_value)
+        self._hover_anim.finished.connect(self._maybe_hide)
+
+        self._ripple_progress = 0.0
+        self._ripple_opacity = 0.0
+        self._ripple_center = QPointF(0.0, 0.0)
+        self._ripple_expand = QVariantAnimation(self)
+        self._ripple_expand.setDuration(260)
+        self._ripple_expand.setStartValue(0.0)
+        self._ripple_expand.setEndValue(1.0)
+        self._ripple_expand.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._ripple_expand.valueChanged.connect(self._on_ripple_expand)
+        self._ripple_expand.finished.connect(self._maybe_hide)
+
+        self._ripple_fade = QVariantAnimation(self)
+        self._ripple_fade.setDuration(320)
+        self._ripple_fade.setStartValue(1.0)
+        self._ripple_fade.setEndValue(0.0)
+        self._ripple_fade.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self._ripple_fade.valueChanged.connect(self._on_ripple_fade)
+        self._ripple_fade.finished.connect(self._maybe_hide)
+
+        self._pulse_strength = 0.0
+        self._pulse_kind = "success"
+        self._pulse_anim = QVariantAnimation(self)
+        self._pulse_anim.setDuration(460)
+        self._pulse_anim.setStartValue(1.0)
+        self._pulse_anim.setEndValue(0.0)
+        self._pulse_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._pulse_anim.valueChanged.connect(self._on_pulse_value)
+        self._pulse_anim.finished.connect(self._maybe_hide)
+
+        self._busy = False
+        self._busy_pos = -0.35
+        self._busy_anim = QVariantAnimation(self)
+        self._busy_anim.setDuration(900)
+        self._busy_anim.setStartValue(-0.35)
+        self._busy_anim.setEndValue(1.35)
+        self._busy_anim.setLoopCount(-1)
+        self._busy_anim.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self._busy_anim.valueChanged.connect(self._on_busy_value)
+
+    def _ensure_visible(self) -> None:
+        self.setGeometry(self._button.rect())
+        if self._button.isVisible() and not self.isVisible():
+            self.show()
+            self.raise_()
+        self.update()
+
+    def _is_active(self) -> bool:
+        return (
+            self._busy
+            or self._hover_level > 0.005
+            or self._ripple_opacity > 0.005
+            or self._pulse_strength > 0.005
+            or self._hover_anim.state() == QVariantAnimation.State.Running
+            or self._ripple_expand.state() == QVariantAnimation.State.Running
+            or self._ripple_fade.state() == QVariantAnimation.State.Running
+            or self._pulse_anim.state() == QVariantAnimation.State.Running
+        )
+
+    def _maybe_hide(self) -> None:
+        if not self._is_active():
+            self.hide()
+
+    def _on_hover_value(self, value) -> None:
+        self._hover_level = float(value)
+        self.update()
+
+    def _on_ripple_expand(self, value) -> None:
+        self._ripple_progress = float(value)
+        self.update()
+
+    def _on_ripple_fade(self, value) -> None:
+        self._ripple_opacity = float(value)
+        self.update()
+
+    def _on_pulse_value(self, value) -> None:
+        self._pulse_strength = float(value)
+        self.update()
+
+    def _on_busy_value(self, value) -> None:
+        self._busy_pos = float(value)
+        self.update()
+
+    def set_hovered(self, hovered: bool) -> None:
+        if not self._button.isEnabled() and hovered:
+            return
+        self._hover_anim.stop()
+        target = 1.0 if hovered else 0.0
+        if abs(self._hover_level - target) < 0.01:
+            self._hover_level = target
+            self._maybe_hide()
+            return
+        self._hover_anim.setDuration(120 if hovered else 160)
+        self._hover_anim.setStartValue(self._hover_level)
+        self._hover_anim.setEndValue(target)
+        if hovered:
+            self._ensure_visible()
+        self._hover_anim.start()
+
+    def trigger_ripple(self, pos: QPointF | None = None) -> None:
+        if not self._button.isEnabled():
+            return
+        rect = self._button.rect()
+        if pos is None:
+            self._ripple_center = QPointF(rect.width() / 2.0, rect.height() / 2.0)
+        else:
+            self._ripple_center = QPointF(pos)
+        self._ripple_progress = 0.0
+        self._ripple_opacity = 1.0
+        self._ripple_expand.stop()
+        self._ripple_fade.stop()
+        self._ensure_visible()
+        self._ripple_expand.start()
+        self._ripple_fade.start()
+
+    def pulse(self, kind: str = "success") -> None:
+        if not self._button.isEnabled():
+            return
+        self._pulse_kind = kind
+        self._pulse_strength = 1.0
+        self._pulse_anim.stop()
+        self._ensure_visible()
+        self._pulse_anim.start()
+
+    def set_busy(self, busy: bool) -> None:
+        if self._busy == busy:
+            return
+        self._busy = busy
+        if busy:
+            self._ensure_visible()
+            self._busy_anim.start()
+        else:
+            self._busy_anim.stop()
+            self._maybe_hide()
+            self.update()
+
+    def stop_all(self) -> None:
+        self._busy = False
+        self._hover_level = 0.0
+        self._ripple_opacity = 0.0
+        self._pulse_strength = 0.0
+        for anim in (
+            self._hover_anim,
+            self._ripple_expand,
+            self._ripple_fade,
+            self._pulse_anim,
+            self._busy_anim,
+        ):
+            anim.stop()
+        self.hide()
+
+    def paintEvent(self, event) -> None:
+        if not self._is_active():
+            return
+        w = float(self.width())
+        h = float(self.height())
+        if w <= 1.0 or h <= 1.0:
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        radius = _button_corner_radius(self._button)
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), radius, radius)
+        painter.setClipPath(clip_path)
+
+        # 1. Soft hover sheen from top edge
+        if self._hover_level > 0.005:
+            sheen = QLinearGradient(0.0, 0.0, 0.0, h)
+            alpha_top = int(34 * self._hover_level)
+            alpha_bot = int(8 * self._hover_level)
+            sheen.setColorAt(0.0, QColor(255, 255, 255, alpha_top))
+            sheen.setColorAt(1.0, QColor(255, 255, 255, alpha_bot))
+            painter.fillRect(QRectF(0.0, 0.0, w, h), sheen)
+
+        # 2. Expanding radial ripple on press / click
+        if self._ripple_opacity > 0.005:
+            max_radius = max(w, h) * 0.95
+            cur_radius = max(8.0, max_radius * (0.12 + 0.88 * self._ripple_progress))
+            name = self._button.objectName()
+            if name == "dangerBtn":
+                base_rgb = (255, 195, 200)
+            elif name in ("primaryBtn", "accentGhostBtn"):
+                base_rgb = (210, 232, 255)
+            else:
+                base_rgb = (255, 255, 255)
+            alpha = int(88 * self._ripple_opacity)
+            grad = QRadialGradient(self._ripple_center, cur_radius)
+            grad.setColorAt(0.0, QColor(base_rgb[0], base_rgb[1], base_rgb[2], alpha))
+            grad.setColorAt(0.7, QColor(base_rgb[0], base_rgb[1], base_rgb[2], int(alpha * 0.55)))
+            grad.setColorAt(1.0, QColor(base_rgb[0], base_rgb[1], base_rgb[2], 0))
+            painter.setBrush(grad)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(self._ripple_center, cur_radius, cur_radius)
+
+        # 3. Busy shimmer sweep while async work is running
+        if self._busy:
+            cx = w * self._busy_pos
+            band = max(28.0, w * 0.42)
+            shimmer = QLinearGradient(cx - band, 0.0, cx + band, 0.0)
+            shimmer.setColorAt(0.0, QColor(120, 180, 255, 0))
+            shimmer.setColorAt(0.5, QColor(160, 210, 255, 58))
+            shimmer.setColorAt(1.0, QColor(120, 180, 255, 0))
+            painter.fillRect(QRectF(0.0, 0.0, w, h), shimmer)
+
+        # 4. Action confirmation glow / ring (success, error, info)
+        if self._pulse_strength > 0.005:
+            border_color, tint_color = _pulse_palette(self._pulse_kind)
+            tint = QColor(tint_color)
+            tint.setAlpha(int(tint_color.alpha() * self._pulse_strength))
+            painter.fillRect(QRectF(0.0, 0.0, w, h), tint)
+
+            painter.setClipping(False)
+            glow = QColor(border_color)
+            glow.setAlpha(int(230 * self._pulse_strength))
+            pen = QPen(glow, 1.8)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(1.0, 1.0, w - 2.0, h - 2.0), radius, radius)
+
+        painter.end()
+
+
+class ButtonFeedbackController(QObject):
+    """Installs pointing-hand cursor and smooth hover/press/pulse feedback on buttons."""
+
+    def __init__(self, parent: QObject | None = None):
+        super().__init__(parent)
+        self._overlays: dict[int, _ButtonRippleOverlay] = {}
+        self._hovered: set[int] = set()
+
+    def _overlay_for(self, button: QPushButton, *, create: bool = True) -> _ButtonRippleOverlay | None:
+        btn_id = id(button)
+        overlay = self._overlays.get(btn_id)
+        if overlay is None and create:
+            overlay = _ButtonRippleOverlay(button)
+            self._overlays[btn_id] = overlay
+            button.destroyed.connect(
+                lambda _obj=None, bid=btn_id: (
+                    self._overlays.pop(bid, None),
+                    self._hovered.discard(bid),
+                )
+            )
+        return overlay
+
+    @staticmethod
+    def _sync_cursor(widget: QWidget) -> None:
+        if widget.isEnabled():
+            widget.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            widget.unsetCursor()
+
+    def _on_button_pressed(self) -> None:
+        button = self.sender()
+        if not isinstance(button, QPushButton) or not button.isEnabled():
+            return
+        overlay = self._overlay_for(button, create=True)
+        if overlay is None:
+            return
+        # MouseButtonPress already starts a ripple at the exact pointer position.
+        if (
+            overlay._ripple_expand.state() == QVariantAnimation.State.Running
+            and overlay._ripple_progress < 0.25
+        ):
+            return
+        overlay.trigger_ripple(None)
+
+    def attach(self, root: QWidget) -> None:
+        """Attach feedback behavior to all interactive controls under ``root``."""
+        buttons = list(root.findChildren(QPushButton))
+        if isinstance(root, QPushButton):
+            buttons.insert(0, root)
+        for btn in buttons:
+            if btn.property("_cs_feedback_installed"):
+                continue
+            btn.setProperty("_cs_feedback_installed", True)
+            btn.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+            self._sync_cursor(btn)
+            btn.installEventFilter(self)
+            btn.pressed.connect(self._on_button_pressed)
+
+        for control_cls in (QCheckBox, QSlider):
+            for ctrl in root.findChildren(control_cls):
+                if ctrl.property("_cs_cursor_installed"):
+                    continue
+                ctrl.setProperty("_cs_cursor_installed", True)
+                self._sync_cursor(ctrl)
+                ctrl.installEventFilter(self)
+
+    def pulse(self, button: QPushButton | None, kind: str = "success") -> None:
+        if button is None or not button.isEnabled():
+            return
+        overlay = self._overlay_for(button, create=True)
+        if overlay is not None:
+            overlay.pulse(kind)
+
+    def set_busy(self, button: QPushButton | None, busy: bool) -> None:
+        if button is None:
+            return
+        overlay = self._overlay_for(button, create=busy)
+        if overlay is not None:
+            overlay.set_busy(busy)
+
+    def stop_all(self) -> None:
+        for overlay in list(self._overlays.values()):
+            try:
+                overlay.stop_all()
+            except RuntimeError:
+                pass
+        self._hovered.clear()
+
+    def eventFilter(self, obj, event) -> bool:
+        etype = event.type()
+        if isinstance(obj, QPushButton):
+            bid = id(obj)
+            if etype in (QEvent.Type.HoverEnter, QEvent.Type.Enter):
+                if bid not in self._hovered:
+                    self._hovered.add(bid)
+                    overlay = self._overlay_for(obj, create=True)
+                    if overlay is not None:
+                        overlay.set_hovered(True)
+            elif etype in (QEvent.Type.HoverLeave, QEvent.Type.Leave):
+                if bid in self._hovered:
+                    self._hovered.discard(bid)
+                    overlay = self._overlay_for(obj, create=False)
+                    if overlay is not None:
+                        overlay.set_hovered(False)
+            elif etype == QEvent.Type.MouseButtonPress:
+                if event.button() == Qt.MouseButton.LeftButton and obj.isEnabled():
+                    overlay = self._overlay_for(obj, create=True)
+                    if overlay is not None:
+                        overlay.trigger_ripple(event.position())
+            elif etype == QEvent.Type.KeyPress:
+                if event.key() in (
+                    Qt.Key.Key_Space,
+                    Qt.Key.Key_Return,
+                    Qt.Key.Key_Enter,
+                ) and obj.isEnabled():
+                    overlay = self._overlay_for(obj, create=True)
+                    if overlay is not None:
+                        overlay.trigger_ripple(None)
+            elif etype == QEvent.Type.Show:
+                overlay = self._overlay_for(obj, create=False)
+                if overlay is not None and overlay._is_active():
+                    overlay._ensure_visible()
+            elif etype == QEvent.Type.Resize:
+                overlay = self._overlay_for(obj, create=False)
+                if overlay is not None:
+                    overlay.setGeometry(obj.rect())
+            elif etype == QEvent.Type.Hide:
+                self._hovered.discard(bid)
+                overlay = self._overlay_for(obj, create=False)
+                if overlay is not None:
+                    overlay.stop_all()
+            elif etype == QEvent.Type.EnabledChange:
+                self._sync_cursor(obj)
+                if not obj.isEnabled():
+                    self._hovered.discard(bid)
+                    overlay = self._overlay_for(obj, create=False)
+                    if overlay is not None:
+                        overlay.stop_all()
+        elif isinstance(obj, (QCheckBox, QSlider)) and etype == QEvent.Type.EnabledChange:
+            self._sync_cursor(obj)
+        return False
 
 
 def _make_card() -> QFrame:
@@ -775,14 +1337,9 @@ def _make_section_title(text: str) -> QLabel:
 def _make_info_btn(tooltip: str, on_click) -> QPushButton:
     """Create a subtle circular info button."""
     btn = QPushButton("i")
+    btn.setObjectName("infoBtn")
     btn.setFixedSize(24, 24)
     btn.setToolTip(tooltip)
-    btn.setStyleSheet(
-        "QPushButton { border-radius: 12px; padding: 0px; font-weight: 700; "
-        "font-size: 12px; background-color: #232730; border: 1px solid #353b48; color: #9ca3af; }"
-        "QPushButton:hover { background-color: #2c313d; color: #f3f4f6; border-color: #4c8ed9; } "
-        "QPushButton:pressed { background-color: #1e222a; color: #ffffff; border-color: #4c8ed9; }"
-    )
     btn.clicked.connect(on_click)
     return btn
 
@@ -1101,6 +1658,8 @@ class BlzGuideDialog(QDialog):
 
         # Give word-wrapped descriptions enough initial height. With a zero
         # height, Qt can show the guide at minimumSizeHint and clip the text.
+        self._feedback = ButtonFeedbackController(self)
+        self._feedback.attach(self)
         self.resize(560, self.sizeHint().height())
 
     def _track_translation(self, widget, key: str):
@@ -1242,6 +1801,8 @@ class MissingCursorImportDialog(QDialog):
         btn_row.addWidget(btn_close)
         layout.addLayout(btn_row)
         # Recalculate after hiding the log so the first shown dialog is not clipped.
+        self._feedback = ButtonFeedbackController(self)
+        self._feedback.attach(self)
         layout.activate()
         self.adjustSize()
         self._fit_sample_link()
@@ -1373,6 +1934,8 @@ class Win2xcurSetupDialog(QDialog):
         btn_row.addWidget(self.continue_btn)
         layout.addLayout(btn_row)
 
+        self._feedback = ButtonFeedbackController(self)
+        self._feedback.attach(self)
         self._update_commands(self.distro_combo.currentIndex())
 
     @staticmethod
@@ -1392,6 +1955,8 @@ class Win2xcurSetupDialog(QDialog):
     def _copy(self, edit: QPlainTextEdit) -> None:
         QApplication.clipboard().setText(edit.toPlainText())
         self.status_lbl.setText(self.i18n.tr("win2xcur_copied"))
+        btn = self.copy1_btn if edit is self.step1_edit else self.copy2_btn
+        self._feedback.pulse(btn, "success")
 
     def _accept_path(self, path: Path, status_key: str) -> None:
         self.win2xcur_path = path
@@ -1419,12 +1984,14 @@ class Win2xcurSetupDialog(QDialog):
         found = find_win2xcur()
         if found is not None:
             self._accept_path(found, "win2xcur_found")
+            self._feedback.pulse(self.recheck_btn, "success")
             return True
         self.win2xcur_path = None
         self.continue_btn.setEnabled(False)
         searched = ", ".join(["$PATH", *[str(p) for p in win2xcur_search_paths()]])
         self.status_lbl.setText(self.i18n.tr("win2xcur_not_found_yet", paths=searched))
         self.status_lbl.setStyleSheet("color: #d8b46c;")
+        self._feedback.pulse(self.recheck_btn, "info")
         return False
 
 
@@ -1905,6 +2472,8 @@ class CursorPreviewWidget(QFrame):
 
         self._anim_timer = QTimer(self)
         self._anim_timer.timeout.connect(self._advance_animation)
+        self._feedback = ButtonFeedbackController(self)
+        self._feedback.attach(self)
 
     def retranslate_ui(self) -> None:
         """Refresh preview controls and labels without rebuilding decoded frames."""
@@ -2054,6 +2623,8 @@ class CursorPreviewWidget(QFrame):
     def shutdown(self) -> None:
         """Stop timers/work before the owning window is destroyed."""
         self._suspended = True
+        if hasattr(self, "_feedback"):
+            self._feedback.stop_all()
         self.clear_preview()
         self._decode_pool.clear()
 
@@ -2231,6 +2802,7 @@ class CursorPreviewWidget(QFrame):
             source_index = self.source_selector.findData(target)
             if source_index >= 0:
                 self.source_selector.setCurrentIndex(source_index)
+                self._feedback.pulse(self.default_btn, "info")
 
     @staticmethod
     def _pixmap_for_tile(frame_img, xhot: int, yhot: int) -> tuple[QPixmap, int, int]:
@@ -2435,6 +3007,7 @@ class CursorPreviewWidget(QFrame):
         self._mappings.clear()
         if self._current_theme_path is not None:
             self.load_theme(self._current_theme_path, self._current_size)
+        self._feedback.pulse(self.restore_btn, "info")
         self.restoreRequested.emit()
 
     def _advance_animation(self) -> None:
@@ -2489,9 +3062,20 @@ class MainWindow(QMainWindow):
 
         self._background_tasks: list[_BackgroundTask] = []
         self._scan_running = False
+        self._toggle_sync_running = False
+        self._toggle_sync_revision = 0
         self._library_revision = 0
         self._pending_refresh_after = None
         self._pending_refresh_preview_force = False
+        self._button_feedback = ButtonFeedbackController(self)
+        self._toast_anim_group: QParallelAnimationGroup | None = None
+        self._page_fade_anim: QVariantAnimation | None = None
+        self._page_fade_widget: QWidget | None = None
+        self._pending_size_preview: tuple[Path, int, dict[str, str]] | None = None
+        self._size_preview_timer = QTimer(self)
+        self._size_preview_timer.setSingleShot(True)
+        self._size_preview_timer.setInterval(60)
+        self._size_preview_timer.timeout.connect(self._flush_size_preview)
         self._thumb_signals = _ThumbnailPrimeSignals(self)
         self._thumb_signals.primed.connect(self._on_thumbnail_primed)
         self._thumb_pool = QThreadPool(self)
@@ -2809,7 +3393,7 @@ class MainWindow(QMainWindow):
             self.btn_desktop_launcher.setText(self.tr_key(key))
 
         self.setWindowTitle(self.tr_key("app_name"))
-        self.hide_toast()
+        self.hide_toast(animated=False)
         if hasattr(self, "preview"):
             self.preview.retranslate_ui()
         guide = getattr(self, "_blz_guide_dialog", None)
@@ -2841,24 +3425,153 @@ class MainWindow(QMainWindow):
     def save_settings(self) -> None:
         save_settings_file(self.settings)
 
+    # --- Feedback Helpers ---
+    def _pulse_button(self, button: QPushButton | None, kind: str = "success") -> None:
+        if hasattr(self, "_button_feedback") and button is not None:
+            self._button_feedback.pulse(button, kind)
+
+    def _set_button_busy(self, button: QPushButton | None, busy: bool) -> None:
+        if hasattr(self, "_button_feedback") and button is not None:
+            self._button_feedback.set_busy(button, busy)
+
+    def _stop_toast_animation(self) -> None:
+        if self._toast_anim_group is not None:
+            group = self._toast_anim_group
+            self._toast_anim_group = None
+            group.stop()
+            group.deleteLater()
+        if hasattr(self, "toast_bar"):
+            self.toast_bar.setMaximumHeight(16777215)
+        if hasattr(self, "_toast_opacity"):
+            self._toast_opacity.setOpacity(1.0)
+
     # --- Toast / banner feedback ---
     def show_toast(self, message: str, kind: str = "success", timeout_ms: int = 4500) -> None:
         if not hasattr(self, "toast_bar"):
             self.statusBar().showMessage(message, timeout_ms)
             return
+        was_visible = self.toast_bar.isVisible()
+        self._stop_toast_animation()
         self.toast_bar.setProperty("kind", kind)
         self.toast_bar.style().unpolish(self.toast_bar)
         self.toast_bar.style().polish(self.toast_bar)
+        if hasattr(self, "toast_icon_lbl"):
+            icon_glyph = {"error": "!", "info": "i"}.get(kind, "\u2713")
+            self.toast_icon_lbl.setText(icon_glyph)
+            self.toast_icon_lbl.style().unpolish(self.toast_icon_lbl)
+            self.toast_icon_lbl.style().polish(self.toast_icon_lbl)
         self.toast_lbl.setText(message)
+        self.toast_bar.setMaximumHeight(16777215)
         self.toast_bar.setVisible(True)
+
+        if hasattr(self, "_toast_opacity") and self.isVisible():
+            group = QParallelAnimationGroup(self)
+            opacity_anim = QVariantAnimation(group)
+            if was_visible:
+                opacity_anim.setDuration(180)
+                opacity_anim.setStartValue(0.62)
+                opacity_anim.setEndValue(1.0)
+                opacity_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+                self._toast_opacity.setOpacity(0.62)
+            else:
+                if self.toast_bar.layout() is not None:
+                    self.toast_bar.layout().activate()
+                avail_w = max(220, self.width() - 32)
+                hfw = self.toast_bar.heightForWidth(avail_w)
+                target_h = max(36, self.toast_bar.sizeHint().height(), hfw if hfw > 0 else 0)
+                self.toast_bar.setMaximumHeight(0)
+                self._toast_opacity.setOpacity(0.0)
+                height_anim = QVariantAnimation(group)
+                height_anim.setDuration(190)
+                height_anim.setStartValue(0)
+                height_anim.setEndValue(target_h)
+                height_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+                height_anim.valueChanged.connect(
+                    lambda v: self.toast_bar.setMaximumHeight(max(0, int(v)))
+                )
+                group.addAnimation(height_anim)
+
+                opacity_anim.setDuration(180)
+                opacity_anim.setStartValue(0.0)
+                opacity_anim.setEndValue(1.0)
+                opacity_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+            opacity_anim.valueChanged.connect(
+                lambda v: self._toast_opacity.setOpacity(float(v))
+            )
+            group.addAnimation(opacity_anim)
+
+            def _on_reveal_done() -> None:
+                if self._toast_anim_group is group:
+                    self._toast_anim_group = None
+                self.toast_bar.setMaximumHeight(16777215)
+                self._toast_opacity.setOpacity(1.0)
+                group.deleteLater()
+
+            group.finished.connect(_on_reveal_done)
+            self._toast_anim_group = group
+            group.start()
+        elif hasattr(self, "_toast_opacity"):
+            self._toast_opacity.setOpacity(1.0)
+
         self._toast_timer.start(timeout_ms)
         self.statusBar().showMessage(message, timeout_ms)
 
-    def hide_toast(self) -> None:
-        if hasattr(self, "toast_bar"):
-            self.toast_bar.setVisible(False)
+    def hide_toast(self, *, animated: bool = False) -> None:
         if hasattr(self, "_toast_timer"):
             self._toast_timer.stop()
+        if not hasattr(self, "toast_bar"):
+            return
+        start_h = max(0, self.toast_bar.height())
+        start_op = float(self._toast_opacity.opacity()) if hasattr(self, "_toast_opacity") else 1.0
+        self._stop_toast_animation()
+        if (
+            not animated
+            or not self.isVisible()
+            or not self.toast_bar.isVisible()
+            or not hasattr(self, "_toast_opacity")
+        ):
+            self.toast_bar.setMaximumHeight(16777215)
+            self.toast_bar.setVisible(False)
+            if hasattr(self, "_toast_opacity"):
+                self._toast_opacity.setOpacity(1.0)
+            return
+
+        if start_h <= 0:
+            start_h = max(36, self.toast_bar.sizeHint().height())
+        group = QParallelAnimationGroup(self)
+
+        height_anim = QVariantAnimation(group)
+        height_anim.setDuration(160)
+        height_anim.setStartValue(start_h)
+        height_anim.setEndValue(0)
+        height_anim.setEasingCurve(QEasingCurve.Type.InCubic)
+        height_anim.valueChanged.connect(
+            lambda v: self.toast_bar.setMaximumHeight(max(0, int(v)))
+        )
+        group.addAnimation(height_anim)
+
+        opacity_anim = QVariantAnimation(group)
+        opacity_anim.setDuration(140)
+        opacity_anim.setStartValue(start_op)
+        opacity_anim.setEndValue(0.0)
+        opacity_anim.setEasingCurve(QEasingCurve.Type.InQuad)
+        opacity_anim.valueChanged.connect(
+            lambda v: self._toast_opacity.setOpacity(float(v))
+        )
+        group.addAnimation(opacity_anim)
+
+        def _on_hide_done() -> None:
+            if self._toast_anim_group is group:
+                self._toast_anim_group = None
+            self.toast_bar.setVisible(False)
+            self.toast_bar.setMaximumHeight(16777215)
+            self._toast_opacity.setOpacity(1.0)
+            group.deleteLater()
+
+        group.finished.connect(_on_hide_done)
+        self._toast_anim_group = group
+        group.start()
 
     def _set_label_if_changed(self, label, text: str) -> None:
         """Avoid relayout when the label already has the requested text."""
@@ -3144,6 +3857,10 @@ class MainWindow(QMainWindow):
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
+        self._stop_toast_animation()
+        self._stop_page_fade()
+        if hasattr(self, "_button_feedback"):
+            self._button_feedback.stop_all()
         if hasattr(self, "countdown_ticker") and self.countdown_ticker.isActive():
             # Hidden (tray/background): tick lazily to save CPU/battery.
             self.countdown_ticker.setInterval(5000)
@@ -3337,6 +4054,9 @@ class MainWindow(QMainWindow):
         toast_layout = QHBoxLayout(self.toast_bar)
         toast_layout.setContentsMargins(6, 4, 6, 4)
         toast_layout.setSpacing(6)
+        self.toast_icon_lbl = QLabel("\u2713")
+        self.toast_icon_lbl.setObjectName("toastIcon")
+        self.toast_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.toast_lbl = QLabel("")
         self.toast_lbl.setObjectName("toastText")
         self.toast_lbl.setWordWrap(True)
@@ -3344,13 +4064,17 @@ class MainWindow(QMainWindow):
         self.toast_close_btn.setObjectName("toastCloseBtn")
         self._bind_translation(self.toast_close_btn, "close", setter="setToolTip")
         self.toast_close_btn.setToolTip(self.tr_key("close"))
-        self.toast_close_btn.clicked.connect(self.hide_toast)
+        self.toast_close_btn.clicked.connect(lambda _c=False: self.hide_toast(animated=True))
+        toast_layout.addWidget(self.toast_icon_lbl, 0)
         toast_layout.addWidget(self.toast_lbl, 1)
         toast_layout.addWidget(self.toast_close_btn)
+        self._toast_opacity = QGraphicsOpacityEffect(self.toast_bar)
+        self._toast_opacity.setOpacity(1.0)
+        self.toast_bar.setGraphicsEffect(self._toast_opacity)
         self.toast_bar.setVisible(False)
         self._toast_timer = QTimer(self)
         self._toast_timer.setSingleShot(True)
-        self._toast_timer.timeout.connect(self.hide_toast)
+        self._toast_timer.timeout.connect(lambda: self.hide_toast(animated=True))
         root_vbox.addWidget(self.toast_bar)
 
         self.pages = QStackedWidget()
@@ -3447,6 +4171,7 @@ class MainWindow(QMainWindow):
 
         btn_refresh = self._translated_button("btn_refresh")
         btn_refresh.clicked.connect(self.refresh)
+        self.btn_refresh = btn_refresh
 
         btn_pool = self._translated_button("btn_pool_menu")
         pool_menu = QMenu(btn_pool)
@@ -3513,28 +4238,28 @@ class MainWindow(QMainWindow):
         pack_actions.setContentsMargins(0, 10, 0, 0)
         self._pack_actions_layout = pack_actions
         self.btn_open_dir = self._translated_button("btn_open_dir")
-        self.btn_open_dir.setStyleSheet("padding: 7px 13px; font-size: 12px;")
+        self.btn_open_dir.setProperty("btnSize", "sm")
         self.btn_open_dir.clicked.connect(self.open_selected_folder)
 
         self.btn_mixed_random = self._translated_button("btn_mixed_random")
         self.btn_mixed_random.setObjectName("accentGhostBtn")
-        self.btn_mixed_random.setStyleSheet("padding: 7px 13px; font-size: 12px;")
+        self.btn_mixed_random.setProperty("btnSize", "sm")
         self.btn_mixed_random.setToolTip(self.tr_key("mixed_pack_hint"))
         self._bind_translation(self.btn_mixed_random, "mixed_pack_hint", setter="setToolTip")
         self.btn_mixed_random.clicked.connect(self.randomize_mixed)
         self.btn_mixed_random.setVisible(False)
 
         self.btn_rename = self._translated_button("btn_rename")
-        self.btn_rename.setStyleSheet("padding: 7px 13px; font-size: 12px;")
+        self.btn_rename.setProperty("btnSize", "sm")
         self.btn_rename.clicked.connect(self.rename_pack)
 
         self.btn_export = self._translated_button("btn_export")
-        self.btn_export.setStyleSheet("padding: 7px 13px; font-size: 12px;")
+        self.btn_export.setProperty("btnSize", "sm")
         self.btn_export.clicked.connect(self.export_pack)
 
         self.btn_delete = self._translated_button("btn_delete")
         self.btn_delete.setObjectName("dangerBtn")
-        self.btn_delete.setStyleSheet("padding: 7px 13px; font-size: 12px;")
+        self.btn_delete.setProperty("btnSize", "sm")
         self.btn_delete.clicked.connect(self.delete_pack)
 
         for b in (self.btn_mixed_random, self.btn_open_dir, self.btn_rename, self.btn_export, self.btn_delete):
@@ -3599,8 +4324,8 @@ class MainWindow(QMainWindow):
         preset_row.addStretch()
 
         self.btn_apply_size = self._translated_button("btn_apply_size")
-        self.btn_apply_size.setStyleSheet("padding: 7px 14px; font-size: 12px;")
-        self.btn_apply_size.clicked.connect(self._apply_current_size_now)
+        self.btn_apply_size.setProperty("btnSize", "sm")
+        self.btn_apply_size.clicked.connect(lambda _c=False: self._apply_current_size_now(notify=True))
         preset_row.addWidget(self.btn_apply_size)
         size_vbox.addLayout(preset_row)
 
@@ -3771,8 +4496,9 @@ class MainWindow(QMainWindow):
         self.bag_status_lbl = QLabel("Shuffle Bag: \u2014")
         self.bag_status_lbl.setObjectName("mutedText")
         btn_reset_bag = self._translated_button("btn_reset_bag")
-        btn_reset_bag.setStyleSheet("padding: 5px 12px; font-size: 12px;")
+        btn_reset_bag.setProperty("btnSize", "xs")
         btn_reset_bag.clicked.connect(self._reset_shuffle_bag)
+        self.btn_reset_bag = btn_reset_bag
         bag_row.addWidget(self.bag_status_lbl, 1)
         bag_row.addWidget(btn_reset_bag)
 
@@ -4022,13 +4748,85 @@ class MainWindow(QMainWindow):
         self._update_status_indicator()
         self.view_group.idClicked.connect(self._on_view_switched)
         self._update_compact_density()
+        self._button_feedback.attach(self)
+
+    def _stop_page_fade(self) -> None:
+        if self._page_fade_anim is not None:
+            self._page_fade_anim.stop()
+            self._page_fade_anim.deleteLater()
+            self._page_fade_anim = None
+        if self._page_fade_widget is not None:
+            try:
+                self._page_fade_widget.setGraphicsEffect(None)
+            except RuntimeError:
+                pass
+            self._page_fade_widget = None
+
+    def _animate_page_enter(self, page: QWidget | None) -> None:
+        self._stop_page_fade()
+        if page is None or not self.isVisible():
+            return
+        effect = QGraphicsOpacityEffect(page)
+        effect.setOpacity(0.72)
+        page.setGraphicsEffect(effect)
+        anim = QVariantAnimation(self)
+        anim.setDuration(140)
+        anim.setStartValue(0.72)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+        def _on_fade_value(v) -> None:
+            if self._page_fade_anim is not anim:
+                return
+            try:
+                effect.setOpacity(float(v))
+            except RuntimeError:
+                pass
+
+        anim.valueChanged.connect(_on_fade_value)
+
+        def _cleanup() -> None:
+            if self._page_fade_anim is anim:
+                self._page_fade_anim = None
+            if self._page_fade_widget is page:
+                try:
+                    page.setGraphicsEffect(None)
+                except RuntimeError:
+                    pass
+                self._page_fade_widget = None
+            anim.deleteLater()
+
+        anim.finished.connect(_cleanup)
+        self._page_fade_anim = anim
+        self._page_fade_widget = page
+        anim.start()
 
     def _on_view_switched(self, idx: int) -> None:
+        previous_idx = self.pages.currentIndex()
         self.pages.setCurrentIndex(idx)
-        self._sync_system_toggles()
+        if idx != previous_idx:
+            self._animate_page_enter(self.pages.widget(idx))
+        # Only Automation displays system integration toggles; run subprocess
+        # probes off-thread so tab clicks never stall the UI.
+        if idx == 1:
+            self._sync_system_toggles_async()
 
     # --- 2-Way System Toggle Sync & Handlers ---
+    def _apply_local_toggles(self) -> None:
+        self._syncing_toggles = True
+        try:
+            self.autostart_toggle.setChecked(is_autostart_enabled())
+            if not IS_FLATPAK:
+                installed = is_desktop_launcher_installed()
+                self.btn_desktop_launcher.setText(
+                    self.tr_key("btn_remove_desktop") if installed else self.tr_key("btn_install_desktop")
+                )
+        finally:
+            self._syncing_toggles = False
+        self._update_status_indicator()
+
     def _sync_system_toggles(self) -> None:
+        self._toggle_sync_revision += 1
         self._syncing_toggles = True
         try:
             self.autostart_toggle.setChecked(is_autostart_enabled())
@@ -4043,6 +4841,48 @@ class MainWindow(QMainWindow):
         finally:
             self._syncing_toggles = False
         self._update_status_indicator()
+
+    def _sync_system_toggles_async(self) -> None:
+        self._apply_local_toggles()
+        if self._toggle_sync_running or getattr(self, "_quitting", False):
+            return
+        self._toggle_sync_running = True
+        revision = self._toggle_sync_revision
+        check_flatpak = is_flatpak_override_supported()
+
+        def _probe(_progress):
+            return (
+                is_gnome_shortcut_registered(),
+                is_flatpak_cursor_override_enabled() if check_flatpak else None,
+            )
+
+        task = _BackgroundTask(_probe, self)
+        self._background_tasks.append(task)
+
+        def _finish(result=None) -> None:
+            self._toggle_sync_running = False
+            if task in self._background_tasks:
+                self._background_tasks.remove(task)
+            if (
+                result is None
+                or getattr(self, "_quitting", False)
+                or revision != self._toggle_sync_revision
+            ):
+                return
+            shortcut_on, flatpak_on = result
+            self._syncing_toggles = True
+            try:
+                self.gnome_shortcut_toggle.setChecked(bool(shortcut_on))
+                if flatpak_on is not None:
+                    self.flatpak_override_toggle.setChecked(bool(flatpak_on))
+            finally:
+                self._syncing_toggles = False
+            self._update_status_indicator()
+
+        task.succeeded.connect(_finish)
+        task.failed.connect(lambda _msg: _finish(None))
+        task.cancelled.connect(lambda: _finish(None))
+        task.start()
 
     def _on_autostart_toggled(self, checked: bool) -> None:
         if self._syncing_toggles:
@@ -4180,25 +5020,60 @@ class MainWindow(QMainWindow):
     def _select_preset_size(self, px: int) -> None:
         self.size.setValue(px)
         self._sync_preset_buttons(px)
+        btn = self._preset_buttons.get(px)
         if self.settings.get("instant_size_apply", True):
-            self._apply_current_size_now()
+            self._apply_current_size_now(notify=True, trigger_button=btn)
+        else:
+            self._pulse_button(btn, "info")
+
+    def _flush_size_preview(self) -> None:
+        pending = self._pending_size_preview
+        self._pending_size_preview = None
+        if pending is None or getattr(self, "_quitting", False):
+            return
+        theme_path, px, mappings = pending
+        self.preview.load_theme(theme_path, px, mappings)
 
     def _on_size_changed(self, value: int) -> None:
         self.size_title_lbl.setText(self._format_size_title(value))
         self._sync_preset_buttons(value)
         t = self.selected()
-        if t:
-            self.preview.load_theme(Path(t["path"]), value, self._cursor_mappings_for(t["id"]))
+        if not t:
+            return
+        payload = (Path(t["path"]), value, self._cursor_mappings_for(t["id"]))
+        if self.size.isSliderDown():
+            # Coalesce rapid drag steps so the decode pool stays responsive.
+            self._pending_size_preview = payload
+            self._size_preview_timer.start()
+        else:
+            self._size_preview_timer.stop()
+            self._pending_size_preview = None
+            self.preview.load_theme(*payload)
 
     def _on_size_released(self) -> None:
+        if self._pending_size_preview is not None:
+            self._size_preview_timer.stop()
+            self._flush_size_preview()
         if self.settings.get("instant_size_apply", True):
             self._apply_current_size_now()
 
-    def _apply_current_size_now(self) -> None:
+    def _apply_current_size_now(
+        self,
+        *_args,
+        notify: bool = False,
+        trigger_button: QPushButton | None = None,
+    ) -> None:
+        px = self.size.value()
+        pulse_target = trigger_button or getattr(self, "btn_apply_size", None)
         if getattr(self, "_default_mode", False):
-            self.settings["size"] = self.size.value()
+            self.settings["size"] = px
             self.save_settings()
             self._update_status_indicator()
+            self._pulse_button(pulse_target, "info")
+            if notify:
+                self.show_toast(
+                    self.tr_key("toast_size_applied", size=px), kind="info", timeout_ms=2500
+                )
             return
         target_id = self.current_id
         if not target_id:
@@ -4211,15 +5086,27 @@ class MainWindow(QMainWindow):
                 if target_id == self.current_id
                 else ""
             )
-            self._apply_by_id(
+            ok = self._apply_by_id(
                 target_id,
                 show_dialog=False,
                 custom_base_id=custom_base_id,
             )
+            self._pulse_button(pulse_target, "success" if ok else "error")
+            if trigger_button is not None and trigger_button is not getattr(self, "btn_apply_size", None):
+                self._pulse_button(getattr(self, "btn_apply_size", None), "success" if ok else "error")
+            if ok and notify:
+                self.show_toast(
+                    self.tr_key("toast_size_applied", size=px), kind="success", timeout_ms=2500
+                )
         else:
-            self.settings["size"] = self.size.value()
+            self.settings["size"] = px
             self.save_settings()
             self._update_status_indicator()
+            self._pulse_button(pulse_target, "success")
+            if notify:
+                self.show_toast(
+                    self.tr_key("toast_size_applied", size=px), kind="success", timeout_ms=2500
+                )
 
     def _format_countdown_short(self) -> str:
         if not self.timer.isActive() or self._next_random_ts <= 0:
@@ -4328,6 +5215,7 @@ class MainWindow(QMainWindow):
         self.settings["shuffle_click_counter"] = 0
         self.save_settings()
         self._update_status_indicator()
+        self._pulse_button(getattr(self, "btn_reset_bag", None), "info")
         self.show_toast(self.tr_key("toast_bag_reshuffled"), kind="info", timeout_ms=3000)
 
     # --- Pinned roles: one fixed pack per cursor function ---
@@ -4563,6 +5451,13 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def _shutdown_preview_workers(self) -> None:
+        self._stop_toast_animation()
+        self._stop_page_fade()
+        if hasattr(self, "_size_preview_timer"):
+            self._size_preview_timer.stop()
+            self._pending_size_preview = None
+        if hasattr(self, "_button_feedback"):
+            self._button_feedback.stop_all()
         if hasattr(self, "preview"):
             self.preview.shutdown()
         if hasattr(self, "_thumb_pool"):
@@ -4624,6 +5519,7 @@ class MainWindow(QMainWindow):
         self._scan_running = True
         self._pending_refresh_after = after
         self._pending_refresh_preview_force = preview_force
+        self._set_button_busy(getattr(self, "btn_refresh", None), True)
         if hasattr(self, "status_left_lbl"):
             self._set_label_if_changed(self.status_left_lbl, self.tr_key("status_scanning"))
         scan_revision = self._library_revision
@@ -4632,6 +5528,8 @@ class MainWindow(QMainWindow):
 
         def _done(themes) -> None:
             self._scan_running = False
+            self._set_button_busy(getattr(self, "btn_refresh", None), False)
+            self._pulse_button(getattr(self, "btn_refresh", None), "success")
             callback, self._pending_refresh_after = self._pending_refresh_after, None
             force, self._pending_refresh_preview_force = (
                 self._pending_refresh_preview_force, False
@@ -4658,6 +5556,9 @@ class MainWindow(QMainWindow):
 
         def _failed(message: str) -> None:
             self._scan_running = False
+            self._set_button_busy(getattr(self, "btn_refresh", None), False)
+            if message != "cancelled":
+                self._pulse_button(getattr(self, "btn_refresh", None), "error")
             self._pending_refresh_after = None
             self._pending_refresh_preview_force = False
             if task in self._background_tasks:
@@ -5179,12 +6080,14 @@ class MainWindow(QMainWindow):
 
         if not _ok or errors:
             detail = "\n".join(errors[:5]) or self.tr_key("default_reset_unknown_error")
+            self._pulse_button(getattr(self, "default_cursor_btn", None), "error")
             self.show_toast(
                 self.tr_key("toast_default_failed", detail=detail),
                 kind="error",
                 timeout_ms=7000,
             )
             return False
+        self._pulse_button(getattr(self, "default_cursor_btn", None), "success")
         self.show_toast(self.tr_key("toast_default_applied"), kind="success", timeout_ms=7000)
         return True
 
@@ -5275,14 +6178,16 @@ class MainWindow(QMainWindow):
                     USER_THEMES,
                     CONFIG_DIR / "cursor-originals",
                 )
-                self._apply_by_id(
+                ok = self._apply_by_id(
                     custom_id,
                     show_dialog=True,
                     custom_base_id=t["id"],
                 )
             else:
-                self._apply_by_id(t["id"], show_dialog=True)
+                ok = self._apply_by_id(t["id"], show_dialog=True)
+            self._pulse_button(getattr(self, "apply_btn", None), "success" if ok else "error")
         except Exception as exc:
+            self._pulse_button(getattr(self, "apply_btn", None), "error")
             self.show_toast(
                 f"{self.tr_key('theme_apply_failed')}: {exc}",
                 kind="error",
@@ -5318,9 +6223,11 @@ class MainWindow(QMainWindow):
         draw, while explicit role pins continue to take precedence.
         """
         if self._default_mode and not allow_default_exit:
+            self._pulse_button(getattr(self, "btn_mixed_random", None), "info")
             self.show_toast(self.tr_key("toast_default_mode_active"), kind="info")
             return False
         if not self.themes:
+            self._pulse_button(getattr(self, "btn_mixed_random", None), "info")
             self.show_toast(self.tr_key("shuffle_pool_empty"), kind="info")
             return False
         old_mixed_paths = [
@@ -5362,6 +6269,7 @@ class MainWindow(QMainWindow):
             )
         except (OSError, ValueError) as exc:
             self.save_settings()
+            self._pulse_button(getattr(self, "btn_mixed_random", None), "error")
             self.show_toast(str(exc), kind="error")
             return False
 
@@ -5372,10 +6280,12 @@ class MainWindow(QMainWindow):
         if not self._apply_by_id(
             mixed_id, show_dialog=False, custom_base_id=base_id, defer_preview=True
         ):
+            self._pulse_button(getattr(self, "btn_mixed_random", None), "error")
             return False
         self.save_settings()
         self._refresh_mixed_after_rotation(mixed_id, _mixed_path, old_mixed_paths)
         self._update_status_indicator()
+        self._pulse_button(getattr(self, "btn_mixed_random", None), "success")
         self.show_toast(self.tr_key("toast_mixed_shuffled"), kind="success", timeout_ms=3500)
         return True
 
@@ -5398,12 +6308,23 @@ class MainWindow(QMainWindow):
         if trigger is None:
             trigger = "manual" if manual_trigger else "timer"
         is_manual = trigger == "manual"
+        sender = self.sender() if is_manual else None
+        if sender is getattr(self, "header_random_btn", None):
+            feedback_btn = sender
+        elif is_manual:
+            btn_rand = getattr(self, "random_btn", None)
+            btn_hdr = getattr(self, "header_random_btn", None)
+            feedback_btn = btn_rand if (btn_rand is not None and btn_rand.isVisible()) else btn_hdr
+        else:
+            feedback_btn = None
         if getattr(self, "_default_mode", False):
             if is_manual:
+                self._pulse_button(feedback_btn, "info")
                 self.show_toast(self.tr_key("toast_default_mode_active"), kind="info")
             return False
         if not self.themes:
             if is_manual:
+                self._pulse_button(feedback_btn, "info")
                 self.show_toast(self.tr_key("shuffle_pool_empty"), kind="info")
             return False
 
@@ -5416,6 +6337,7 @@ class MainWindow(QMainWindow):
             self.save_settings()
             self._update_status_indicator()
             if is_manual:
+                self._pulse_button(feedback_btn, "info")
                 self.show_toast(self.tr_key("shuffle_pool_empty"), kind="info")
             return False
 
@@ -5425,6 +6347,7 @@ class MainWindow(QMainWindow):
             self._update_status_indicator()
             self._on_triggers_changed()
             if plan["reason"] == "counted" and is_manual:
+                self._pulse_button(feedback_btn, "info")
                 self.show_toast(
                     self.tr_key(
                         "toast_shuffle_counted",
@@ -5456,6 +6379,7 @@ class MainWindow(QMainWindow):
                 )
             except (OSError, ValueError) as exc:
                 self.save_settings()
+                self._pulse_button(feedback_btn, "error")
                 self.show_toast(str(exc), kind="error")
                 return False
             self.settings["per_role_last_assignments"] = dict(assignments)
@@ -5465,6 +6389,7 @@ class MainWindow(QMainWindow):
             if not self._apply_by_id(
                 mixed_id, show_dialog=False, custom_base_id=base_id, defer_preview=True
             ):
+                self._pulse_button(feedback_btn, "error")
                 return False
             self._refresh_mixed_after_rotation(mixed_id, _mixed_path, old_mixed_paths)
             choice_name = mixed_id
@@ -5473,6 +6398,7 @@ class MainWindow(QMainWindow):
             if not choice:
                 self.save_settings()
                 if is_manual:
+                    self._pulse_button(feedback_btn, "info")
                     self.show_toast(self.tr_key("shuffle_pool_empty"), kind="info")
                 return False
             record_shuffle_outcome(self.settings, choice["id"])
@@ -5489,6 +6415,7 @@ class MainWindow(QMainWindow):
         self._update_status_indicator()
         self._on_triggers_changed()
         if is_manual:
+            self._pulse_button(feedback_btn, "success")
             self.show_toast(
                 self.tr_key("toast_shuffled", name=choice_name), kind="success", timeout_ms=3500
             )
@@ -5567,6 +6494,7 @@ class MainWindow(QMainWindow):
         msg = self.tr_key("msg_saved_body")
         if language_changed:
             msg += "\n" + self.tr_key("msg_language_applied")
+        self._pulse_button(getattr(self, "save_btn", None), "success")
         self.show_toast(f"{self.tr_key('msg_saved_title')}: {msg}", kind="success")
 
     # --- Import / Rename / Delete / Export ---
