@@ -375,7 +375,7 @@ class UiRegressionTests(unittest.TestCase):
                 mixed_item = window.list.item(0)
                 self.assertEqual(
                     mixed_item.data(Qt.ItemDataRole.UserRole + 11),
-                    translator.tr("summary_count", count=0),
+                    translator.tr("mixed_pack_subtitle"),
                 )
                 self.assertIn(translator.tr("tag_mixed"), mixed_item.toolTip())
                 self.assertNotIn("App feature", mixed_item.toolTip())

@@ -4393,6 +4393,9 @@ class MainWindow(QMainWindow):
         hint_lbl = self._translated_label("lbl_triggers_hint")
         hint_lbl.setObjectName("mutedText")
         hint_lbl.setWordWrap(True)
+        per_role_hint_lbl = self._translated_label("trig_per_role_hint")
+        per_role_hint_lbl.setObjectName("mutedText")
+        per_role_hint_lbl.setWordWrap(True)
 
         interval_row = QHBoxLayout()
         interval_row.setSpacing(12)
@@ -4525,6 +4528,7 @@ class MainWindow(QMainWindow):
         f_rand.addRow(_trig_row("schedule", "trig_schedule"))
         self._add_translated_form_row(f_rand, "lbl_schedule_times", schedule_row)
         f_rand.addRow(_trig_row("per_role", "trig_per_role"))
+        f_rand.addRow(per_role_hint_lbl)
         self._add_translated_form_row(f_rand, "lbl_per_role_percent", per_role_row)
         f_rand.addRow(self.per_role_avoid_check)
         idle_chk = _trig_row("idle", "trig_idle")
@@ -5784,7 +5788,7 @@ class MainWindow(QMainWindow):
             item.setData(
                 Qt.ItemDataRole.UserRole + 11,
                 self.tr_key(
-                    "summary_count" if is_mixed else "summary_short",
+                    "mixed_pack_subtitle" if is_mixed else "summary_short",
                     kind=source_label,
                     count=t["count"],
                 ),
@@ -5985,10 +5989,8 @@ class MainWindow(QMainWindow):
         kind = self.tr_key("tag_mixed") if is_mixed else (
             self.tr_key("kind_user") if t["user"] else self.tr_key("kind_system")
         )
-        if is_mixed and is_virtual:
+        if is_mixed:
             details = self.tr_key("mixed_pack_hint")
-        elif is_mixed:
-            details = self.tr_key("summary_count", count=t["count"])
         else:
             details = self.tr_key("summary_short", kind=kind, count=t["count"])
         missing_roles = [str(role) for role in (t.get("missing_roles") or [])]

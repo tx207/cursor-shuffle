@@ -66,6 +66,16 @@ class TranslationParityTests(unittest.TestCase):
                     mapping["mixed_pack_hint"],
                     f"{language}: mixed_pack_hint no longer mentions the separate mode",
                 )
+                self.assertIn(
+                    mode,
+                    mapping["mixed_pack_subtitle"],
+                    f"{language}: Mixed pack subtitle no longer names the Automation mode",
+                )
+                self.assertIn(
+                    mapping["mixed_pack_name"],
+                    mapping["trig_per_role_hint"],
+                    f"{language}: Automation hint no longer points to the Mixed pack",
+                )
 
     def test_every_key_used_in_source_exists(self) -> None:
         used: dict[str, set[str]] = {}
