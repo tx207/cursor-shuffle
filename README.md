@@ -108,7 +108,7 @@ Automation separates **when** a switch happens from **what** changes:
 - **Click-driven cursor preview:** a single click applies one application-wide override cursor (animated frames keep playing) and, on Linux, a temporary desktop theme so the pointer changes outside the window too. One more click, Esc, closing the window, or quitting puts the previous cursor theme back — the throwaway theme lives in `~/.local/share/icons/CursorShufflePreview-*`, never appears in the library, and is cleaned up on the next launch if a crash ever leaves it behind.
 - **Portable ZIP backup & restore** storing a manifest, imported themes, and settings. *(Backups preserve each OS's stored format and do not convert between Windows and Linux.)*
 - **Bilingual UI:** Full English (`en`) and Vietnamese (`vi`) translations.
-- **Dark / Light appearance:** Switch between the dark and light interface in **Automation ▸ Window & Interface ▸ Appearance** (or the quick sun/moon button in the header). Choose **System default** to follow the OS colour scheme; the choice is saved with your settings and included in backups.
+- **Dark / Light / Corporate / Retro appearance:** Switch between the dark, light, Corporate Clean and Retro Vintage interfaces with the icon group in the header or at the top of the **Automation** page. Corporate Clean is a restrained business look — corporate blue (`#1e40af`) on a pale slate ground (`#f8fafc`) with white cards, 12px card radii and an Action Blue (`#3b82f6`) focus border, plus emulated elevation: animated card/button shadows, a 2px hover lift (active press scales primary buttons to 98%) and an offset focus ring. Retro Vintage is sepia (`#8b4513`) on cream paper (`#f5e6d3`) with 2px brown borders, 4px radii, serif headings and no motion at all — nothing lifts, scales or transitions quickly. Choose **System default** to follow the OS colour scheme; the choice is saved with your settings and included in backups.
 
 ---
 
@@ -240,6 +240,9 @@ Yes. Import the ZIP, folder, or individual files; Cursor Shuffle converts them t
 **Does it require admin rights on Windows?**
 No. Use `Cursor_Shuffle_Portable_<version>_x64.zip` or the per-user installer (`%LOCALAPPDATA%\Cursor Shuffle`).
 
+**How do I uninstall and get the OS default cursor back?**
+On Windows the installer asks first and restores the Windows Default cursor scheme automatically as part of uninstalling (silent `/S` uninstalls do the same, without asking); choose *No* only if you want to keep the current custom cursor. The uninstaller can also be launched any time from the **Uninstall Cursor Shuffle** button on the About page (installer installs only). Saved settings and imported themes are kept by the Windows uninstaller, so a reinstall picks up where you left off. On Linux (AppImage/source) and Windows Portable there is no uninstaller, so click **System Default** — or run `cursor-shuffle --default` once — *before* deleting the app files, otherwise the last applied theme stays active; settings/themes live in `%APPDATA%\cursor-shuffle` / `~/.config/cursor-shuffle` and can be deleted manually for a factory reset.
+
 **Can I restore a backup ZIP across Windows and Linux?**
 No. Backups preserve each OS's stored format and do not convert between `.cur`/`.ani` and Xcursor. To reuse a Windows pack on Linux, import the original `.cur`/`.ani` pack directly.
 
@@ -295,7 +298,7 @@ cursor_shuffle/
 │   ├── main_window.py      MainWindow: state, shuffling, view glue
 │   ├── tokens.py           palettes, spacing, control sizes
 │   ├── icons.py            inline SVG icon set (cached)
-│   ├── stylesheet.py       generated QSS per appearance (dark/light)
+│   ├── stylesheet.py       generated QSS per appearance (dark/light/corporate/retro)
 │   ├── widgets.py          shared cards, pills, buttons, feedback
 │   ├── deps.py             patchable collaborator resolver
 │   ├── state.py            UiState snapshot + pure text builders

@@ -27,7 +27,7 @@ def main() -> int:
     if not svg_path.is_file():
         parser.error(f"SVG icon not found: {svg_path}")
 
-    app = QGuiApplication.instance() or QGuiApplication([])
+    _app = QGuiApplication.instance() or QGuiApplication([])
     renderer = QSvgRenderer(str(svg_path))
     if not renderer.isValid():
         parser.error(f"Invalid SVG icon: {svg_path}")

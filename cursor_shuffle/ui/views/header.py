@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from ... import APP_NAME
+from ...randomizer import sanitize_appearance
 from .. import tokens
 from ..icons import icon as svg_icon
 from ..icons import pixmap as svg_pixmap
@@ -75,19 +76,52 @@ class HeaderView(QFrame):
         row.addWidget(switcher)
         row.addStretch(1)
 
-        # One-click appearance toggle (dark <-> light).  The full Dark/Light/
-        # System switch lives in Automation ▸ Window & Interface.
-        self.appearance_btn = QPushButton()
-        self.appearance_btn.setObjectName("iconBtn")
-        self.appearance_btn.setFixedSize(32, 32)
-        self.appearance_btn.setIconSize(QSize(16, 16))
-        self.appearance_btn.setToolTip(window.tr_key("appearance_toggle_hint"))
-        window._bind_translation(
-            self.appearance_btn, "appearance_toggle_hint", setter="setToolTip"
-        )
-        self.appearance_btn.clicked.connect(window._on_header_appearance_toggle)
-        window.header_appearance_btn = self.appearance_btn
-        row.addWidget(self.appearance_btn)
+        # Appearance switcher: one icon per mode with the active mode
+        # checked, so the current look reads at a glance from any page.
+        # Mirrors the Automation segmented control; both stay in sync via
+        # MainWindow._update_appearance_buttons.
+        self.appearance_selector = QFrame()
+        self.appearance_selector.setObjectName("segmentedControl")
+        appearance_row = QHBoxLayout(self.appearance_selector)
+        appearance_row.setContentsMargins(3, 3, 3, 3)
+        appearance_row.setSpacing(2)
+        window._header_appearance_group = QButtonGroup(self.appearance_selector)
+        window._header_appearance_group.setExclusive(True)
+        window.header_appearance_buttons = {}
+        current_appearance = sanitize_appearance(window.settings.get("appearance", "dark"))
+        for idx, (value, icon_name, hint_key) in enumerate(
+            (
+                ("dark", "moon", "appearance_dark_hint"),
+                ("light", "sun", "appearance_light_hint"),
+                ("corporate", "briefcase", "appearance_corporate_hint"),
+                ("retro", "book", "appearance_retro_hint"),
+                ("system", "monitor", "appearance_system_hint"),
+            )
+        ):
+            btn = QPushButton()
+            btn.setObjectName("segBtn")
+            btn.setCheckable(True)
+            btn.setFixedSize(32, 32)
+            btn.setChecked(value == current_appearance)
+            btn.setIcon(
+                svg_icon(
+                    icon_name,
+                    pal.accent_fg if value == current_appearance else pal.text_secondary,
+                    16,
+                )
+            )
+            btn.setIconSize(QSize(16, 16))
+            btn.setProperty("_iconName", icon_name)
+            btn.setProperty("_appearanceValue", value)
+            btn.setToolTip(window.tr_key(hint_key))
+            window._bind_translation(btn, hint_key, setter="setToolTip")
+            btn.clicked.connect(
+                lambda _checked=False, mode=value: window._on_appearance_selected(mode)
+            )
+            window._header_appearance_group.addButton(btn, idx)
+            window.header_appearance_buttons[value] = btn
+            appearance_row.addWidget(btn)
+        row.addWidget(self.appearance_selector)
 
         self.active_badge = QLabel(f"{window.tr_key('active_prefix')}: —")
         self.active_badge.setObjectName("activeBadge")
@@ -99,7 +133,7 @@ class HeaderView(QFrame):
         hdr_rand.clicked.connect(window.randomize)
         window.header_random_btn = hdr_rand
         row.addWidget(hdr_rand)
-        self._refresh_appearance_button()
+        self._refresh_appearance_buttons()
 
     # --- Updates ----------------------------------------------------------
     def refresh_icons(self) -> None:
@@ -107,14 +141,15 @@ class HeaderView(QFrame):
         mark = self.findChild(QLabel, "brandMark")
         if mark is not None:
             mark.setPixmap(svg_pixmap("cursor", pal.accent, 20))
-        self._refresh_appearance_button()
+        self._refresh_appearance_buttons()
 
-    def _refresh_appearance_button(self) -> None:
-        """Show the icon for the appearance a click would switch *to*."""
+    def _refresh_appearance_buttons(self) -> None:
+        """Recolour header appearance glyphs; accent tint marks the active mode."""
         pal = tokens.palette()
-        target = "moon" if pal.mode == "light" else "sun"
-        self.appearance_btn.setIcon(svg_icon(target, pal.text_secondary, 16))
-        self.appearance_btn.setProperty("_iconName", target)
+        for btn in getattr(self._window, "header_appearance_buttons", {}).values():
+            icon_name = str(btn.property("_iconName") or "sun")
+            color = pal.accent_fg if btn.isChecked() else pal.text_secondary
+            btn.setIcon(svg_icon(icon_name, color, 16))
 
     def set_active_badge(self, text: str) -> None:
         if self.active_badge.text() != text:

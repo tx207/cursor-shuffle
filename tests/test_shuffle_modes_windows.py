@@ -57,6 +57,10 @@ from cursor_shuffle.ui import (  # noqa: E402
     Win2xcurSetupDialog,
 )
 from cursor_shuffle import windows_cursor as wc_module  # noqa: E402
+from cursor_shuffle.ui.views.about import (  # noqa: E402
+    launch_uninstaller,
+    windows_uninstall_executable,
+)
 from cursor_shuffle.windows_cursor import (  # noqa: E402
     WIN2XCUR_SETUP_COMMANDS,
     Win2xcurConversionError,
@@ -285,7 +289,9 @@ class TestShuffleTriggers(unittest.TestCase):
             self.assertEqual(len(set(draws)), 4, role)
 
     def test_pins_override_whole_theme_activation(self):
-        cfg = _settings(pinned_roles={"text": "t3"})
+        # Whole-theme path explicitly: with the per-role trigger enabled a
+        # manual shuffle would plan each role independently instead.
+        cfg = _settings(pinned_roles={"text": "t3"}, shuffle_triggers=["timer"])
         plan = plan_shuffle(_pool(), cfg, trigger="manual", rng=random.Random(5))
         self.assertTrue(plan["triggered"])
         assignments = plan["role_assignments"]
@@ -325,7 +331,7 @@ class TestShuffleTriggers(unittest.TestCase):
         self.assertEqual([c["severity"] for c in frequent if c["id"] == "too_frequent"], ["warn"])
         idle_timer = detect_conflicts(_settings(shuffle_triggers=["idle", "timer"]))
         self.assertIn("idle_timer", {c["id"] for c in idle_timer})
-        manual_only = detect_conflicts(_settings())
+        manual_only = detect_conflicts(_settings(shuffle_triggers=[]))
         self.assertIn("manual_only", {c["id"] for c in manual_only})
         clean = detect_conflicts(_settings(shuffle_triggers=["startup"]))
         self.assertEqual(clean, [])
@@ -1300,6 +1306,33 @@ class WindowsPackagingTests(unittest.TestCase):
                 f"Windows-mode startup import failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
             )
 
+
+class WindowsUninstallButtonTests(unittest.TestCase):
+    """The About page offers the installer uninstaller on Windows only."""
+
+    def test_windows_uninstall_executable_requires_sibling_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exe = root / "cursor-shuffle.exe"
+            exe.touch()
+            # No uninstall.exe beside the executable → no button.
+            self.assertIsNone(windows_uninstall_executable(exe))
+            uninstaller = root / "uninstall.exe"
+            uninstaller.touch()
+            self.assertEqual(windows_uninstall_executable(exe), uninstaller)
+
+    def test_launch_uninstaller_spawns_without_waiting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            uninstaller = Path(tmp) / "uninstall.exe"
+            uninstaller.touch()
+            with patch("cursor_shuffle.ui.views.about.subprocess.Popen") as popen:
+                self.assertTrue(launch_uninstaller(uninstaller))
+                popen.assert_called_once_with([str(uninstaller)])
+            with patch(
+                "cursor_shuffle.ui.views.about.subprocess.Popen",
+                side_effect=OSError("cannot start"),
+            ):
+                self.assertFalse(launch_uninstaller(uninstaller))
 
 if __name__ == "__main__":
     unittest.main()

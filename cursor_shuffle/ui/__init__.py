@@ -2,9 +2,10 @@
 
 The GUI is split into small modules:
 
-* :mod:`.tokens` — palette/design tokens, dark & light appearances
+* :mod:`.tokens` — palette/design tokens, dark, light & corporate appearances
 * :mod:`.icons` — inline SVG icon set rendered to pixmaps/icons
 * :mod:`.stylesheet` — generated QSS for the whole interface
+* :mod:`.elevation` — Corporate box-shadow / hover-lift / offset focus-ring emulation
 * :mod:`.widgets` — shared widgets and button feedback
 * :mod:`.library_list` — theme list widget and item delegate
 * :mod:`.preview` — cursor preview panel
@@ -95,11 +96,14 @@ from .preview import (  # noqa: F401 - patched by tests / used by dialogs
     CURSOR_FRIENDLY_NAMES,
     CURSOR_FRIENDLY_TRANSLATION_KEYS,
 )
+from .elevation import ElevationController, elevation_controller, sync_elevation  # noqa: F401
 from .stylesheet import (  # noqa: F401
     COMPACT_CURSOR_SHUFFLE_STYLESHEET,
+    CORPORATE_STYLESHEET,
     CURSOR_SHUFFLE_STYLESHEET,
     DARK_STYLESHEET,
     LIGHT_STYLESHEET,
+    RETRO_STYLESHEET,
     apply_appearance,
     apply_stylesheet,
     build_stylesheet,
@@ -132,22 +136,22 @@ __all__ = [
     "BLZ_DOWNLOAD_LINKS", "BLZ_KOFI_LINK_KEYS", "BLZ_KOFI_SHOP_URL", "BLZ_OFFICIAL_LINK_KEYS",
     "BLZ_VSTHEMES_LINK_KEYS", "BlzGuideDialog", "ButtonFeedbackController", "COMPACT_CURSOR_SHUFFLE_STYLESHEET",
     "CURSOR_FRIENDLY_NAMES", "CURSOR_FRIENDLY_TRANSLATION_KEYS", "CURSOR_SHUFFLE_STYLESHEET", "CheckerboardCanvas",
-    "CursorPreviewWidget", "DARK_STYLESHEET", "GLOBAL_SHORTCUT_SUPPORTED", "GlobalMouseClickListener",
-    "IPC_SERVER_NAME", "LIGHT_STYLESHEET", "MainWindow", "MissingCursorImportDialog",
+    "CORPORATE_STYLESHEET", "CursorPreviewWidget", "DARK_STYLESHEET", "GLOBAL_SHORTCUT_SUPPORTED", "GlobalMouseClickListener",
+    "IPC_SERVER_NAME", "LIGHT_STYLESHEET", "MainWindow", "MissingCursorImportDialog", "RETRO_STYLESHEET",
     "QFileDialog", "QMessageBox", "SettingsComboBox", "SettingsSpinBox",
     "ThemeItemDelegate", "ThemeLibraryList", "USER_THEMES", "VS_THEMES_VIVIAN_URL",
     "WIN2XCUR_SETUP_COMMANDS", "Win2xcurSetupDialog", "apply_appearance", "apply_stylesheet", "apply_theme",
     "build_cli_command", "build_stylesheet", "build_windows_theme", "can_listen_global_mouse_clicks",
     "check_latest_release", "cleanup_stale_mixed_cursor_themes", "create_preview_cursor_theme", "current_cursor_theme",
-    "dep", "detect_gnome_tray_support", "distro_setup_key", "download_release_installer",
-    "export_theme_zip", "extract_themes_safely", "find_win2xcur", "generate_custom_cursor_theme",
+    "ElevationController", "dep", "detect_gnome_tray_support", "distro_setup_key", "download_release_installer",
+    "elevation_controller", "export_theme_zip", "extract_themes_safely", "find_win2xcur", "generate_custom_cursor_theme",
     "generate_mixed_cursor_theme", "get_system_theme_dirs", "get_user_theme_dirs", "is_autostart_enabled",
     "is_desktop_launcher_installed", "is_flatpak_cursor_override_enabled", "is_flatpak_override_supported", "is_gnome_shortcut_registered",
     "is_linux", "is_windows", "launch_windows_installer", "load_settings_file",
     "parse_xcursor", "plan_shuffle", "register_gnome_custom_shortcut", "remove_preview_cursor_themes",
     "reset_to_default", "restore_cursor_theme", "sanitize_appearance", "sanitize_triggers", "save_settings_file",
     "scan_themes", "session_display_info", "set_autostart_enabled", "set_desktop_launcher_installed",
-    "set_flatpak_cursor_override", "stylesheet_for", "supports_desktop_cursor_preview", "supports_global_shortcut",
+    "set_flatpak_cursor_override", "stylesheet_for", "supports_desktop_cursor_preview", "supports_global_shortcut", "sync_elevation",
     "sys", "unregister_gnome_custom_shortcut", "update_ini_section", "validate_internal_symlinks",
 ]
 

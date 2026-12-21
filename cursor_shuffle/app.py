@@ -400,8 +400,9 @@ def main() -> None:
         from .randomizer import load_settings_file, sanitize_appearance
         from .ui import MainWindow, apply_appearance
 
-        # Resolve the saved appearance (dark/light/system) before the window is
-        # built so icons and custom-painted widgets pick up the right palette.
+        # Resolve the saved appearance (dark/light/corporate/retro/system) before
+        # the window is built so icons and custom-painted widgets pick up
+        # the right palette.
         try:
             saved_appearance = sanitize_appearance(
                 load_settings_file().get("appearance", "dark")

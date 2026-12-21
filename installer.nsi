@@ -42,7 +42,7 @@ ${UnStrStr}
 
 Var UninstallShowKeepInstructions
 Var UninstallQuestion
-Var UninstallRemovalGuide
+Var UninstallRestoreDefault
 Var UninstallKeepGuide
 
 ;--------------------------------------------------------------------
@@ -239,6 +239,9 @@ FunctionEnd
 Function un.onInit
     SetShellVarContext current
     StrCpy $UninstallShowKeepInstructions "0"
+    ; Restore the Windows Default cursor scheme unless the user opts out.
+    ; Quiet uninstalls (/S) keep this default and restore without any UI.
+    StrCpy $UninstallRestoreDefault "1"
 
     ; Read the language selected in Automation from the app's JSON settings.
     ; Missing/unreadable settings, including the default "auto", use English.
@@ -258,26 +261,22 @@ unLanguageFileDone:
     FileClose $0
     Goto unSetEnglish
 unSetVietnamese:
-    StrCpy $UninstallQuestion "Mở cài đặt Chuột của Windows để bỏ con trỏ tùy chỉnh trước khi gỡ ứng dụng?$\n$\nCó: Chọn Windows Default rồi Apply trong Pointers.$\nKhông: Giữ con trỏ hiện tại; hướng dẫn sẽ hiện sau khi gỡ ứng dụng."
-    StrCpy $UninstallRemovalGuide "Cài đặt Chuột của Windows đã mở. Chọn Additional mouse settings > Pointers > Windows Default, rồi chọn Apply. Nhấn OK để tiếp tục gỡ ứng dụng."
+    StrCpy $UninstallQuestion "Khôi phục con trỏ mặc định của Windows trước khi gỡ ứng dụng?$\n$\nCó: Khôi phục Windows Default ngay (khuyến nghị).$\nKhông: Giữ con trỏ tùy chỉnh hiện tại; hướng dẫn sẽ hiện sau khi gỡ."
     StrCpy $UninstallKeepGuide "Đã giữ con trỏ tùy chỉnh hiện tại. Để bỏ nó sau, mở Settings > Bluetooth & devices > Mouse > Additional mouse settings > Pointers, chọn Windows Default trong Scheme, rồi chọn Apply."
     Goto unLanguageReady
 unSetEnglish:
-    StrCpy $UninstallQuestion "Open Windows Mouse settings to remove the custom cursor before uninstalling?$\n$\nYes: Select Windows Default and Apply in Pointers.$\nNo: Keep the current cursor; instructions will appear after uninstall."
-    StrCpy $UninstallRemovalGuide "Windows Mouse settings is open. Choose Additional mouse settings > Pointers > Windows Default, then select Apply. Click OK to continue uninstalling."
+    StrCpy $UninstallQuestion "Restore the Windows default cursor before uninstalling?$\n$\nYes: Restore Windows Default now (recommended).$\nNo: Keep the current custom cursor; instructions will appear afterwards."
     StrCpy $UninstallKeepGuide "Your current custom cursor was kept. To remove it later, open Settings > Bluetooth & devices > Mouse > Additional mouse settings > Pointers, choose Windows Default from the Scheme list, then select Apply."
 unLanguageReady:
-    ; Quiet uninstall keeps the custom cursor and never opens UI.
+    ; Quiet uninstall restores the default cursor silently (flag stays "1").
     IfSilent unInitDone
-    ; The app cannot access protected system cursor files. Let Windows Settings
-    ; switch the per-user scheme without requesting administrator privileges.
+    ; The app only ever writes the per-user HKCU scheme, so the uninstaller
+    ; can remove exactly those values itself (see the Uninstall section)
+    ; without administrator privileges or a trip through Mouse settings.
     MessageBox MB_YESNO|MB_ICONQUESTION \
-        "$UninstallQuestion" /SD IDNO IDYES unRemoveCustomCursor IDNO unKeepCurrent
-unRemoveCustomCursor:
-    ExecShell "open" "ms-settings:mouse"
-    MessageBox MB_OK|MB_ICONINFORMATION "$UninstallRemovalGuide"
-    Goto unInitDone
+        "$UninstallQuestion" /SD IDYES IDYES unInitDone IDNO unKeepCurrent
 unKeepCurrent:
+    StrCpy $UninstallRestoreDefault "0"
     StrCpy $UninstallShowKeepInstructions "1"
 unInitDone:
 FunctionEnd
@@ -301,6 +300,39 @@ Section "Uninstall"
         Abort
     ${EndIf}
 unNoRunningApp:
+
+    ; Restore the Windows Default cursor scheme the app overwrote, so the
+    ; desktop keeps working after the app (and any generated themes it
+    ; referenced) is gone. The app's own --default reset runs first; the
+    ; registry deletions below mirror it as a fallback for a missing or
+    ; corrupt executable. Keep the value list in sync with
+    ; CANONICAL_TO_WIN.values() + ("", "Scheme Source") in
+    ; cursor_shuffle/windows/platform_backend.py (reset_to_default).
+    ${If} $UninstallRestoreDefault == "1"
+        IfFileExists "$INSTDIR\cursor-shuffle.exe" 0 unNoExeDefault
+        ExecWait '"$INSTDIR\cursor-shuffle.exe" --default' $0
+    unNoExeDefault:
+        DeleteRegValue HKCU "Control Panel\Cursors" "Arrow"
+        DeleteRegValue HKCU "Control Panel\Cursors" "Help"
+        DeleteRegValue HKCU "Control Panel\Cursors" "AppStarting"
+        DeleteRegValue HKCU "Control Panel\Cursors" "Wait"
+        DeleteRegValue HKCU "Control Panel\Cursors" "Crosshair"
+        DeleteRegValue HKCU "Control Panel\Cursors" "IBeam"
+        DeleteRegValue HKCU "Control Panel\Cursors" "NWPen"
+        DeleteRegValue HKCU "Control Panel\Cursors" "No"
+        DeleteRegValue HKCU "Control Panel\Cursors" "SizeNS"
+        DeleteRegValue HKCU "Control Panel\Cursors" "SizeWE"
+        DeleteRegValue HKCU "Control Panel\Cursors" "SizeNWSE"
+        DeleteRegValue HKCU "Control Panel\Cursors" "SizeNESW"
+        DeleteRegValue HKCU "Control Panel\Cursors" "SizeAll"
+        DeleteRegValue HKCU "Control Panel\Cursors" "UpArrow"
+        DeleteRegValue HKCU "Control Panel\Cursors" "Hand"
+        DeleteRegValue HKCU "Control Panel\Cursors" ""
+        DeleteRegValue HKCU "Control Panel\Cursors" "Scheme Source"
+        ; SPI_SETCURSORS with SPIF_UPDATEINIFILE | SPIF_SENDCHANGE reloads
+        ; the default scheme immediately, without a logoff.
+        System::Call 'user32::SystemParametersInfoW(i 0x0057, i 0, p 0, i 3)'
+    ${EndIf}
 
     ; Remove ONLY this app's autostart entry (do NOT use DeleteRegKey on Run!)
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_ID}"

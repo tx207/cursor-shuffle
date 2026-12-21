@@ -27,11 +27,16 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QFormLayout,
+    QFrame,
+    QGraphicsDropShadowEffect,
     QLabel,
+    QLineEdit,
     QPushButton,
     QStyle,
     QStyleOptionSpinBox,
     QSystemTrayIcon,
+    QVBoxLayout,
+    QWidget,
 )
 
 from cursor_shuffle.i18n import Translator
@@ -40,6 +45,8 @@ from cursor_shuffle.ui import (
     CURSOR_SHUFFLE_STYLESHEET,
     CursorPreviewWidget,
     MainWindow,
+    apply_appearance,
+    elevation_controller,
     MissingCursorImportDialog,
     SettingsComboBox,
     SettingsSpinBox,
@@ -133,7 +140,13 @@ class UiRegressionTests(unittest.TestCase):
 
     def test_appearance_switch_applies_light_and_persists(self) -> None:
         """Automation ▸ Appearance switches the sheet, icons and setting live."""
-        from cursor_shuffle.ui import DARK_STYLESHEET, LIGHT_STYLESHEET, tokens
+        from cursor_shuffle.ui import (
+            CORPORATE_STYLESHEET,
+            DARK_STYLESHEET,
+            LIGHT_STYLESHEET,
+            RETRO_STYLESHEET,
+            tokens,
+        )
         from cursor_shuffle.randomizer import default_settings
 
         self.app.setStyleSheet(DARK_STYLESHEET)
@@ -149,9 +162,11 @@ class UiRegressionTests(unittest.TestCase):
                 self.assertEqual(tokens.active_mode(), "dark")
                 self.assertTrue(window.appearance_buttons["dark"].isChecked())
                 self.assertEqual(self.app.styleSheet(), DARK_STYLESHEET)
-                # Header quick toggle shows the mode a click would switch to.
+                # The header icon group mirrors the active mode.
+                self.assertTrue(window.header_appearance_buttons["dark"].isChecked())
                 self.assertEqual(
-                    window.header_appearance_btn.property("_iconName"), "sun"
+                    set(window.header_appearance_buttons),
+                    {"dark", "light", "corporate", "retro", "system"},
                 )
 
                 with patch.object(window, "show_toast") as toast:
@@ -164,22 +179,55 @@ class UiRegressionTests(unittest.TestCase):
                 self.assertEqual(self.app.styleSheet(), LIGHT_STYLESHEET)
                 self.assertTrue(window.appearance_buttons["light"].isChecked())
                 self.assertFalse(window.appearance_buttons["dark"].isChecked())
-                self.assertEqual(
-                    window.header_appearance_btn.property("_iconName"), "moon"
-                )
+                # …and the header group follows the Automation switch.
+                self.assertTrue(window.header_appearance_buttons["light"].isChecked())
                 save_file.assert_called()
                 self.assertIn("appearance", toast.call_args.args[0].lower())
 
-                # The selected control survives a normal preferences save and
-                # the header toggle flips back to dark.
+                # Corporate Clean applies its own sheet and spec palette.
+                with patch.object(window, "show_toast"):
+                    QTest.mouseClick(
+                        window.appearance_buttons["corporate"], Qt.MouseButton.LeftButton
+                    )
+                self.app.processEvents()
+                self.assertEqual(window.settings["appearance"], "corporate")
+                self.assertEqual(tokens.active_mode(), "corporate")
+                self.assertEqual(self.app.styleSheet(), CORPORATE_STYLESHEET)
+                self.assertTrue(window.appearance_buttons["corporate"].isChecked())
+                self.assertFalse(window.appearance_buttons["light"].isChecked())
+                self.assertTrue(window.header_appearance_buttons["corporate"].isChecked())
+
+                # The selected control survives a normal preferences save, and
+                # switching from the header group applies + syncs everywhere.
                 with patch.object(window, "show_toast"):
                     window.save_preferences()
-                self.assertEqual(window.settings["appearance"], "light")
-                window.header_appearance_btn.click()
+                self.assertEqual(window.settings["appearance"], "corporate")
+                with patch.object(window, "show_toast"):
+                    QTest.mouseClick(
+                        window.header_appearance_buttons["retro"], Qt.MouseButton.LeftButton
+                    )
+                self.app.processEvents()
+                self.assertEqual(window.settings["appearance"], "retro")
+                self.assertEqual(self.app.styleSheet(), RETRO_STYLESHEET)
+                self.assertEqual(tokens.active_mode(), "retro")
+                self.assertTrue(window.appearance_buttons["retro"].isChecked())
+                self.assertTrue(window.header_appearance_buttons["retro"].isChecked())
+                with patch.object(window, "show_toast"):
+                    QTest.mouseClick(
+                        window.header_appearance_buttons["dark"], Qt.MouseButton.LeftButton
+                    )
                 self.app.processEvents()
                 self.assertEqual(window.settings["appearance"], "dark")
                 self.assertEqual(self.app.styleSheet(), DARK_STYLESHEET)
                 self.assertEqual(tokens.active_mode(), "dark")
+                self.assertTrue(window.header_appearance_buttons["dark"].isChecked())
+                with patch.object(window, "show_toast"):
+                    QTest.mouseClick(
+                        window.header_appearance_buttons["light"], Qt.MouseButton.LeftButton
+                    )
+                self.app.processEvents()
+                self.assertEqual(window.settings["appearance"], "light")
+                self.assertEqual(tokens.active_mode(), "light")
             finally:
                 self.app.setStyleSheet(DARK_STYLESHEET)
                 with patch.object(window, "show_toast"):
@@ -208,6 +256,8 @@ class UiRegressionTests(unittest.TestCase):
                     window.save_preferences()
                 self.assertEqual(window.appearance_buttons["dark"].text(), "Tối")
                 self.assertEqual(window.appearance_buttons["light"].text(), "Sáng")
+                self.assertEqual(window.appearance_buttons["corporate"].text(), "Doanh nghiệp")
+                self.assertEqual(window.appearance_buttons["retro"].text(), "Cổ điển")
                 self.assertEqual(window.appearance_buttons["system"].text(), "Theo hệ thống")
                 self.assertIn("giao diện", window.appearance_buttons["light"].toolTip().lower())
 
@@ -224,6 +274,447 @@ class UiRegressionTests(unittest.TestCase):
                 window._quitting = True
                 window.close()
                 window.deleteLater()
+
+    def test_corporate_appearance_matches_clean_spec(self) -> None:
+        """Corporate Clean palette carries the spec anchors and radii."""
+        from cursor_shuffle.ui import (
+            CORPORATE_STYLESHEET,
+            DARK_STYLESHEET,
+            LIGHT_STYLESHEET,
+            build_stylesheet,
+            tokens,
+        )
+
+        pal = tokens.palette("corporate")
+        self.assertEqual(pal.mode, "corporate")
+        self.assertTrue(pal.is_light)
+        self.assertEqual(pal.accent, "#1e40af")        # Corporate Blue
+        self.assertEqual(pal.bg_app, "#f8fafc")        # Slate Mist canvas
+        self.assertEqual(pal.bg_surface, "#ffffff")   # White Card
+        self.assertEqual(pal.border, "#e5e7eb")       # spec card border
+        self.assertEqual(pal.border_strong, "#d1d5db")  # spec input border
+        self.assertEqual(pal.border_focus, "#3b82f6")  # Action Blue focus
+        self.assertEqual(pal.text, "#0f172a")
+        self.assertEqual(pal.text_muted, "#64748b")    # spec Slate
+        self.assertEqual(pal.success, "#10b981")       # Confirm Green
+        self.assertEqual(pal.purple, "#c559f0")        # Hint Violet
+        self.assertEqual(tokens.normalize_mode("corporate"), "corporate")
+        self.assertEqual(tokens.resolve_appearance("corporate"), "corporate")
+        self.assertIn(tokens.resolve_appearance("system"), tokens.CONCRETE_APPEARANCES)
+
+        sheet = CORPORATE_STYLESHEET
+        self.assertIn("#1e40af", sheet)
+        self.assertIn("#f8fafc", sheet)
+        # Spec radii: 12px cards, 8px buttons/inputs, pill badges — and the
+        # dark/light sheets must not inherit the corporate overrides.
+        self.assertIn("border-radius: 12px", sheet)
+        self.assertIn("border-radius: 8px", sheet)
+        self.assertIn("border-radius: 999px", sheet)
+        self.assertNotIn("border-radius: 999px", DARK_STYLESHEET)
+        self.assertNotIn("border-radius: 999px", LIGHT_STYLESHEET)
+        self.assertEqual(build_stylesheet("corporate"), sheet)
+        self.assertNotEqual(sheet, LIGHT_STYLESHEET)
+        tokens.set_active_mode("dark")
+
+    def test_retro_appearance_matches_vintage_spec(self) -> None:
+        """Retro Vintage palette carries the sepia/cream anchors and radii."""
+        from cursor_shuffle.ui import (
+            CORPORATE_STYLESHEET,
+            DARK_STYLESHEET,
+            LIGHT_STYLESHEET,
+            RETRO_STYLESHEET,
+            build_stylesheet,
+            tokens,
+        )
+
+        pal = tokens.palette("retro")
+        self.assertEqual(pal.mode, "retro")
+        self.assertTrue(pal.is_light)
+        self.assertEqual(pal.accent, "#8b4513")       # Sepia primary
+        self.assertEqual(pal.bg_app, "#f5e6d3")       # Cream canvas
+        self.assertEqual(pal.bg_surface, "#faf0e2")   # Lifted Cream cards
+        self.assertEqual(pal.text, "#8b4513")         # Spec text colour
+        self.assertEqual(pal.text_on_accent, "#f5e6d3")
+        self.assertEqual(pal.border, "#dabea3")       # Sepia at 25% over cream
+        self.assertEqual(pal.border_focus, "#8b4513")
+        self.assertEqual(pal.danger, "#c94c4c")       # Brick
+        self.assertEqual(pal.success, "#2e4a3f")      # Forest
+        self.assertEqual(pal.warning, "#816904")      # Olive
+        self.assertEqual(tokens.normalize_mode("retro"), "retro")
+        self.assertEqual(tokens.resolve_appearance("retro"), "retro")
+        self.assertIn(tokens.resolve_appearance("system"), tokens.CONCRETE_APPEARANCES)
+
+        sheet = RETRO_STYLESHEET
+        self.assertIn("#8b4513", sheet)
+        self.assertIn("#f5e6d3", sheet)
+        self.assertIn("#faf0e2", sheet)
+        # Spec radii/borders: 4px corners, 2px sepia borders, pill stamps —
+        # and none of the Corporate 12px-card language leaks in.
+        self.assertIn("border-radius: 4px", sheet)
+        self.assertIn("border-radius: 999px", sheet)
+        self.assertIn("border: 2px solid #8b4513", sheet)
+        self.assertNotIn("border-radius: 12px", sheet)
+        # Serif headings are retro-only.
+        self.assertIn("Playfair Display", sheet)
+        self.assertNotIn("Playfair Display", LIGHT_STYLESHEET)
+        self.assertNotIn("Playfair Display", DARK_STYLESHEET)
+        self.assertNotIn("Playfair Display", CORPORATE_STYLESHEET)
+        # Letterpress primary: pressed goes transparent with a sepia border.
+        # (The retro override is appended last, so take the final rule.)
+        pressed = sheet.rsplit("QPushButton#primaryBtn:pressed", 1)[1].split("}", 1)[0]
+        self.assertIn("background-color: transparent", pressed)
+        self.assertIn("border: 2px solid #8b4513", pressed)
+        self.assertEqual(build_stylesheet("retro"), sheet)
+        self.assertNotEqual(sheet, LIGHT_STYLESHEET)
+        tokens.set_active_mode("dark")
+
+    def test_retro_appearance_detaches_elevation(self) -> None:
+        """Antique Stillness: retro removes corporate shadow/lift entirely."""
+        host = QWidget()
+        host.resize(420, 320)
+        card = QFrame(host)
+        card.setObjectName("card")
+        card.setGeometry(20, 20, 380, 280)
+        btn = QPushButton("Apply", card)
+        btn.setObjectName("primaryBtn")
+        btn.setGeometry(24, 24, 200, 46)
+        host.show()
+        self.app.processEvents()
+        try:
+            apply_appearance(self.app, "corporate")
+            self.app.processEvents()
+            self.assertIsNotNone(card.graphicsEffect())
+            self.assertIsNotNone(btn.graphicsEffect())
+
+            # Switching to retro detaches every effect…
+            apply_appearance(self.app, "retro")
+            self.app.processEvents()
+            self.assertIsNone(card.graphicsEffect())
+            self.assertIsNone(btn.graphicsEffect())
+
+            # …and hovering neither lifts nor scales anything.
+            QTest.mouseMove(btn, QPoint(20, 10))
+            QTest.qWait(220)
+            self.app.processEvents()
+            self.assertEqual(btn.geometry().y(), 24)
+            self.assertEqual(card.geometry().y(), 20)
+            self.assertEqual(btn.geometry().width(), 200)
+        finally:
+            apply_appearance(self.app, "dark")
+            self.app.processEvents()
+            host.close()
+            host.deleteLater()
+
+    def _make_appearance_window(self, appearance: str = "dark"):
+        from cursor_shuffle.randomizer import default_settings
+
+        settings = default_settings()
+        settings.update(
+            {"language": "en", "appearance": appearance, "random_included_initialized": True}
+        )
+        patchers = (
+            patch("cursor_shuffle.ui.load_settings_file", return_value=settings),
+            patch("cursor_shuffle.ui.save_settings_file"),
+            patch.object(MainWindow, "refresh"),
+        )
+        for patcher in patchers:
+            patcher.start()
+        self.addCleanup(lambda: [p.stop() for p in reversed(patchers)])
+        return MainWindow(start_hidden=True)
+
+    def _close_appearance_window(self, window: MainWindow) -> None:
+        from cursor_shuffle.ui import DARK_STYLESHEET
+
+        self.app.setStyleSheet(DARK_STYLESHEET)
+        with patch.object(window, "show_toast"):
+            window._on_appearance_selected("dark")
+        window._quitting = True
+        window.close()
+        window.deleteLater()
+        self.app.processEvents()
+
+    def test_retro_typography_uppercases_and_tracks_titles(self) -> None:
+        """Retro headings: uppercase + 0.16em tracking, restored on exit."""
+        from cursor_shuffle.ui import DARK_STYLESHEET
+
+        self.app.setStyleSheet(DARK_STYLESHEET)
+        window = self._make_appearance_window()
+        try:
+            title = window.views.auto.section_title
+            plain = title.text()
+            self.assertEqual(title.objectName(), "sectionTitle")
+            self.assertNotEqual(plain, plain.upper())
+
+            with patch.object(window, "show_toast"):
+                window._on_appearance_selected("retro")
+            self.app.processEvents()
+            self.assertEqual(title.text(), plain.upper())
+            self.assertEqual(title.font().letterSpacing(), 2.0)
+
+            # A retranslate (language change) keeps the retro treatment.
+            window._retranslate_ui()
+            self.assertEqual(title.text(), plain.upper())
+            self.assertEqual(title.font().letterSpacing(), 2.0)
+
+            # Leaving retro restores plain case and default tracking.
+            with patch.object(window, "show_toast"):
+                window._on_appearance_selected("dark")
+            self.app.processEvents()
+            self.assertEqual(title.text(), plain)
+            self.assertEqual(title.font().letterSpacing(), 100.0)
+        finally:
+            self._close_appearance_window(window)
+
+    def test_retro_typography_applies_at_startup(self) -> None:
+        """A saved retro appearance styles headings during construction."""
+        from cursor_shuffle.ui import DARK_STYLESHEET, tokens
+
+        self.app.setStyleSheet(DARK_STYLESHEET)
+        window = self._make_appearance_window(appearance="retro")
+        try:
+            self.assertEqual(tokens.active_mode(), "retro")
+            title = window.views.auto.section_title
+            self.assertEqual(title.text(), title.text().upper())
+            self.assertNotEqual(title.text(), window.tr_key("grp_shuffle"))
+            self.assertEqual(title.font().letterSpacing(), 2.0)
+            self.assertTrue(window.appearance_buttons["retro"].isChecked())
+            # The header icon group also reflects the saved mode at startup.
+            self.assertTrue(window.header_appearance_buttons["retro"].isChecked())
+            self.assertFalse(window.header_appearance_buttons["dark"].isChecked())
+        finally:
+            self._close_appearance_window(window)
+
+    def test_appearance_card_leads_automation_page(self) -> None:
+        """The appearance selector is the first card on the Automation page."""
+        from cursor_shuffle.ui import DARK_STYLESHEET
+
+        self.app.setStyleSheet(DARK_STYLESHEET)
+        window = self._make_appearance_window()
+        try:
+            column = window.views.auto.column
+            selector_card = window.appearance_selector.parentWidget()
+            self.assertIsNotNone(selector_card)
+            # Segmented control card precedes the scheduler card's title.
+            self.assertLess(
+                column.indexOf(selector_card),
+                column.indexOf(window.views.auto.section_title),
+            )
+            # …and the selector offers all five modes, retro included.
+            self.assertEqual(
+                set(window.appearance_buttons),
+                {"dark", "light", "corporate", "retro", "system"},
+            )
+            self.assertEqual(window.appearance_buttons["retro"].text(), "Retro")
+        finally:
+            self._close_appearance_window(window)
+
+    def test_corporate_elevation_shadow_hover_lift_and_press_scale(self) -> None:
+        """Corporate emulates box-shadow, hover lift and the active scale."""
+        host = QWidget()
+        host.resize(420, 320)
+        card = QFrame(host)
+        card.setObjectName("card")
+        card.setGeometry(20, 20, 380, 280)
+        btn = QPushButton("Apply", card)
+        btn.setObjectName("primaryBtn")
+        btn.setGeometry(24, 24, 200, 46)  # free geometry: no layout to reclaim it
+        host.show()
+        self.app.processEvents()
+        try:
+            # Flat appearances stay flat: no shadow is attached in dark.
+            apply_appearance(self.app, "dark")
+            self.assertIsNone(card.graphicsEffect())
+            self.assertIsNone(btn.graphicsEffect())
+
+            apply_appearance(self.app, "corporate")
+            self.app.processEvents()
+            card_fx = card.graphicsEffect()
+            btn_fx = btn.graphicsEffect()
+            self.assertIsInstance(card_fx, QGraphicsDropShadowEffect)
+            self.assertIsInstance(btn_fx, QGraphicsDropShadowEffect)
+            assert isinstance(card_fx, QGraphicsDropShadowEffect)
+            assert isinstance(btn_fx, QGraphicsDropShadowEffect)
+            # Rest step: 0 1px shadow, tight blur.
+            self.assertEqual(card_fx.offset().y(), 1.0)
+            self.assertEqual(btn_fx.blurRadius(), 4.0)
+
+            # Hover: shadow deepens to the spec hover step and both the
+            # button and its card lift by 2px.
+            QTest.mouseMove(btn, QPoint(20, 10))
+            QTest.qWait(220)
+            self.app.processEvents()
+            self.assertEqual(btn.geometry().y(), 22)
+            self.assertEqual(card.geometry().y(), 18)
+            self.assertEqual(btn_fx.offset().y(), 4.0)
+            self.assertEqual(btn_fx.blurRadius(), 12.0)
+            self.assertEqual(card_fx.offset().y(), 4.0)
+
+            # Press: lift drops and the button scales to 98%.
+            QTest.mousePress(btn, Qt.MouseButton.LeftButton, pos=QPoint(100, 23))
+            self.app.processEvents()
+            self.assertEqual(btn.geometry().width(), 196)
+            self.assertEqual(btn.geometry().height(), 45)
+            self.assertEqual(btn.geometry().y(), 24)  # lift dropped
+
+            # Release restores the size and re-applies the lift (still hovered).
+            QTest.mouseRelease(btn, Qt.MouseButton.LeftButton, pos=QPoint(100, 23))
+            self.app.processEvents()
+            self.assertEqual(btn.geometry().width(), 200)
+            self.assertEqual(btn.geometry().height(), 46)
+            self.assertEqual(btn.geometry().y(), 22)
+
+            # Leaving restores rest geometry and the rest shadow.
+            QTest.mouseMove(host, QPoint(410, 310))
+            QTest.qWait(220)
+            self.app.processEvents()
+            self.assertEqual(btn.geometry().y(), 24)
+            self.assertEqual(card.geometry().y(), 20)
+            self.assertEqual(btn_fx.offset().y(), 1.0)
+        finally:
+            apply_appearance(self.app, "dark")
+            self.app.processEvents()
+            host.close()
+            host.deleteLater()
+
+    def test_corporate_focus_ring_offsets_and_detaches(self) -> None:
+        """The focus ring floats 2px off the widget and follows its geometry."""
+        host = QWidget()
+        host.resize(420, 220)
+        card = QFrame(host)
+        card.setObjectName("card")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(16, 16, 16, 16)
+        edit = QLineEdit("search")
+        card_layout.addWidget(edit)
+        layout = QVBoxLayout(host)
+        layout.setContentsMargins(11, 11, 11, 11)
+        layout.addWidget(card)
+        host.show()
+        self.app.processEvents()
+        try:
+            apply_appearance(self.app, "corporate")
+            self.app.processEvents()
+            self.assertIsInstance(card.graphicsEffect(), QGraphicsDropShadowEffect)
+
+            edit.setFocus()
+            self.app.processEvents()
+            controller = elevation_controller(self.app)
+            self.assertIsNotNone(controller)
+            assert controller is not None
+            ring = controller.focus_ring
+            self.assertIsNotNone(ring)
+            assert ring is not None
+            self.assertTrue(ring.isVisible())
+            self.assertIs(ring.parentWidget(), card)
+            self.assertIs(self.app.focusWidget(), edit)  # ring never steals focus
+            # Ring geometry = widget geometry grown by gap(2)+ring(2)+margin(1).
+            self.assertEqual(ring.geometry().x(), edit.geometry().x() - 5)
+            self.assertEqual(ring.geometry().y(), edit.geometry().y() - 5)
+            self.assertEqual(ring.geometry().width(), edit.geometry().width() + 10)
+            self.assertEqual(ring.geometry().height(), edit.geometry().height() + 10)
+
+            # Painted bands: Action Blue at the ring, canvas colour in the gap.
+            image = ring.grab().toImage()
+            ring_px = image.pixelColor(image.width() // 2, 2)
+            gap_px = image.pixelColor(image.width() // 2, 4)
+            self.assertLess(abs(ring_px.red() - 0x3B), 40)
+            self.assertGreater(ring_px.blue(), 200)
+            self.assertEqual(gap_px.name(), "#f8fafc")
+
+            # Moving the widget (layout) moves the ring with it.
+            edit.setMinimumWidth(300)
+            self.app.processEvents()
+            self.assertEqual(ring.geometry().width(), edit.geometry().width() + 10)
+
+            edit.clearFocus()
+            self.app.processEvents()
+            self.assertFalse(ring.isVisible())
+
+            # Switching away from Corporate removes shadow and ring together.
+            apply_appearance(self.app, "dark")
+            self.app.processEvents()
+            self.assertIsNone(card.graphicsEffect())
+            self.assertFalse(ring.isVisible())
+        finally:
+            apply_appearance(self.app, "dark")
+            self.app.processEvents()
+            host.close()
+            host.deleteLater()
+
+    def test_state_panel_labels_wrap_within_panel_width(self) -> None:
+        """Long empty-state text wraps inside the panel instead of overflowing."""
+        from cursor_shuffle.ui.widgets import make_state_panel
+
+        host = QWidget()
+        host.resize(372, 600)
+        panel, icon_lbl, title_lbl, body_lbl = make_state_panel(
+            "library",
+            "Không tìm thấy theme con trỏ nào trong thư mục này cả",
+            "Hãy nhập cursor pack hoặc thả ZIP / thư mục vào đây để bắt đầu.",
+        )
+        panel.setParent(host)
+        panel.setStyleSheet(CURSOR_SHUFFLE_STYLESHEET)
+        panel.setGeometry(6, 6, 360, 588)
+        host.show()
+        self.app.processEvents()
+        try:
+            # Labels must stay inside the panel's layout content box
+            # (contentsRect inset by the 24px layout margins).
+            content = panel.contentsRect().adjusted(24, 0, -24, 0)
+            for lbl in (title_lbl, body_lbl):
+                self.assertGreaterEqual(lbl.geometry().x(), content.x())
+                self.assertLessEqual(lbl.geometry().right(), content.right())
+                self.assertEqual(lbl.geometry().width(), content.width())
+            # At sidebar width both labels must wrap to more than one line…
+            self.assertGreater(title_lbl.height(), title_lbl.fontMetrics().lineSpacing())
+            self.assertGreater(body_lbl.height(), body_lbl.fontMetrics().lineSpacing())
+            # …while the fixed-size icon stays horizontally centered.
+            self.assertEqual(icon_lbl.geometry().x(), (panel.width() - 40) // 2)
+        finally:
+            host.close()
+            host.deleteLater()
+
+    def test_state_panel_stays_pinned_to_list_after_layout_and_resize(self) -> None:
+        """The empty-state overlay follows the list geometry, never stale/default."""
+        from cursor_shuffle.randomizer import default_settings
+        from cursor_shuffle.ui.state import LIBRARY_EMPTY
+
+        settings = default_settings()
+        settings.update({"language": "vi", "random_included_initialized": True})
+        with (
+            patch("cursor_shuffle.ui.load_settings_file", return_value=settings),
+            patch("cursor_shuffle.ui.save_settings_file"),
+            patch("cursor_shuffle.ui.can_listen_global_mouse_clicks", return_value=(False, "unsupported")),
+            patch.object(MainWindow, "refresh"),
+        ):
+            window = MainWindow(start_hidden=True)
+        try:
+            window.resize(1220, 820)
+            window.show()
+            self.app.processEvents()
+            library = window.views.library
+            panel = library.state_panel
+            library.set_state_card(LIBRARY_EMPTY)
+            self.app.processEvents()
+
+            def assert_pinned() -> None:
+                self.assertTrue(panel.isVisible())
+                self.assertEqual(
+                    panel.geometry(), window.list.geometry().adjusted(6, 6, -6, -6)
+                )
+                content = panel.contentsRect().adjusted(24, 0, -24, 0)
+                for lbl in (library._state_title, library._state_body):
+                    self.assertGreaterEqual(lbl.geometry().x(), content.x())
+                    self.assertLessEqual(lbl.geometry().right(), content.right())
+
+            assert_pinned()
+            window.resize(1100, 700)
+            self.app.processEvents()
+            assert_pinned()
+        finally:
+            window._quitting = True
+            window.close()
+            window.deleteLater()
 
     def test_preview_light_tile_uses_light_checker_palette(self) -> None:
         """The preview's Light background must stay light in dark appearance."""
@@ -1640,6 +2131,67 @@ class RefreshStatusTests(unittest.TestCase):
             self.assertEqual(window.toast_bar.maximumHeight(), 16777215)
             window.hide_toast(animated=False)
             self.assertFalse(window.toast_bar.isVisible())
+        finally:
+            self._close_window(window)
+
+
+class AboutUninstallButtonTests(unittest.TestCase):
+    """The About page offers the installer uninstaller on Windows only."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _close_window(self, window: MainWindow) -> None:
+        window._quitting = True
+        for task in list(window._background_tasks):
+            task.request_cancel()
+            task.wait(2000)
+        window.preview.shutdown()
+        window.close()
+        window.deleteLater()
+        self.app.processEvents()
+
+    def test_uninstall_button_hidden_without_windows_uninstaller(self) -> None:
+        window = MainWindow(start_hidden=True)
+        try:
+            # Source/dev runs (and every non-Windows platform) have no
+            # uninstall.exe next to the executable, so the button stays
+            # hidden — the same rule as the Windows-only update button.
+            self.assertTrue(window.uninstall_btn.isHidden())
+            self.assertEqual(
+                window.uninstall_btn.text(), window.tr_key("btn_uninstall_app")
+            )
+        finally:
+            self._close_window(window)
+
+    def test_uninstall_button_shown_on_windows_with_uninstaller(self) -> None:
+        from cursor_shuffle import ui as ui_module
+        from cursor_shuffle.ui.views import about as about_module
+
+        window = MainWindow(start_hidden=True)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                exe = root / "cursor-shuffle.exe"
+                exe.touch()
+                uninstaller = root / "uninstall.exe"
+                uninstaller.touch()
+                with patch.object(
+                    ui_module, "sys", SimpleNamespace(platform="win32")
+                ), patch.object(
+                    about_module, "sys", SimpleNamespace(executable=str(exe))
+                ):
+                    window.views.about._build_hero()
+                button = window.uninstall_btn
+                self.assertFalse(button.isHidden())
+                self.assertEqual(button.toolTip(), window.tr_key("btn_uninstall_app_hint"))
+
+                # Clicking spawns the installer uninstaller, which closes
+                # the running app itself before removing anything.
+                with patch.object(about_module, "launch_uninstaller") as launch:
+                    button.clicked.emit()
+                    launch.assert_called_once_with(uninstaller)
         finally:
             self._close_window(window)
 
