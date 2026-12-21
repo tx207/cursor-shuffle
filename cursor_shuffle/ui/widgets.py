@@ -68,9 +68,10 @@ class SettingsSpinBox(QSpinBox):
 
         painter = QPainter(self)
         # Dark appearance keeps the historical slate colour (tests sample the
-        # painted pixel); light appearance uses a darker glyph for contrast.
+        # painted pixel); light appearances (light, corporate) use a darker
+        # glyph for contrast on their pale grounds.
         pal = tokens.palette()
-        if pal.mode == "light":
+        if pal.is_light:
             color = QColor(pal.text_secondary if self.isEnabled() else pal.text_disabled)
         else:
             color = QColor("#cbd5e1" if self.isEnabled() else "#626b79")
@@ -479,14 +480,20 @@ def make_state_panel(icon_name: str, title: str, body: str) -> tuple[QFrame, QLa
     lay = QVBoxLayout(panel)
     lay.setContentsMargins(24, 28, 24, 28)
     lay.setSpacing(10)
-    lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    # Center the group vertically only.  A fully-centered layout (or a
+    # per-widget AlignCenter) sizes labels by their single-line size hint,
+    # so wordWrap never gets the panel's content width and long titles/body
+    # text overflow the panel edges instead of wrapping inside it.  The
+    # labels therefore fill the layout width and center their *text*; only
+    # the fixed-size icon is centered as a widget.
+    lay.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
     icon_lbl = QLabel()
     icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
     icon_lbl.setFixedSize(40, 40)
     pal = tokens.palette()
     icon_lbl.setPixmap(svg_pixmap(icon_name, pal.text_muted, 28))
-    lay.addWidget(icon_lbl, alignment=Qt.AlignmentFlag.AlignCenter)
+    lay.addWidget(icon_lbl, alignment=Qt.AlignmentFlag.AlignHCenter)
 
     title_lbl = QLabel(title)
     title_lbl.setObjectName("stateTitle")
@@ -499,7 +506,7 @@ def make_state_panel(icon_name: str, title: str, body: str) -> tuple[QFrame, QLa
     body_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
     body_lbl.setWordWrap(True)
     body_lbl.setMaximumWidth(420)
-    lay.addWidget(body_lbl, alignment=Qt.AlignmentFlag.AlignCenter)
+    lay.addWidget(body_lbl)
     return panel, icon_lbl, title_lbl, body_lbl
 
 

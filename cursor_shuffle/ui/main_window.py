@@ -239,7 +239,7 @@ class MainWindow(QMainWindow):
         if dep("sys").platform == "win32":
             QTimer.singleShot(2500, lambda: self.check_for_updates(manual=False))
 
-    # --- Appearance (dark / light / follow system) ----------------------------
+    # --- Appearance (dark / light / corporate / follow system) ----------------
     def _connect_style_hints(self) -> None:
         """React to live OS colour-scheme changes while ``appearance`` is system."""
         app = QApplication.instance()
@@ -267,29 +267,28 @@ class MainWindow(QMainWindow):
         self._update_appearance_buttons(mode)
         self.show_toast(self.tr_key("msg_appearance_applied"), kind="success", timeout_ms=2200)
 
-    def _on_header_appearance_toggle(self) -> None:
-        """Header button: flip between the dark and light appearance."""
-        target = "dark" if getattr(self, "_appearance_mode", "dark") == "light" else "light"
-        self._apply_appearance(target, save=True)
-        self._update_appearance_buttons(target)
-
     def _update_appearance_buttons(self, mode: str | None = None) -> None:
-        buttons = getattr(self, "appearance_buttons", None)
-        if not buttons:
-            return
         mode = dep("sanitize_appearance")(
             self.settings.get("appearance", "dark") if mode is None else mode
         )
-        for value, btn in buttons.items():
-            was_blocked = btn.blockSignals(True)
-            btn.setChecked(value == mode)
-            btn.blockSignals(was_blocked)
+        # Keep both switchers in step: the Automation segmented control and
+        # the header icon group highlight the same active mode.
+        for buttons in (
+            getattr(self, "appearance_buttons", None),
+            getattr(self, "header_appearance_buttons", None),
+        ):
+            if not buttons:
+                continue
+            for value, btn in buttons.items():
+                was_blocked = btn.blockSignals(True)
+                btn.setChecked(value == mode)
+                btn.blockSignals(was_blocked)
         auto = getattr(getattr(self, "views", None), "auto", None)
         if auto is not None and hasattr(auto, "refresh_appearance_icons"):
             auto.refresh_appearance_icons()
 
     def _apply_appearance(self, mode: str, *, save: bool = False) -> str:
-        """Resolve dark/light/system, restyle the app and repaint themed widgets."""
+        """Resolve dark/light/corporate/retro/system, restyle and repaint widgets."""
         requested = dep("sanitize_appearance")(mode)
         previous = getattr(self, "_appearance_mode", None)
         app = QApplication.instance()
@@ -304,7 +303,7 @@ class MainWindow(QMainWindow):
 
                 resolved = tokens.set_active_mode(tokens.resolve_appearance(requested))
             except Exception:
-                resolved = "light" if requested == "light" else "dark"
+                resolved = requested if requested in tokens.CONCRETE_APPEARANCES else "dark"
         self.settings["appearance"] = requested
         self._appearance_mode = resolved
         if save:
@@ -340,10 +339,47 @@ class MainWindow(QMainWindow):
                     canvas.update()
         except Exception:
             pass
+        self._sync_retro_typography()
         list_widget = getattr(self, "list", None)
         if list_widget is not None and hasattr(list_widget, "viewport"):
             list_widget.viewport().update()
         self.update()
+
+    def _sync_retro_typography(self) -> None:
+        """Emulate Retro Vintage heading type that QSS cannot express.
+
+        Retro section/card titles are uppercase at 0.16em tracking (serif
+        already comes from the stylesheet).  QSS has no text-transform
+        letter-spacing emulation, so while retro is the active concrete
+        appearance the title labels are uppercased in place and given
+        QFont letter spacing (0.16em of the 13-14px title size ≈ 2px).
+        The plain-language text is stashed in a widget property so leaving
+        retro — or a retranslate that reset the text — restores it cleanly.
+        """
+        from PySide6.QtGui import QFont
+        from PySide6.QtWidgets import QLabel
+
+        retro = tokens.active_mode() == "retro"
+        for lbl in self.findChildren(QLabel):
+            if lbl.objectName() not in ("sectionTitle", "cardTitle"):
+                continue
+            plain = lbl.property("_plainText")
+            current = lbl.text()
+            if retro:
+                if plain is None or current != str(plain).upper():
+                    plain = current
+                    lbl.setProperty("_plainText", plain)
+                if current != plain.upper():
+                    lbl.setText(plain.upper())
+                font = lbl.font()
+                if font.letterSpacing() != 2.0:
+                    font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 2.0)
+                    lbl.setFont(font)
+            elif plain is not None:
+                lbl.setText(str(plain))
+                font = lbl.font()
+                font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 100.0)
+                lbl.setFont(font)
 
     # --- Translation helpers ---------------------------------------------
     def tr_key(self, key: str, **kwargs) -> str:
@@ -462,6 +498,9 @@ class MainWindow(QMainWindow):
                 pass
         self._retranslate_tray_menu()
         self.statusBar().clearMessage()
+        # Retranslation resets label text to plain case; re-apply the
+        # Retro Vintage heading treatment when retro is active.
+        self._sync_retro_typography()
         if hasattr(self, "themes") and hasattr(self, "list"):
             for theme in self.themes:
                 if theme.get("virtual"):
@@ -1011,6 +1050,9 @@ class MainWindow(QMainWindow):
         self.view_group.idClicked.connect(self._on_view_switched)
         self._update_compact_density()
         self._button_feedback.attach(self)
+        # The saved appearance was applied before the views existed, so run
+        # the retro heading treatment once everything is built.
+        self._sync_retro_typography()
 
     # --- Page fade / view switching ------------------------------------------
     def _stop_page_fade(self) -> None:
@@ -1033,7 +1075,9 @@ class MainWindow(QMainWindow):
         effect.setOpacity(0.72)
         page.setGraphicsEffect(effect)
         anim = QVariantAnimation(self)
-        anim.setDuration(140)
+        # Retro Vintage transitions never run faster than 150ms (Slow
+        # Passage); the other appearances keep the snappier 140ms fade.
+        anim.setDuration(300 if tokens.active_mode() == "retro" else 140)
         anim.setStartValue(0.72)
         anim.setEndValue(1.0)
         anim.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -3830,6 +3874,18 @@ class MainWindow(QMainWindow):
             toast = getattr(getattr(self, "views", None), "toast", None)
             if toast is not None:
                 toast.reposition()
+        library = getattr(getattr(self, "views", None), "library", None)
+        if (
+            library is not None
+            and watched is getattr(self, "list", None)
+            and event.type() in (QEvent.Type.Resize, QEvent.Type.Move)
+            # isHidden (own flag), not isVisible: the first layout pass runs
+            # while the window itself is not yet shown.
+            and not library.state_panel.isHidden()
+        ):
+            # Keep the empty-state overlay pinned to the list area after the
+            # first layout pass and on window resizes.
+            library.sync_state_panel_geometry()
         return super().eventFilter(watched, event)
 
 

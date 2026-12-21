@@ -26,6 +26,7 @@ from cursor_shuffle.randomizer import (
     default_settings,
     get_shuffle_pool,
     load_settings_file,
+    migrate_triggers,
     next_schedule_time,
     parse_schedule_times,
     plan_mixed_shuffle,
@@ -144,6 +145,26 @@ class SettingsAndShuffleTests(unittest.TestCase):
             self.assertEqual(settings["active_role_assignments"], {"wait": "Pack"})
             self.assertEqual(settings["role_bags"], {"pointer": ["Pack"]})
             self.assertEqual(canonical_role_assignments(None), {})
+
+    def test_first_run_defaults_enable_interval_and_per_role(self) -> None:
+        """Fresh installs start with timer + per-role triggers already on."""
+        defaults = default_settings()
+        self.assertEqual(defaults["shuffle_triggers"], ["timer", "per_role"])
+        self.assertTrue(defaults["random_enabled"])
+        self.assertEqual(defaults["interval_minutes"], 30)
+        self.assertEqual(defaults["per_role_random_percent"], 100)
+        self.assertTrue(defaults["triggers_migrated"])
+        # A missing settings file loads exactly those defaults…
+        with tempfile.TemporaryDirectory() as tmp:
+            loaded = load_settings_file(Path(tmp) / "settings.json")
+            self.assertEqual(loaded["shuffle_triggers"], ["timer", "per_role"])
+            self.assertTrue(loaded["random_enabled"])
+        # …and trigger migration/normalization keeps them intact.
+        cfg = dict(defaults)
+        migrate_triggers(cfg)
+        self.assertEqual(cfg["shuffle_triggers"], ["timer", "per_role"])
+        self.assertTrue(cfg["random_enabled"])
+        self.assertFalse(cfg["random_on_start"])
 
     def test_atomic_save_leaves_no_temporary_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -317,16 +338,34 @@ class MetadataTests(unittest.TestCase):
         self.assertIn('!include "StrFunc.nsh"', installer)
         self.assertIn('${UnStrStr} $2 $1', installer)
         self.assertIn('settings.json', installer)
-        self.assertIn('Open Windows Mouse settings to remove the custom cursor', installer)
-        self.assertIn('Mở cài đặt Chuột của Windows', installer)
+        # Uninstall restores the Windows Default cursor automatically: the
+        # app's --default reset first, then the same HKCU scheme values
+        # deleted directly so a missing/corrupt exe cannot strand the user
+        # on a custom cursor pointing at removed files.
+        self.assertIn('Restore the Windows default cursor before uninstalling', installer)
+        self.assertIn('Khôi phục con trỏ mặc định của Windows', installer)
         self.assertIn('Đã giữ con trỏ tùy chỉnh hiện tại', installer)
-        self.assertIn('No: Keep the current cursor; instructions will appear after uninstall', installer)
-        self.assertIn('ms-settings:mouse', installer)
-        self.assertNotIn('--default', installer)
+        self.assertIn('No: Keep the current custom cursor', installer)
+        self.assertNotIn('ms-settings:mouse', installer)
+        self.assertIn('cursor-shuffle.exe" --default', installer)
         self.assertIn('--quit', installer)
         self.assertIn('Function un.onUninstSuccess', installer)
         self.assertIn('Your current custom cursor was kept', installer)
         self.assertIn('Windows Default from the Scheme list', installer)
+        self.assertIn('/SD IDYES IDYES unInitDone IDNO unKeepCurrent', installer)
+        self.assertIn('SystemParametersInfoW(i 0x0057, i 0, p 0, i 3)', installer)
+        # Saved settings/themes are kept on uninstall (reinstall resumes them).
+        self.assertNotIn('UninstallRemoveData', installer)
+        from cursor_shuffle.windows.platform_backend import CANONICAL_TO_WIN
+
+        for value_name in CANONICAL_TO_WIN.values():
+            self.assertIn(
+                f'DeleteRegValue HKCU "Control Panel\\Cursors" "{value_name}"',
+                installer,
+                f"uninstaller must delete cursor value {value_name}",
+            )
+        self.assertIn('DeleteRegValue HKCU "Control Panel\\Cursors" ""', installer)
+        self.assertIn('DeleteRegValue HKCU "Control Panel\\Cursors" "Scheme Source"', installer)
 
         success_handler = installer.split("Function .onInstSuccess", 1)[1].split("FunctionEnd", 1)[0]
         self.assertIn('cursor-shuffle.exe.previous', success_handler)
@@ -396,13 +435,17 @@ class DesktopPreviewThemeTests(unittest.TestCase):
 
 
 class AppearanceTests(unittest.TestCase):
-    """The dark/light/system appearance preference is validated and portable."""
+    """The dark/light/corporate/system appearance preference is validated."""
 
     def test_defaults_to_dark_and_sanitizes(self) -> None:
         from cursor_shuffle.randomizer import sanitize_appearance
 
         self.assertEqual(default_settings()["appearance"], "dark")
         self.assertEqual(sanitize_appearance("light"), "light")
+        self.assertEqual(sanitize_appearance("corporate"), "corporate")
+        self.assertEqual(sanitize_appearance("CORPORATE"), "corporate")
+        self.assertEqual(sanitize_appearance("retro"), "retro")
+        self.assertEqual(sanitize_appearance("RETRO"), "retro")
         self.assertEqual(sanitize_appearance("SYSTEM"), "system")
         self.assertEqual(sanitize_appearance("dark"), "dark")
         self.assertEqual(sanitize_appearance("neon"), "dark")
@@ -414,6 +457,8 @@ class AppearanceTests(unittest.TestCase):
             path = Path(tmp) / "settings.json"
             path.write_text(json.dumps({"appearance": "light"}), encoding="utf-8")
             self.assertEqual(load_settings_file(path)["appearance"], "light")
+            path.write_text(json.dumps({"appearance": "corporate"}), encoding="utf-8")
+            self.assertEqual(load_settings_file(path)["appearance"], "corporate")
             path.write_text(json.dumps({"appearance": "bogus"}), encoding="utf-8")
             self.assertEqual(load_settings_file(path)["appearance"], "dark")
 
@@ -427,5 +472,9 @@ class AppearanceTests(unittest.TestCase):
         self.assertIn("appearance", PORTABLE_SETTINGS_KEYS)
         portable = sanitize_settings_for_backup({"appearance": "light", "size": 32})
         self.assertEqual(portable["appearance"], "light")
+        portable = sanitize_settings_for_backup({"appearance": "corporate", "size": 32})
+        self.assertEqual(portable["appearance"], "corporate")
         merged = merge_restored_settings({"appearance": "dark"}, {"appearance": "light"})
         self.assertEqual(merged["appearance"], "light")
+        merged = merge_restored_settings({"appearance": "dark"}, {"appearance": "corporate"})
+        self.assertEqual(merged["appearance"], "corporate")

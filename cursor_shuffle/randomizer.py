@@ -56,7 +56,9 @@ TRIGGER_IDS: tuple[str, ...] = (
     "idle",
 )
 AUTO_TRIGGER_IDS: tuple[str, ...] = tuple(t for t in TRIGGER_IDS if t not in ("clicks", "manual"))
-DEFAULT_TRIGGERS: tuple[str, ...] = ()
+# Fresh installs start with the time-interval rotation and the per-role
+# ("separately") randomization already enabled.
+DEFAULT_TRIGGERS: tuple[str, ...] = ("timer", "per_role")
 
 # Default minimum seconds between two *automatic* rotations (manual presses bypass).
 AUTO_TRIGGER_COOLDOWN_SECONDS = 20.0
@@ -169,7 +171,7 @@ def default_settings() -> dict:
         "active_role_assignments": {},
         "size": 24,
         "interval_minutes": 30,
-        "random_enabled": False,
+        "random_enabled": True,
         "random_pool_mode": "selected",
         "random_included": [],
         "random_included_initialized": False,
@@ -188,8 +190,9 @@ def default_settings() -> dict:
         "language": "auto",
         "appearance": "dark",
         # --- Shuffle triggers (2.1) ---
-        "shuffle_triggers": [],
-        "triggers_migrated": False,
+        # First run: interval rotation + per-role ("separately") on by default.
+        "shuffle_triggers": list(DEFAULT_TRIGGERS),
+        "triggers_migrated": True,
         "clicks_per_shuffle": 5,
         "shuffle_click_counter": 0,
         "startup_delay_seconds": 1,
@@ -347,9 +350,15 @@ def load_settings_file(config_file: Path | None = None) -> dict:
             return defaults
     except (json.JSONDecodeError, OSError):
         return defaults
-    # Merge with defaults (handles new keys)
+    # Merge with defaults (handles new keys). A pre-triggers (2.0) file has
+    # neither trigger key: it must still migrate from its legacy
+    # shuffle_mode instead of silently inheriting the fresh-install
+    # default triggers merged in below.
+    legacy_triggers_file = "triggers_migrated" not in data and "shuffle_triggers" not in data
     for k, v in defaults.items():
         data.setdefault(k, v)
+    if legacy_triggers_file:
+        data["triggers_migrated"] = False
     migrate_triggers(data)
     data["default_mode"] = bool(data.get("default_mode", False))
     data["pinned_roles"] = sanitize_pinned_roles(data.get("pinned_roles"))
@@ -404,11 +413,11 @@ def save_settings_file(settings: dict, config_file: Path | None = None) -> None:
 # Sanitization helpers
 # ---------------------------------------------------------------------------
 
-APPEARANCE_MODES: tuple[str, ...] = ("dark", "light", "system")
+APPEARANCE_MODES: tuple[str, ...] = ("dark", "light", "corporate", "retro", "system")
 
 
 def sanitize_appearance(mode: object) -> str:
-    """Normalize the persisted ``appearance`` setting to dark/light/system."""
+    """Normalize the persisted ``appearance`` setting to dark/light/corporate/retro/system."""
     value = str(mode or "").strip().lower()
     return value if value in APPEARANCE_MODES else "dark"
 

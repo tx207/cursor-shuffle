@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFormLayout,
@@ -19,6 +23,31 @@ from ...randomizer import CONFIG_FILE
 from .. import tokens
 from ..deps import dep
 from ..tokens import ABOUT_VIEW_MAX_WIDTH
+
+
+def windows_uninstall_executable(executable: str | Path | None = None) -> Path | None:
+    """Return the NSIS uninstaller sitting next to the frozen executable.
+
+    The Windows installer lays out ``cursor-shuffle.exe`` and
+    ``uninstall.exe`` side by side in the install directory; source runs
+    (``python main.py``) have no such sibling and correctly get ``None``.
+    """
+    exe = Path(executable) if executable is not None else Path(sys.executable)
+    candidate = exe.with_name("uninstall.exe")
+    return candidate if candidate.is_file() else None
+
+
+def launch_uninstaller(uninstaller: Path) -> bool:
+    """Open the Windows uninstaller without waiting for it.
+
+    The uninstaller itself closes the running app first (``--quit``), so
+    there is nothing to synchronize here.
+    """
+    try:
+        subprocess.Popen([str(uninstaller)])
+    except OSError:
+        return False
+    return True
 
 
 class AboutView:
@@ -78,6 +107,26 @@ class AboutView:
         window.check_updates_btn.setVisible(dep("sys").platform == "win32")
         window.check_updates_btn.clicked.connect(lambda: window.check_for_updates(manual=True))
         hero_vbox.addWidget(window.check_updates_btn, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        # Windows installer installs only: offer the matching uninstaller.
+        # Hidden on other platforms and for source/portable runs without an
+        # uninstall.exe next to the executable.
+        uninstall_path = (
+            windows_uninstall_executable() if dep("sys").platform == "win32" else None
+        )
+        self._uninstall_path = uninstall_path
+        window.uninstall_btn = window._translated_button("btn_uninstall_app")
+        window.uninstall_btn.setObjectName("dangerBtn")
+        window.uninstall_btn.setToolTip(window.tr_key("btn_uninstall_app_hint"))
+        window._bind_translation(
+            window.uninstall_btn, "btn_uninstall_app_hint", setter="setToolTip"
+        )
+        if uninstall_path is not None:
+            window.uninstall_btn.clicked.connect(
+                lambda _checked=False, path=uninstall_path: launch_uninstaller(path)
+            )
+        window.uninstall_btn.setVisible(uninstall_path is not None)
+        hero_vbox.addWidget(window.uninstall_btn, alignment=Qt.AlignmentFlag.AlignCenter)
 
         window.update_status_lbl = QLabel("")
         window.update_status_lbl.setObjectName("mutedText")
@@ -148,4 +197,4 @@ class AboutView:
         self.column.addLayout(how_row)
         self.column.addStretch()
 
-__all__ = ["AboutView"]
+__all__ = ["AboutView", "launch_uninstaller", "windows_uninstall_executable"]

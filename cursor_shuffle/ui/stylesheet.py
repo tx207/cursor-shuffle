@@ -2,8 +2,9 @@
 
 The whole interface is styled from :mod:`cursor_shuffle.ui.tokens`; views
 never embed their own QSS.  ``build_stylesheet(mode)`` produces the complete
-Qt stylesheet for ``"dark"`` or ``"light"`` and the module exposes the dark
-sheet as ``CURSOR_SHUFFLE_STYLESHEET`` for the bootstrap and tests.
+Qt stylesheet for ``"dark"``, ``"light"``, ``"corporate"`` or ``"retro"`` and the module
+exposes the dark sheet as ``CURSOR_SHUFFLE_STYLESHEET`` for the bootstrap
+and tests.
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ from .tokens import (
 # Font stacks — Inter / JetBrains Mono first with solid system fallbacks.
 SANS_FONT_STACK = '"Inter", "Noto Sans", "Cantarell", "Segoe UI", "DejaVu Sans", sans-serif'
 MONO_FONT_STACK = '"JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Consolas", monospace'
+# Retro Vintage headings (spec: Playfair Display; Georgia is the substitute).
+SERIF_FONT_STACK = '"Playfair Display", Georgia, "Songti SC", serif'
 
 
 def _badge(name: str, bg: str, border: str, fg: str) -> str:
@@ -823,11 +826,111 @@ QFrame#separator {{
     border: none;
 }}
 """)
+
+    # --- Corporate Clean overrides ----------------------------------------
+    # The shared sheet above is tuned for dark/light (6-10px radii).  The
+    # Corporate Clean spec calls for 12px cards, 8px buttons/inputs and fully
+    # rounded badges, so re-declare just those radii here; later rules of
+    # equal specificity win in Qt's cascade, leaving every colour and state
+    # from the palette untouched.  The spec's shadow steps, hover lift and
+    # offset focus ring cannot be expressed in QSS; ``elevation`` emulates
+    # them with graphics effects, guarded geometry shifts and an overlay.
+    if p.mode == "corporate":
+        add("""
+QFrame#card, QFrame#actionBar, QFrame#statePanel, QFrame#toastBar,
+QFrame#previewWell, QFrame#viewSwitcher, QFrame#segmentedControl {
+    border-radius: 12px;
+}
+QPushButton, QPushButton#primaryBtn, QPushButton#accentGhostBtn,
+QPushButton#presetBtn, QPushButton#dangerBtn, QPushButton#iconBtn,
+QPushButton#segBtn, QToolButton, QMenu::item {
+    border-radius: 8px;
+}
+QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit, QToolTip {
+    border-radius: 8px;
+}
+QPushButton#viewTabBtn {
+    border-radius: 9px;
+}
+QLabel#animatedBadge, QLabel#tagActive, QLabel#tagMixed, QLabel#tagPool,
+QLabel#tagMissing, QLabel#tagIncomplete, QLabel#tagNeutral,
+QLabel#warningPill, QLabel#infoPill, QLabel#positionPill,
+QLabel#versionPill, QLabel#activeBadge {
+    border-radius: 999px;
+}
+""")
+
+    # --- Retro Vintage overrides -------------------------------------------
+    # The shared sheet is tuned for dark/light (6-10px radii, 1px borders).
+    # Retro Vintage calls for 4px radii everywhere except stamp badges
+    # (999px), 2px brown-family borders, a sepia Letterpress primary whose
+    # pressed state goes transparent, and serif headings.  Later rules of
+    # equal specificity win, leaving palette colours/states intact.  The
+    # spec's uppercase + 0.16em heading tracking cannot be expressed in
+    # QSS; MainWindow._sync_retro_typography emulates it.  No shadow, lift
+    # or scale appears here on purpose: elevation emulation stays
+    # Corporate-only (Antique Stillness).
+    if p.mode == "retro":
+        add(f"""
+QFrame#card, QFrame#actionBar, QFrame#statePanel, QFrame#toastBar,
+QFrame#previewWell, QFrame#viewSwitcher, QFrame#segmentedControl {{
+    border-radius: 4px;
+}}
+QPushButton, QPushButton#primaryBtn, QPushButton#accentGhostBtn,
+QPushButton#presetBtn, QPushButton#dangerBtn, QPushButton#iconBtn,
+QPushButton#segBtn, QPushButton#viewTabBtn, QToolButton, QMenu::item {{
+    border-radius: 4px;
+}}
+QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit, QToolTip {{
+    border-radius: 4px;
+}}
+QLabel#animatedBadge, QLabel#tagActive, QLabel#tagMixed, QLabel#tagPool,
+QLabel#tagMissing, QLabel#tagIncomplete, QLabel#tagNeutral,
+QLabel#warningPill, QLabel#infoPill, QLabel#positionPill,
+QLabel#versionPill, QLabel#activeBadge {{
+    border-radius: 999px;
+}}
+QFrame#card, QFrame#actionBar, QFrame#statePanel, QFrame#previewWell,
+QFrame#viewSwitcher, QFrame#segmentedControl {{
+    border: 2px solid {p.border};
+}}
+QPushButton#segBtn {{
+    border: 2px solid transparent;
+}}
+QPushButton#segBtn:checked {{
+    border: 2px solid {p.border_strong};
+}}
+QPushButton#segBtn:checked:hover {{
+    border: 2px solid {p.accent};
+}}
+QLineEdit, QComboBox, QSpinBox {{
+    border: 2px solid {p.border_strong};
+}}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus {{
+    border: 2px solid {p.border_focus};
+}}
+QPushButton#primaryBtn {{
+    border: 2px solid {p.accent};
+}}
+QPushButton#primaryBtn:hover {{
+    border: 2px solid {p.accent_hover};
+}}
+QPushButton#primaryBtn:pressed {{
+    background-color: transparent;
+    border: 2px solid {p.accent};
+    color: {p.accent_fg};
+}}
+QLabel#sectionTitle, QLabel#cardTitle {{
+    font-family: {SERIF_FONT_STACK};
+}}
+""")
     return "".join(parts)
 
 
 DARK_STYLESHEET = build_stylesheet("dark")
 LIGHT_STYLESHEET = build_stylesheet("light")
+CORPORATE_STYLESHEET = build_stylesheet("corporate")
+RETRO_STYLESHEET = build_stylesheet("retro")
 CURSOR_SHUFFLE_STYLESHEET = DARK_STYLESHEET
 # Kept for older callers that swapped in a denser sheet on narrow windows; the
 # responsive spacing now comes from layout margins, so this is the dark sheet.
@@ -852,21 +955,40 @@ def _set_app_sheet(app, resolved: str) -> None:
         app.setStyleSheet(sheet)
 
 
+def _sync_elevation(app) -> None:
+    """Sync Corporate elevation emulation with the just-applied appearance.
+
+    Imported lazily so this module stays free of QtWidgets imports (the
+    headless CLI path relies on that); any failure here must never break
+    applying the stylesheet itself.
+    """
+    if app is None:
+        return
+    try:
+        from .elevation import sync_elevation
+
+        sync_elevation(app)
+    except Exception:
+        pass
+
+
 def apply_stylesheet(app, mode: object) -> str:
     """Apply the generated sheet for ``mode`` to ``app``; returns the mode."""
     resolved = normalize_mode(mode)
     set_active_mode(resolved)
     _set_app_sheet(app, resolved)
+    _sync_elevation(app)
     return resolved
 
 
 def apply_appearance(app, mode: object) -> str:
-    """Resolve ``dark|light|system``, select the palette and restyle ``app``.
+    """Resolve ``dark|light|corporate|retro|system``, select the palette, restyle.
 
-    Returns the resolved concrete mode (``dark`` or ``light``) so callers
-    can record what was actually applied.
+    Returns the resolved concrete mode (``dark``, ``light``,
+    ``corporate`` or ``retro``) so callers can record what was applied.
     """
     resolved = resolve_appearance(mode)
     set_active_mode(resolved)
     _set_app_sheet(app, resolved)
+    _sync_elevation(app)
     return resolved

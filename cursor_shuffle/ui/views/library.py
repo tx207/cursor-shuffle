@@ -128,6 +128,10 @@ class LibraryView:
         self.state_panel, self._state_icon, self._state_title, self._state_body = self.state
         self.state_panel.setParent(sidebar)
         self.state_panel.hide()
+        # The panel overlays the list, so it must follow the list's geometry
+        # whenever the layout settles or the window is resized (the first
+        # set_state_card call typically runs before the first layout pass).
+        window.list.installEventFilter(window)
 
         # Sidebar bottom bar: Import (primary), Refresh, More menu.
         bottom = QWidget()
@@ -463,10 +467,16 @@ class LibraryView:
             refresh_state_panel(self.state, "search")
         visible = kind in (LIBRARY_EMPTY, LIBRARY_NO_RESULTS)
         if visible:
-            geo = window.list.geometry()
-            self.state_panel.setGeometry(geo.adjusted(6, 6, -6, -6))
+            self.sync_state_panel_geometry()
             self.state_panel.raise_()
         self.state_panel.setVisible(visible)
+
+    def sync_state_panel_geometry(self) -> None:
+        """Pin the empty-state panel onto the list area (same parent)."""
+        geo = self._window.list.geometry()
+        if geo.width() <= 12 or geo.height() <= 12:
+            return
+        self.state_panel.setGeometry(geo.adjusted(6, 6, -6, -6))
 
     def apply_applied_state(self, applied: bool, name: str = "") -> None:
         """Reflect \"Apply\" success with the ✓ Applied label until selection changes."""

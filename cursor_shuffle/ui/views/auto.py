@@ -36,6 +36,7 @@ class AutoView:
         self.public_shortcuts: QLabel | None = None
         self._apply_platform_gating()
         self.page, self.column = self._make_scroll()
+        self._build_appearance_card()
         self._build_scheduler_card()
         self._build_pin_card()
         self._build_hotkey_card()
@@ -74,7 +75,61 @@ class AutoView:
         scroll.setWidget(outer)
         return scroll, col_vbox
 
-    # --- Card 1: scheduler ------------------------------------------------
+    # --- Card 1: appearance -------------------------------------------------
+    def _build_appearance_card(self) -> None:
+        window = self._window
+        self.column.addWidget(window._translated_section_title("lbl_appearance"))
+        card = make_card()
+        form = QFormLayout(card)
+        form.setContentsMargins(16, 14, 16, 14)
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(10)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+
+        # Appearance switch: Dark / Light / Corporate / Retro / follow the OS
+        # scheme.  Built as a segmented control so the active look is visible
+        # at a glance.  It leads the page: the look applies instantly, before
+        # any shuffle scheduling is touched.
+        window.appearance_selector = QFrame()
+        window.appearance_selector.setObjectName("segmentedControl")
+        appearance_row = QHBoxLayout(window.appearance_selector)
+        appearance_row.setContentsMargins(3, 3, 3, 3)
+        appearance_row.setSpacing(2)
+        window._appearance_group = QButtonGroup(window.appearance_selector)
+        window._appearance_group.setExclusive(True)
+        window.appearance_buttons = {}
+        current_appearance = dep("sanitize_appearance")(window.settings.get("appearance", "dark"))
+        pal = tokens.palette()
+        for idx, (value, icon_name, label_key, hint_key) in enumerate(
+            (
+                ("dark", "moon", "appearance_dark", "appearance_dark_hint"),
+                ("light", "sun", "appearance_light", "appearance_light_hint"),
+                ("corporate", "briefcase", "appearance_corporate", "appearance_corporate_hint"),
+                ("retro", "book", "appearance_retro", "appearance_retro_hint"),
+                ("system", "monitor", "appearance_system", "appearance_system_hint"),
+            )
+        ):
+            btn = window._translated_button(label_key)
+            btn.setObjectName("segBtn")
+            btn.setCheckable(True)
+            btn.setChecked(value == current_appearance)
+            btn.setIcon(svg_icon(icon_name, pal.text_secondary if value != current_appearance else pal.accent_fg, 14))
+            btn.setIconSize(QSize(14, 14))
+            btn.setProperty("_iconName", icon_name)
+            btn.setProperty("_appearanceValue", value)
+            btn.setToolTip(window.tr_key(hint_key))
+            window._bind_translation(btn, hint_key, setter="setToolTip")
+            btn.clicked.connect(
+                lambda _checked=False, mode=value: window._on_appearance_selected(mode)
+            )
+            window._appearance_group.addButton(btn, idx)
+            window.appearance_buttons[value] = btn
+            appearance_row.addWidget(btn)
+
+        window._add_translated_form_row(form, "lbl_appearance", window.appearance_selector)
+        self.column.addWidget(card)
+
+    # --- Card 2: scheduler ------------------------------------------------
     def _build_scheduler_card(self) -> None:
         window = self._window
         trigs = dep("sanitize_triggers")(window.settings.get("shuffle_triggers"))
@@ -420,47 +475,10 @@ class AutoView:
         if l_idx >= 0:
             window.lang_combo.setCurrentIndex(l_idx)
 
-        # Appearance switch: Dark / Light / follow the OS colour scheme.
-        # Built as a segmented control so the active look is visible at a glance.
-        window.appearance_selector = QFrame()
-        window.appearance_selector.setObjectName("segmentedControl")
-        appearance_row = QHBoxLayout(window.appearance_selector)
-        appearance_row.setContentsMargins(3, 3, 3, 3)
-        appearance_row.setSpacing(2)
-        window._appearance_group = QButtonGroup(window.appearance_selector)
-        window._appearance_group.setExclusive(True)
-        window.appearance_buttons = {}
-        current_appearance = dep("sanitize_appearance")(window.settings.get("appearance", "dark"))
-        pal = tokens.palette()
-        for idx, (value, icon_name, label_key, hint_key) in enumerate(
-            (
-                ("dark", "moon", "appearance_dark", "appearance_dark_hint"),
-                ("light", "sun", "appearance_light", "appearance_light_hint"),
-                ("system", "monitor", "appearance_system", "appearance_system_hint"),
-            )
-        ):
-            btn = window._translated_button(label_key)
-            btn.setObjectName("segBtn")
-            btn.setCheckable(True)
-            btn.setChecked(value == current_appearance)
-            btn.setIcon(svg_icon(icon_name, pal.text_secondary if value != current_appearance else pal.accent_fg, 14))
-            btn.setIconSize(QSize(14, 14))
-            btn.setProperty("_iconName", icon_name)
-            btn.setProperty("_appearanceValue", value)
-            btn.setToolTip(window.tr_key(hint_key))
-            window._bind_translation(btn, hint_key, setter="setToolTip")
-            btn.clicked.connect(
-                lambda _checked=False, mode=value: window._on_appearance_selected(mode)
-            )
-            window._appearance_group.addButton(btn, idx)
-            window.appearance_buttons[value] = btn
-            appearance_row.addWidget(btn)
-
         form.addRow(window.autostart_toggle)
         form.addRow(window.tray_info_lbl)
         window._add_translated_form_row(form, "lbl_close_action", window.close_behavior_combo)
         window._add_translated_form_row(form, "lbl_language", window.lang_combo)
-        window._add_translated_form_row(form, "lbl_appearance", window.appearance_selector)
         self.column.addWidget(card)
 
     def _build_save_row(self) -> None:
@@ -478,7 +496,7 @@ class AutoView:
 
     # --- State updates ------------------------------------------------------
     def refresh_appearance_icons(self) -> None:
-        """Recolour the dark/light/system glyphs after an appearance change."""
+        """Recolour the appearance glyphs after an appearance change."""
         buttons = getattr(self._window, "appearance_buttons", None)
         if not buttons:
             return
