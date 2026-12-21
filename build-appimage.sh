@@ -15,7 +15,7 @@ cd "$ROOT"
 
 APP_ID="io.github.tx207.cursor-shuffle"
 APP_NAME="Cursor_Shuffle"
-VERSION="$(".venv/bin/python" -c 'from cursor_shuffle import APP_VERSION; print(APP_VERSION)' 2>/dev/null || printf '1.1.0.3')"
+VERSION="$(".venv/bin/python" -c 'from cursor_shuffle import APP_VERSION; print(APP_VERSION)' 2>/dev/null || printf '1.1.1')"
 ARCH="$(uname -m)"
 case "$ARCH" in
     amd64) ARCH="x86_64" ;;

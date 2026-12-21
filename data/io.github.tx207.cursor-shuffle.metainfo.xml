@@ -37,6 +37,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.1.1" date="2026-12-21">
+      <description>
+        <p>Version bump to 1.1.1.</p>
+      </description>
+    </release>
     <release version="1.1.0.3" date="2026-12-20">
       <description>
         <p>Fix the cursor preview and library thumbnails staying empty after startup until the window was hidden and shown again.</p>
