@@ -4,8 +4,10 @@ from __future__ import annotations
 import io
 import os
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stdout
+from threading import Event
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -22,6 +24,7 @@ except ImportError as qt_error:  # pragma: no cover
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
+from PySide6.QtTest import QTest
 
 from cursor_shuffle.app import run_headless_cli
 from cursor_shuffle.platform_backend import LinuxBackend
@@ -202,6 +205,12 @@ class DefaultCursorUiTests(unittest.TestCase):
         window.deleteLater()
         self.app.processEvents()
 
+    def _wait_for_apply(self, window: MainWindow) -> None:
+        deadline = time.monotonic() + 3
+        while window._apply_in_progress and time.monotonic() < deadline:
+            QTest.qWait(10)
+        self.assertFalse(window._apply_in_progress)
+
     def test_default_pauses_features_and_apply_resumes_them(self) -> None:
         record = {
             "id": "Demo",
@@ -260,7 +269,23 @@ class DefaultCursorUiTests(unittest.TestCase):
                 self.assertFalse(window.randomize())
 
                 # Exercise the same clicked(bool) signal path used by the UI.
-                window.apply_btn.click()
+                apply_gate = Event()
+
+                def slow_apply(*_args):
+                    return apply_gate.wait(timeout=2), []
+
+                apply.side_effect = slow_apply
+                try:
+                    window.apply_btn.click()
+                    self.assertTrue(window._apply_in_progress)
+                    self.assertTrue(window._default_mode)
+                    self.app.processEvents()
+                    self.assertTrue(window._apply_in_progress)
+                    self.assertIn("Demo", window.statusBar().currentMessage())
+                finally:
+                    apply_gate.set()
+                self._wait_for_apply(window)
+                self.assertIsNone(window.active_badge.graphicsEffect())
                 self.assertEqual(window.current_id, "Demo")
                 self.assertFalse(window._default_mode)
                 self.assertFalse(window.settings["default_mode"])
@@ -283,6 +308,7 @@ class DefaultCursorUiTests(unittest.TestCase):
                     patch("cursor_shuffle.ui.QMessageBox.warning"),
                 ):
                     window.apply_btn.click()
+                    self._wait_for_apply(window)
                 self.assertTrue(window._default_mode)
                 self.assertTrue(window.settings["default_mode"])
                 self.assertEqual(window.settings["active_theme"], "Demo")

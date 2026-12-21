@@ -109,7 +109,7 @@ class _ButtonFeedbackOverlay(QWidget):
         self._pulse_strength = 0.0
         self._pulse_kind = "success"
         self._pulse_anim = QVariantAnimation(self)
-        self._pulse_anim.setDuration(420)
+        self._pulse_anim.setDuration(320)
         self._pulse_anim.setStartValue(1.0)
         self._pulse_anim.setEndValue(0.0)
         self._pulse_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -129,7 +129,7 @@ class _ButtonFeedbackOverlay(QWidget):
         self._hover_active = False
         self._press_strength = 0.0
         self._press_anim = QVariantAnimation(self)
-        self._press_anim.setDuration(180)
+        self._press_anim.setDuration(135)
         self._press_anim.setStartValue(1.0)
         self._press_anim.setEndValue(0.0)
         self._press_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
@@ -312,6 +312,8 @@ class ButtonFeedbackController(QObject):
             btn.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
             self._sync_cursor(btn)
             btn.installEventFilter(self)
+            btn.pressed.connect(self._on_button_pressed)
+            btn.released.connect(self._on_button_released)
 
         for control_cls in (QCheckBox, QSlider):
             for ctrl in root.findChildren(control_cls):
@@ -322,13 +324,20 @@ class ButtonFeedbackController(QObject):
                 ctrl.installEventFilter(self)
 
     def _on_button_pressed(self) -> None:
-        """Legacy slot kept for API parity: flash the press tint for ``sender()``."""
+        """Use Qt activation signals for mouse and keyboard feedback alike."""
         button = self.sender()
         if not isinstance(button, QPushButton) or not button.isEnabled():
             return
         overlay = self._overlay_for(button, create=True)
         if overlay is not None:
             overlay.set_pressed(True)
+
+    def _on_button_released(self) -> None:
+        button = self.sender()
+        if isinstance(button, QPushButton):
+            overlay = self._overlay_for(button, create=False)
+            if overlay is not None:
+                overlay.set_pressed(False)
 
     def pulse(self, button: QPushButton | None, kind: str = "success") -> None:
         if button is None or not button.isEnabled():
@@ -361,15 +370,6 @@ class ButtonFeedbackController(QObject):
                 overlay = self._overlay_for(obj, create=False)
                 if overlay is not None:
                     overlay.set_hovered(True)
-            elif etype == QEvent.Type.MouseButtonPress:
-                overlay = self._overlay_for(obj, create=False)
-                if overlay is not None or obj.isEnabled():
-                    overlay = self._overlay_for(obj, create=True)
-                    overlay.set_pressed(True)
-            elif etype == QEvent.Type.MouseButtonRelease:
-                overlay = self._overlay_for(obj, create=False)
-                if overlay is not None:
-                    overlay.set_pressed(False)
             elif etype in (QEvent.Type.HoverLeave, QEvent.Type.Leave):
                 self._hovered.discard(bid)
                 overlay = self._overlay_for(obj, create=False)

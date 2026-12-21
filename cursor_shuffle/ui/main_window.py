@@ -21,6 +21,7 @@ from PySide6.QtCore import (
     QEasingCurve,
     QEvent,
     QPoint,
+    QPointF,
     Qt,
     QTimer,
     QUrl,
@@ -44,6 +45,7 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QInputDialog,
+    QLabel,
     QMainWindow,
     QMenu,
     QProgressDialog,
@@ -188,6 +190,7 @@ class MainWindow(QMainWindow):
         self._toast_anim_group: QParallelAnimationGroup | None = None
         self._page_fade_anim: QVariantAnimation | None = None
         self._page_fade_widget: QWidget | None = None
+        self._appearance_snapshot: QLabel | None = None
         self._pending_size_preview: tuple[Path, int, dict[str, str]] | None = None
         self._size_preview_timer = QTimer(self)
         self._size_preview_timer.setSingleShot(True)
@@ -225,7 +228,7 @@ class MainWindow(QMainWindow):
         self.preview.set_suspended(not self.isVisible())
         self.setup_ipc_server()
         self.setup_tray()
-        self._sync_system_toggles()
+        self._apply_local_toggles()
         self.refresh()
 
         self.shortcut = QShortcut(QKeySequence(self.settings.get("hotkey", "Ctrl+Alt+R")), self)
@@ -292,6 +295,11 @@ class MainWindow(QMainWindow):
         requested = dep("sanitize_appearance")(mode)
         previous = getattr(self, "_appearance_mode", None)
         app = QApplication.instance()
+        surface = self.centralWidget() if self.isVisible() and hasattr(self, "views") else None
+        snapshot = None
+        if surface is not None and previous != tokens.resolve_appearance(requested):
+            self._stop_page_fade()
+            snapshot = surface.grab()
         resolved = "dark"
         try:
             from .stylesheet import apply_appearance
@@ -299,8 +307,6 @@ class MainWindow(QMainWindow):
             resolved = apply_appearance(app, requested)
         except Exception:
             try:
-                from . import tokens
-
                 resolved = tokens.set_active_mode(tokens.resolve_appearance(requested))
             except Exception:
                 resolved = requested if requested in tokens.CONCRETE_APPEARANCES else "dark"
@@ -313,6 +319,13 @@ class MainWindow(QMainWindow):
         if previous != resolved or not hasattr(self, "views"):
             if hasattr(self, "views"):
                 self._refresh_appearance()
+            if snapshot is not None and not snapshot.isNull():
+                overlay = QLabel(surface)
+                overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+                overlay.setPixmap(snapshot)
+                overlay.setGeometry(surface.rect())
+                overlay.raise_()
+                self._animate_page_enter(overlay, outgoing=True)
         return resolved
 
     def _refresh_appearance(self) -> None:
@@ -1067,20 +1080,34 @@ class MainWindow(QMainWindow):
                 pass
             self._page_fade_widget = None
 
-    def _animate_page_enter(self, page: QWidget | None) -> None:
+        if self._appearance_snapshot is not None:
+            self._appearance_snapshot.hide()
+            self._appearance_snapshot.deleteLater()
+            self._appearance_snapshot = None
+
+    def _animate_page_enter(self, page: QWidget | None, *, outgoing: bool = False) -> None:
         self._stop_page_fade()
         if page is None or not self.isVisible():
             return
         effect = QGraphicsOpacityEffect(page)
-        effect.setOpacity(0.72)
+        start, end = (1.0, 0.0) if outgoing else (0.72, 1.0)
+        effect.setOpacity(start)
         page.setGraphicsEffect(effect)
         anim = QVariantAnimation(self)
-        # Retro Vintage transitions never run faster than 150ms (Slow
-        # Passage); the other appearances keep the snappier 140ms fade.
-        anim.setDuration(300 if tokens.active_mode() == "retro" else 140)
-        anim.setStartValue(0.72)
-        anim.setEndValue(1.0)
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        # Crossfades ease in and out; incoming panels accelerate sooner so
+        # navigation still feels immediate. The Bézier endpoints stay flat
+        # to avoid a sudden opacity change at either end of the transition.
+        duration, acceleration, braking = (220, 0.38, 0.22) if outgoing else (160, 0.18, 0.30)
+        if tokens.active_mode() == "retro":
+            duration = 300
+        curve = QEasingCurve(QEasingCurve.Type.BezierSpline)
+        curve.addCubicBezierSegment(
+            QPointF(acceleration, 0.0), QPointF(braking, 1.0), QPointF(1.0, 1.0)
+        )
+        anim.setDuration(duration)
+        anim.setStartValue(start)
+        anim.setEndValue(end)
+        anim.setEasingCurve(curve)
 
         def _on_fade_value(v) -> None:
             if self._page_fade_anim is not anim:
@@ -1101,11 +1128,18 @@ class MainWindow(QMainWindow):
                 except RuntimeError:
                     pass
                 self._page_fade_widget = None
+            if self._appearance_snapshot is page:
+                page.hide()
+                page.deleteLater()
+                self._appearance_snapshot = None
             anim.deleteLater()
 
         anim.finished.connect(_cleanup)
         self._page_fade_anim = anim
         self._page_fade_widget = page
+        if outgoing:
+            self._appearance_snapshot = page
+            page.show()
         anim.start()
 
     def _on_view_switched(self, idx: int) -> None:
@@ -1309,6 +1343,8 @@ class MainWindow(QMainWindow):
         desktop theme is snapshotted first; when it cannot be read confidently
         the preview stays inside the app instead of guessing a restore value.
         """
+        if self._apply_in_progress:
+            return
         try:
             if not dep("supports_desktop_cursor_preview")():
                 return
@@ -1490,6 +1526,8 @@ class MainWindow(QMainWindow):
         notify: bool = False,
         trigger_button=None,
     ) -> None:
+        if self._apply_in_progress:
+            return
         px = self.size.value()
         pulse_target = trigger_button or getattr(self, "btn_apply_size", None)
         if getattr(self, "_default_mode", False):
@@ -1612,7 +1650,10 @@ class MainWindow(QMainWindow):
     def _update_status_indicator(self) -> None:
         if not hasattr(self, "views"):
             return
-        apply_window_state(self, self._current_ui_state())
+        state = self._current_ui_state()
+        apply_window_state(self, state)
+        selected = self.list.currentItem()
+        self.views.library.apply_applied_state(bool(selected and selected.data(ROLE_ACTIVE)))
         if hasattr(self, "trigger_checks"):
             self._on_triggers_changed()
 
@@ -1850,11 +1891,7 @@ class MainWindow(QMainWindow):
             act = QAction(t["name"], self.tray_quick_menu)
             act.setCheckable(True)
             act.setChecked(
-                not getattr(self, "_default_mode", False)
-                and (
-                    t["id"] == self.current_id
-                    or t["id"] == self.settings.get("custom_cursor_base_id")
-                )
+                self._is_active_pack(t["id"])
             )
             tid = t["id"]
             act.triggered.connect(lambda _checked=False, theme_id=tid: self._apply_by_id(theme_id))
@@ -1912,6 +1949,8 @@ class MainWindow(QMainWindow):
         self._background_tasks.clear()
 
     def _quit_application(self) -> None:
+        if self._apply_in_progress:
+            return
         self._quitting = True
         self._cancel_background_tasks()
         self._shutdown_preview_workers()
@@ -1944,6 +1983,9 @@ class MainWindow(QMainWindow):
             self.showMinimized()
             return
 
+        if self._apply_in_progress:
+            event.ignore()
+            return
         self._cancel_background_tasks()
         self._shutdown_preview_workers()
         super().closeEvent(event)
@@ -2149,80 +2191,8 @@ class MainWindow(QMainWindow):
         signals_were_blocked = self.list.blockSignals(True)
         self.list.clear()
         for t in self.themes:
-            is_mixed = bool(t.get("is_mixed") or is_mixed_theme(t))
-            is_virtual = bool(t.get("virtual"))
-            missing_roles = [str(role) for role in (t.get("missing_roles") or [])]
-            has_missing = bool(t.get("missing") or missing_roles)
-            item = QListWidgetItem(t["name"])
-            source_label = (
-                self.tr_key("tag_mixed")
-                if is_mixed
-                else self.tr_key("filter_user" if t["user"] else "filter_system")
-            )
-            tooltip = f"{t['id']} ({source_label})"
-            if is_mixed:
-                tooltip += f"\n{self.tr_key('mixed_pack_hint')}"
-            if has_missing:
-                tooltip += "\n" + (
-                    self.tr_key("missing_roles", roles=", ".join(missing_roles))
-                    if missing_roles
-                    else self.tr_key("missing_files")
-                )
-            item.setToolTip(tooltip)
-            item.setData(ROLE_ID, t["id"])
-            item.setData(ROLE_USER, t["user"])
-            item.setData(ROLE_COUNT, t["count"])
-            item.setData(
-                ROLE_ACTIVE,
-                not getattr(self, "_default_mode", False)
-                and (
-                    t["id"] == self.current_id
-                    or t["id"] == self.settings.get("custom_cursor_base_id")
-                ),
-            )
-            item.setData(ROLE_PATH, t["path"])
-            item.setData(ROLE_MIXED, is_mixed)
-            item.setData(ROLE_MISSING_ROLES, missing_roles)
-            item.setData(
-                ROLE_MIXED_TAG,
-                self.tr_key("tag_mixed") if is_mixed else "",
-            )
-            item.setData(
-                ROLE_MISSING_TAG,
-                self.tr_key("tag_missing") if has_missing else "",
-            )
-            item.setData(ROLE_VIRTUAL, is_virtual)
-            item.setData(ROLE_GENERATED, is_generated_theme(t))
-            item.setData(
-                ROLE_SUBTITLE,
-                self.tr_key(
-                    "mixed_pack_subtitle" if is_mixed else "summary_short",
-                    kind=source_label,
-                    count=t["count"],
-                ),
-            )
-            item.setData(ROLE_ACTIVE_TAG, self.tr_key("tag_active"))
-            item.setData(ROLE_POOL_TAG, self.tr_key("tag_pool"))
-            if is_generated_theme(t):
-                # A generated mix is an output, never another shuffle source.
-                item.setCheckState(Qt.CheckState.Unchecked)
-                if is_mixed:
-                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
-            else:
-                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                item.setCheckState(
-                    Qt.CheckState.Checked if t["id"] in included_set else Qt.CheckState.Unchecked
-                )
-            # Cached icons are cheap to reuse regardless of row position;
-            # uncached icons are primed asynchronously with selected/active
-            # packs first below.
-            icon = (
-                get_thumbnail_if_cached(Path(t["path"]), 26)
-                if t.get("path")
-                else None
-            )
-            if icon is not None and not icon.isNull():
-                item.setIcon(icon)
+            item = QListWidgetItem()
+            self._fill_library_item(item, t, included_set)
             self.list.addItem(item)
         self._populating_list = False
 
@@ -2249,6 +2219,77 @@ class MainWindow(QMainWindow):
         self._rebuild_pin_combos()
         self._update_status_indicator()
         self._prime_thumbnails_async(self.themes)
+
+    def _fill_library_item(self, item, t: dict, included_set: set) -> None:
+        is_mixed = bool(t.get("is_mixed") or is_mixed_theme(t))
+        is_virtual = bool(t.get("virtual"))
+        missing_roles = [str(role) for role in (t.get("missing_roles") or [])]
+        has_missing = bool(t.get("missing") or missing_roles)
+        item.setText(t["name"])
+        source_label = (
+            self.tr_key("tag_mixed")
+            if is_mixed
+            else self.tr_key("filter_user" if t["user"] else "filter_system")
+        )
+        tooltip = f"{t['id']} ({source_label})"
+        if is_mixed:
+            tooltip += f"\n{self.tr_key('mixed_pack_hint')}"
+        if has_missing:
+            tooltip += "\n" + (
+                self.tr_key("missing_roles", roles=", ".join(missing_roles))
+                if missing_roles
+                else self.tr_key("missing_files")
+            )
+        item.setToolTip(tooltip)
+        item.setData(ROLE_ID, t["id"])
+        item.setData(ROLE_USER, t["user"])
+        item.setData(ROLE_COUNT, t["count"])
+        item.setData(
+            ROLE_ACTIVE,
+            self._is_active_pack(t["id"]),
+        )
+        item.setData(ROLE_PATH, t["path"])
+        item.setData(ROLE_MIXED, is_mixed)
+        item.setData(ROLE_MISSING_ROLES, missing_roles)
+        item.setData(
+            ROLE_MIXED_TAG,
+            self.tr_key("tag_mixed") if is_mixed else "",
+        )
+        item.setData(
+            ROLE_MISSING_TAG,
+            self.tr_key("tag_missing") if has_missing else "",
+        )
+        item.setData(ROLE_VIRTUAL, is_virtual)
+        item.setData(ROLE_GENERATED, is_generated_theme(t))
+        item.setData(
+            ROLE_SUBTITLE,
+            self.tr_key(
+                "mixed_pack_subtitle" if is_mixed else "summary_short",
+                kind=source_label,
+                count=t["count"],
+            ),
+        )
+        item.setData(ROLE_ACTIVE_TAG, self.tr_key("tag_active"))
+        item.setData(ROLE_POOL_TAG, self.tr_key("tag_pool"))
+        if is_generated_theme(t):
+            # A generated mix is an output, never another shuffle source.
+            item.setCheckState(Qt.CheckState.Unchecked)
+            if is_mixed:
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
+        else:
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(
+                Qt.CheckState.Checked if t["id"] in included_set else Qt.CheckState.Unchecked
+            )
+        # Cached icons are cheap to reuse regardless of row position;
+        # uncached icons are primed asynchronously with selected/active
+        # packs first below.
+        icon = (
+            get_thumbnail_if_cached(Path(t["path"]), 26)
+            if t.get("path")
+            else None
+        )
+        item.setIcon(icon if icon is not None else QIcon())
 
     def _on_list_item_checked(self, item) -> None:
         if self._populating_list:
@@ -2511,6 +2552,32 @@ class MainWindow(QMainWindow):
             self, APP_NAME, self.tr_key("folder_open_failed", path=target)
         )
 
+    def _is_active_pack(self, theme_id: str) -> bool:
+        return bool(theme_id and not self._default_mode and theme_id == self.current_id)
+
+    def _sync_selected_shuffle_mode(self, _item=None) -> None:
+        theme = self.selected()
+        if not theme:
+            return
+        separate = bool(theme.get("is_mixed") or is_mixed_theme(theme))
+        check = self.trigger_checks["per_role"]
+        triggers = sanitize_triggers(self.settings.get("shuffle_triggers"))
+        if ("per_role" in triggers) != separate:
+            selected_triggers = set(triggers)
+            if separate:
+                selected_triggers.add("per_role")
+            else:
+                selected_triggers.discard("per_role")
+            self.settings["shuffle_triggers"] = [tid for tid in TRIGGER_IDS if tid in selected_triggers]
+            self.save_settings()
+        check.setChecked(separate)
+
+    def _on_library_selection_changed(self, current, previous) -> None:
+        self._sync_selected_shuffle_mode(current)
+        self.show_details(current, previous)
+        preview = self.preview if current is not None and self.preview.isVisible() else None
+        self._animate_page_enter(preview)
+
     def _update_list_active_labels(self) -> None:
         self._populating_list = True
         for i in range(self.list.count()):
@@ -2518,11 +2585,7 @@ class MainWindow(QMainWindow):
             tid = it.data(ROLE_ID)
             it.setData(
                 ROLE_ACTIVE,
-                not getattr(self, "_default_mode", False)
-                and (
-                    tid == self.current_id
-                    or tid == self.settings.get("custom_cursor_base_id")
-                ),
+                self._is_active_pack(tid),
             )
         self._populating_list = False
         self.list.viewport().update()
@@ -2562,6 +2625,8 @@ class MainWindow(QMainWindow):
 
     def apply_default_cursor(self, *_args) -> bool:
         """Restore the OS pointer and pause conflicting shuffle features."""
+        if self._apply_in_progress:
+            return False
         self._default_saved_theme_id = (
             self.current_id
             or self._default_saved_theme_id
@@ -2615,6 +2680,15 @@ class MainWindow(QMainWindow):
             # Keep the "active: … (N px)" message the happy path just posted.
             if self.statusBar().currentMessage() == busy_message:
                 self.statusBar().clearMessage()
+        return self._finish_apply(
+            theme_id, self.size.value(), ok, errors, show_dialog, custom_base_id,
+            select_row=True, defer_preview=defer_preview,
+        )
+
+    def _finish_apply(
+        self, theme_id, size, ok, errors, show_dialog, custom_base_id,
+        *, select_row=False, defer_preview=False,
+    ) -> bool:
         errors = list(errors or [])
         if not ok:
             detail = "\n".join(errors[:5]) or self.tr_key("default_reset_unknown_error")
@@ -2635,26 +2709,28 @@ class MainWindow(QMainWindow):
         self._default_saved_theme_id = ""
         self.settings["custom_cursor_base_id"] = custom_base_id
         self.settings["active_theme"] = self.current_id
-        self.settings["size"] = self.size.value()
+        self.settings["size"] = size
         if self._default_mode:
             self._set_default_mode(False)
         self.save_settings()
         self._update_list_active_labels()
         self._rebuild_tray_quick_menu()
-        self._update_status_indicator()
 
-        signals_were_blocked = self.list.blockSignals(True) if defer_preview else False
-        try:
+        if select_row:
             for i in range(self.list.count()):
-                if self.list.item(i).data(ROLE_ID) == theme_id:
-                    self.list.setCurrentRow(i)
+                item = self.list.item(i)
+                if item.data(ROLE_ID) == theme_id and item is not self.list.currentItem():
+                    blocked = self.list.blockSignals(True)
+                    try:
+                        self.list.setCurrentRow(i)
+                    finally:
+                        self.list.blockSignals(blocked)
+                    if not defer_preview:
+                        self.show_details(item)
                     break
-        finally:
-            if defer_preview:
-                self.list.blockSignals(signals_were_blocked)
-
+        self._update_status_indicator()
         self.statusBar().showMessage(
-            f"{self.tr_key('active_prefix')}: {theme_id} ({self.size.value()} px)", 5000
+            f"{self.tr_key('active_prefix')}: {theme_id} ({size} px)", 5000
         )
         if errors:
             detail = "\n".join(errors[:5])
@@ -2686,22 +2762,11 @@ class MainWindow(QMainWindow):
                 # a real mixed pack first, just like the pack's Random button.
                 self.randomize_mixed(allow_default_exit=True)
                 return
-            mappings = self._cursor_mappings_for(t["id"])
-            if mappings:
-                custom_id, _custom_path = dep("generate_custom_cursor_theme")(
-                    Path(t["path"]),
-                    mappings,
-                    dep("USER_THEMES"),
-                    CONFIG_DIR / "cursor-originals",
-                )
-                ok = self._apply_by_id(
-                    custom_id,
-                    show_dialog=True,
-                    custom_base_id=t["id"],
-                )
-            else:
-                ok = self._apply_by_id(t["id"], show_dialog=True)
-            self._pulse_button(getattr(self, "apply_btn", None), "success" if ok else "error")
+            if self._apply_in_progress:
+                return
+            if self._desktop_preview_snapshot is not None:
+                self._restore_desktop_cursor_preview()
+            self._apply_selected_async(t, self._cursor_mappings_for(t["id"]))
         except Exception as exc:
             self._pulse_button(getattr(self, "apply_btn", None), "error")
             self.show_toast(
@@ -2709,6 +2774,67 @@ class MainWindow(QMainWindow):
                 kind="error",
                 timeout_ms=7000,
             )
+
+    def _apply_selected_async(self, theme: dict, mappings: dict) -> None:
+        theme_id, path, size = theme["id"], Path(theme["path"]), self.size.value()
+        mappings = dict(mappings)
+        self._apply_in_progress = True
+        self._set_button_busy(self.apply_btn, True)
+        self.statusBar().showMessage(f"{self.tr_key('apply_busy')} {theme['name']}", 0)
+        animation = None
+        if tokens.active_mode() != "retro":
+            badge_effect = QGraphicsOpacityEffect(self.active_badge)
+            badge_effect.setOpacity(1.0)
+            self.active_badge.setGraphicsEffect(badge_effect)
+            animation = QVariantAnimation(self.active_badge)
+            animation.setDuration(850)
+            animation.setStartValue(1.0)
+            animation.setKeyValueAt(0.5, 0.55)
+            animation.setEndValue(1.0)
+            animation.setLoopCount(-1)
+            animation.valueChanged.connect(badge_effect.setOpacity)
+            animation.start()
+
+        def apply(_progress):
+            target = theme_id
+            if mappings:
+                target, _ = dep("generate_custom_cursor_theme")(
+                    path, mappings, dep("USER_THEMES"), CONFIG_DIR / "cursor-originals",
+                )
+            ok, errors = dep("apply_theme")(target, size)
+            return target, ok, errors
+
+        task = _BackgroundTask(apply, self)
+        self._background_tasks.append(task)
+
+        def done(result):
+            self._apply_in_progress = False
+            self._set_button_busy(self.apply_btn, False)
+            if animation is not None:
+                animation.stop()
+                animation.deleteLater()
+                self.active_badge.setGraphicsEffect(None)
+            self.statusBar().clearMessage()
+            if self._quitting:
+                return
+            target, ok, errors = result
+            applied = self._finish_apply(
+                target, size, ok, errors, False, theme_id if mappings else "",
+            )
+            if applied and not errors:
+                self.show_toast(self.tr_key("toast_applied", name=theme["name"]), kind="success")
+            self._pulse_button(self.apply_btn, "success" if applied else "error")
+
+        def release():
+            if task in self._background_tasks:
+                self._background_tasks.remove(task)
+            task.deleteLater()
+
+        task.succeeded.connect(done)
+        task.failed.connect(lambda error: done((theme_id, False, [error])))
+        task.cancelled.connect(lambda: done((theme_id, False, [])))
+        task.finished.connect(release)
+        task.start()
 
     def _refresh_mixed_after_rotation(
         self,
@@ -2727,9 +2853,23 @@ class MainWindow(QMainWindow):
             return
         for stale_path in dep("cleanup_stale_mixed_cursor_themes")(dep("USER_THEMES"), Path(mixed_path)):
             evict_theme_cache(stale_path)
-        records = [theme for theme in self.themes if not is_mixed_theme(theme)]
-        records.append(info)
-        self._populate_themes(records, preview_force=True)
+        if not self.themes or not is_mixed_theme(self.themes[0]):
+            self._populate_themes([*self.themes, info], preview_force=True)
+            return
+        theme = self._prepare_theme(info)
+        theme.update(is_mixed=True, virtual=False)
+        self._library_revision += 1
+        self.themes[0] = theme
+        item = self.list.item(0)
+        blocked = self.list.blockSignals(True)
+        try:
+            self._fill_library_item(item, theme, set())
+            self.list.setCurrentItem(item)
+        finally:
+            self.list.blockSignals(blocked)
+        self.filter_themes(self.search.text())
+        self.show_details(item, force_preview=True)
+        self._prime_thumbnails_async(self.themes)
 
     def _mixed_theme_paths(self) -> list[Path]:
         return [
@@ -2761,6 +2901,8 @@ class MainWindow(QMainWindow):
         pressing the pack's Random button always performs a fresh per-role
         draw, while explicit role pins continue to take precedence.
         """
+        if self._apply_in_progress:
+            return False
         if self._default_mode and not allow_default_exit:
             self._pulse_button(getattr(self, "btn_mixed_random", None), "info")
             self.show_toast(self.tr_key("toast_default_mode_active"), kind="info")
@@ -2825,6 +2967,8 @@ class MainWindow(QMainWindow):
         args (Qt ``clicked`` checked-state) are accepted and ignored.
         Returns True when a rotation actually happened.
         """
+        if self._apply_in_progress:
+            return False
         if trigger is None:
             trigger = "manual" if manual_trigger else "timer"
         is_manual = trigger == "manual"
@@ -2912,7 +3056,9 @@ class MainWindow(QMainWindow):
                     self.show_toast(self.tr_key("shuffle_pool_empty"), kind="info")
                 return False
             record_shuffle_outcome(self.settings, choice["id"])
-            self._apply_by_id(choice["id"], show_dialog=False, defer_preview=True)
+            if not self._apply_by_id(choice["id"], show_dialog=False, defer_preview=True):
+                self._pulse_button(feedback_btn, "error")
+                return False
             # _apply_by_id deliberately deferred the row signal.  Synchronize
             # details and force one preview reload even if the row did not move.
             self.show_details(self.list.currentItem(), force_preview=True)
@@ -3871,6 +4017,8 @@ class MainWindow(QMainWindow):
     # --- Event filter (host resize keeps the toast pinned) ----------------------
     def eventFilter(self, watched, event) -> bool:
         if watched is self.centralWidget() and event.type() == QEvent.Type.Resize:
+            if self._appearance_snapshot is not None:
+                self._stop_page_fade()
             toast = getattr(getattr(self, "views", None), "toast", None)
             if toast is not None:
                 toast.reposition()

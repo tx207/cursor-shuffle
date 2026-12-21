@@ -184,6 +184,27 @@ class UiRegressionTests(unittest.TestCase):
                 save_file.assert_called()
                 self.assertIn("appearance", toast.call_args.args[0].lower())
 
+                window.show()
+                self.app.processEvents()
+                window._on_appearance_selected("dark")
+                first_snapshot = window._appearance_snapshot
+                self.assertIsNotNone(first_snapshot)
+                self.assertEqual(first_snapshot.geometry(), window.centralWidget().rect())
+                self.assertTrue(first_snapshot.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents))
+                window._on_appearance_selected("light")
+                self.assertTrue(first_snapshot.isHidden())
+                self.assertIsNotNone(window._appearance_snapshot)
+                animation = window._page_fade_anim
+                curve = animation.easingCurve()
+                samples = [curve.valueForProgress(i / 20) for i in range(21)]
+                self.assertEqual(samples[0], 0.0)
+                self.assertEqual(samples[-1], 1.0)
+                self.assertEqual(samples, sorted(samples))
+                self.assertLess(samples[1], 0.05)  # gently leaves the old theme
+                self.assertGreater(samples[-2], 0.95)  # settles without a snap
+                animation.setCurrentTime(animation.duration())
+                self.assertIsNone(window._appearance_snapshot)
+
                 # Corporate Clean applies its own sheet and spec palette.
                 with patch.object(window, "show_toast"):
                     QTest.mouseClick(
@@ -1295,6 +1316,7 @@ class MixedRotationPreviewTests(unittest.TestCase):
 
     def test_due_mixed_rotation_updates_same_row_and_displayed_preview(self) -> None:
         from cursor_shuffle.cursor_customization import generate_mixed_cursor_theme
+        from cursor_shuffle.ui.library_list import ROLE_ACTIVE
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1368,6 +1390,8 @@ class MixedRotationPreviewTests(unittest.TestCase):
                     self.assertEqual(window.list.currentRow(), 0)
                     self._wait_for_preview_color(window, old_path, "#ff0000")
 
+                    mixed_row = window.list.item(0)
+                    base_row = window.list.item(1)
                     new_plan = {
                         "pool_size": 2,
                         "reason": "",
@@ -1385,6 +1409,18 @@ class MixedRotationPreviewTests(unittest.TestCase):
                         self.assertTrue(window.randomize(trigger="timer"))
                         refresh_library.assert_not_called()
 
+                    self.assertIs(window.list.item(0), mixed_row)
+                    self.assertIs(window.list.item(1), base_row)
+                    self.assertTrue(mixed_row.data(ROLE_ACTIVE))
+                    self.assertFalse(base_row.data(ROLE_ACTIVE))
+                    self.assertEqual(window.settings["custom_cursor_base_id"], "PackA")
+                    self.assertNotIn("per_role", window.settings["shuffle_triggers"])
+
+                    # Clicking the already selected Mixed row must also enable separately.
+                    window.list.itemClicked.emit(mixed_row)
+                    self.assertTrue(window.trigger_checks["per_role"].isChecked())
+                    self.assertIn("per_role", window.settings["shuffle_triggers"])
+
                     new_id = window.current_id
                     new_path = Path(window.selected()["path"])
                     self.assertNotEqual(new_id, old_id)
@@ -1396,6 +1432,10 @@ class MixedRotationPreviewTests(unittest.TestCase):
                     # A normal pack can also remain on the same row.  Deferring
                     # the row signal must not skip its mandatory preview reload.
                     window.list.setCurrentRow(1)
+                    self.assertFalse(window.trigger_checks["per_role"].isChecked())
+                    self.assertNotIn("per_role", window.settings["shuffle_triggers"])
+                    self.assertTrue(mixed_row.data(ROLE_ACTIVE))
+                    self.assertFalse(base_row.data(ROLE_ACTIVE))
                     self._wait_for_preview_color(window, source_paths["PackA"], "#ff0000")
                     normal_plan = {
                         "pool_size": 2,
