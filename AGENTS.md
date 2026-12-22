@@ -73,7 +73,7 @@ The interface is a package so screens stay independently readable:
 - `workers.py` — `_BackgroundTask` and the bounded decode pools.
 - `components/library_list.py` — theme list widget and its item delegate.
 - `components/preview.py` — `CheckerboardCanvas` and `CursorPreviewWidget`.
-- `components/dialogs.py` — modal/non-modal dialogs (BLZ guide, win2xcur setup, missing
+- `components/dialogs.py` — modal/non-modal dialogs (BLZ guide, missing
   import).
 - `views/` — one module per screen (`header`, `sidebar`, `toast`, `library`,
   `auto`, `settings`, `about`, `statusbar`); each exposes a `build(window, …)` helper and keeps

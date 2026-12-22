@@ -105,7 +105,7 @@ from .theme.tokens import (
     WINDOW_MIN_SIZE,
 )
 from .deps import dep
-from .components.dialogs import BlzGuideDialog, MissingCursorImportDialog, Win2xcurSetupDialog
+from .components.dialogs import BlzGuideDialog, MissingCursorImportDialog
 from .components.library_list import (
     ROLE_ACTIVE,
     ROLE_ACTIVE_TAG,
@@ -3483,41 +3483,13 @@ class MainWindow(QMainWindow):
         if not self.settings.get("blz_guide_seen", False):
             self.show_blz_guide()
 
-    def ensure_win2xcur(self) -> Path | None:
-        """Return win2xcur path, or show the setup guide and return its result.
-
-        Called before converting a selected Windows pack on Linux.
-        """
-        found = dep("find_win2xcur")()
-        if found is not None:
-            return found
-        return self.show_win2xcur_setup_dialog()
-
-    def show_win2xcur_setup_dialog(self, error_detail: str | None = None) -> Path | None:
-        dialog = Win2xcurSetupDialog(self, i18n=self.i18n, error_detail=error_detail)
-        dialog.exec()
-        return dialog.win2xcur_path
-
     def _handle_import_failure(self, message: str) -> None:
-        """Route win2xcur problems to the setup guide; everything else as a dialog."""
-        lowered = (message or "").lower()
-        if "win2xcur" in lowered or "magickwand" in lowered or "libmagick" in lowered:
-            self.show_win2xcur_setup_dialog(error_detail=message)
-        else:
-            dep("QMessageBox").critical(self, APP_NAME, message)
+        dep("QMessageBox").critical(self, APP_NAME, message)
 
-    def _import_windows_from_path(
-        self, source: Path, win2xcur_path: Path | None = None
-    ) -> None:
-        win2xcur_exe = win2xcur_path
-        if dep("sys").platform != "win32" and win2xcur_exe is None:
-            win2xcur_exe = self.ensure_win2xcur()
-            if win2xcur_exe is None:
-                return
-
+    def _import_windows_from_path(self, source: Path) -> None:
         def _work(progress):
             return dep("build_windows_theme")(
-                source, dep("USER_THEMES"), progress=progress, win2xcur_path=win2xcur_exe
+                source, dep("USER_THEMES"), progress=progress
             )
 
         def _done(result) -> None:

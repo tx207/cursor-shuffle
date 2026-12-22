@@ -16,7 +16,6 @@ from typing import Any
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from ..core.archive_safe import export_theme_zip, extract_themes_safely, validate_internal_symlinks
-from ..platforms.distro_info import distro_setup_key
 from ..platforms.linux import (
     GlobalMouseClickListener,
     apply_theme,
@@ -59,7 +58,7 @@ from ..services.update_checker import (
     download_release_installer,
     launch_windows_installer,
 )
-from ..cursors.windows_cursor import build_windows_theme, find_win2xcur
+from ..cursors.windows_cursor import build_windows_theme
 from .components.widgets import make_section_title
 from ..cursors.xcursor import (
     IS_FLATPAK,
@@ -86,11 +85,9 @@ __all__ = [
     "current_cursor_theme",
     "dep",
     "detect_gnome_tray_support",
-    "distro_setup_key",
     "download_release_installer",
     "export_theme_zip",
     "extract_themes_safely",
-    "find_win2xcur",
     "generate_custom_cursor_theme",
     "generate_mixed_cursor_theme",
     "get_system_theme_dirs",

@@ -19,7 +19,7 @@ from xml.etree import ElementTree
 from cursor_shuffle import APP_VERSION
 from cursor_shuffle.app import run_headless_cli
 from cursor_shuffle.core.archive_safe import export_theme_zip, extract_themes_safely
-from cursor_shuffle.platforms.distro_info import distro_setup_key
+from cursor_shuffle.platforms.distro_info import detect_distro
 from cursor_shuffle.core.i18n import tr
 from cursor_shuffle.core.randomizer import (
     CANONICAL_ROLES,
@@ -394,12 +394,12 @@ class MetadataTests(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "release-windows.yml").read_text(encoding="utf-8")
         self.assertIn(f"default: '{APP_VERSION}'", workflow)
 
-    def test_distro_setup_key_uses_other_for_unknown(self) -> None:
+    def test_detect_distro_identifies_void(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             release = Path(tmp) / "os-release"
             release.write_text("ID=void\nNAME=Void\n", encoding="utf-8")
             with patch("cursor_shuffle.platforms.distro_info._OS_RELEASE_PATHS", (release,)):
-                self.assertEqual(distro_setup_key(), "other")
+                self.assertEqual(detect_distro().package_manager, "xbps")
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@
     <ul>
       <li>One random mechanism (Shuffle Bag) with six trigger situations</li>
       <li>Pin a fixed cursor per role (pointer, text, wait, …)</li>
-      <li>Native Windows .cur/.ani import; Linux conversion through win2xcur</li>
+      <li>Native Windows .cur/.ani import; built-in Linux conversion</li>
       <li>Live cursor previews with hotspot and animation</li>
       <li>Deep desktop integration: GNOME, KDE, XFCE, Hyprland, GTK3/4</li>
       <li>Backup &amp; restore across distributions</li>

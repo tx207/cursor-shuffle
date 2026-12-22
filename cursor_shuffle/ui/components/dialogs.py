@@ -1,15 +1,11 @@
-"""Dialogs: BLZ download guide, missing-cursor log, win2xcur setup."""
+"""Dialogs: BLZ download guide and missing-cursor log."""
 
 from __future__ import annotations
 
-import os
-from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QApplication,
-    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -21,13 +17,10 @@ from PySide6.QtWidgets import (
 )
 
 from ...core.i18n import Translator
-from ...cursors.windows_cursor import WIN2XCUR_DISTRO_IDS, WIN2XCUR_SETUP_COMMANDS, win2xcur_search_paths
-from ...cursors.xcursor import IS_FLATPAK
 from ..theme import tokens
-from ..deps import dep
 from ..theme.icons import icon as svg_icon
 from ..theme.icons import pixmap as svg_pixmap
-from .widgets import ButtonFeedbackController, make_separator
+from .widgets import ButtonFeedbackController
 
 # Original channels and direct support. The VSThemes entry is explicitly a
 # community/sample link, not a full-version download.
@@ -301,198 +294,6 @@ class MissingCursorImportDialog(QDialog):
         self.adjustSize()
 
 
-class Win2xcurSetupDialog(QDialog):
-    """In-app guide to install win2xcur (one-time prerequisite).
-
-    Shows per-distro two-step install commands (system ImageMagick/pipx,
-    then ``pipx install win2xcur``) with copy buttons, a Browse button for an
-    already-installed binary, plus a Re-check button that rescans the known
-    win2xcur locations immediately. On success ``win2xcur_path`` holds the
-    executable and the dialog can be accepted via Continue.
-    """
-
-    def __init__(self, parent=None, i18n: Translator | None = None, error_detail: str | None = None):
-        super().__init__(parent)
-        self.i18n = i18n or Translator("en")
-        self.win2xcur_path: Path | None = None
-        self.setWindowTitle(self.i18n.tr("win2xcur_setup_title"))
-        self.setModal(True)
-        self.setMinimumWidth(560)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 20, 22, 18)
-        layout.setSpacing(12)
-
-        layout.addLayout(
-            _dialog_header(
-                self.i18n.tr("win2xcur_setup_title"),
-                icon_name="download",
-                object_name="win2xcurTitle",
-            )
-        )
-
-        intro = QLabel(self.i18n.tr("win2xcur_setup_intro"))
-        intro.setObjectName("mutedText")
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
-
-        if IS_FLATPAK:
-            flatpak_note = QLabel(self.i18n.tr("win2xcur_flatpak_unsupported"))
-            flatpak_note.setObjectName("warningPill")
-            flatpak_note.setWordWrap(True)
-            layout.addWidget(flatpak_note)
-
-        self._error_lbl: QLabel | None = None
-        if error_detail:
-            self._error_lbl = QLabel(error_detail)
-            self._error_lbl.setObjectName("warningPill")
-            self._error_lbl.setWordWrap(True)
-            layout.addWidget(self._error_lbl)
-
-        distro_row = QHBoxLayout()
-        distro_row.setSpacing(8)
-        distro_lbl = QLabel(self.i18n.tr("win2xcur_lbl_distro"))
-        distro_lbl.setObjectName("cardTitle")
-        distro_row.addWidget(distro_lbl)
-        self.distro_combo = QComboBox()
-        for distro_id in WIN2XCUR_DISTRO_IDS:
-            self.distro_combo.addItem(self.i18n.tr(f"distro_{distro_id}"), distro_id)
-        detected = dep("distro_setup_key")()
-        if detected == "ubuntu":  # listed together with Debian
-            detected = "debian"
-        detected_idx = self.distro_combo.findData(detected)
-        if detected_idx >= 0:
-            self.distro_combo.setCurrentIndex(detected_idx)
-        self.distro_combo.currentIndexChanged.connect(self._update_commands)
-        distro_row.addWidget(self.distro_combo, 1)
-        layout.addLayout(distro_row)
-
-        layout.addWidget(make_separator())
-
-        self.step1_lbl = QLabel(self.i18n.tr("win2xcur_step1"))
-        self.step1_lbl.setObjectName("cardTitle")
-        layout.addWidget(self.step1_lbl)
-        self.step1_edit = self._make_command_edit()
-        layout.addWidget(self.step1_edit)
-        row1 = QHBoxLayout()
-        self.copy1_btn = QPushButton(self.i18n.tr("win2xcur_copy"))
-        self.copy1_btn.setProperty("btnSize", "sm")
-        self.copy1_btn.clicked.connect(lambda _c=False: self._copy(self.step1_edit))
-        row1.addStretch()
-        row1.addWidget(self.copy1_btn)
-        layout.addLayout(row1)
-
-        self.step2_lbl = QLabel(self.i18n.tr("win2xcur_step2"))
-        self.step2_lbl.setObjectName("cardTitle")
-        layout.addWidget(self.step2_lbl)
-        self.step2_edit = self._make_command_edit()
-        layout.addWidget(self.step2_edit)
-        row2 = QHBoxLayout()
-        self.copy2_btn = QPushButton(self.i18n.tr("win2xcur_copy"))
-        self.copy2_btn.setProperty("btnSize", "sm")
-        self.copy2_btn.clicked.connect(lambda _c=False: self._copy(self.step2_edit))
-        self.browse_btn = QPushButton(self.i18n.tr("win2xcur_browse"))
-        self.browse_btn.setProperty("btnSize", "sm")
-        self.browse_btn.clicked.connect(self._browse)
-        row2.addStretch()
-        row2.addWidget(self.browse_btn)
-        row2.addWidget(self.copy2_btn)
-        layout.addLayout(row2)
-
-        self.status_lbl = QLabel("")
-        self.status_lbl.setWordWrap(True)
-        self.status_lbl.setObjectName("mutedText")
-        layout.addWidget(self.status_lbl)
-
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
-        self.recheck_btn = QPushButton(self.i18n.tr("win2xcur_recheck"))
-        self.recheck_btn.clicked.connect(self.recheck)
-        self.continue_btn = QPushButton(self.i18n.tr("win2xcur_continue"))
-        self.continue_btn.setObjectName("primaryBtn")
-        self.continue_btn.setEnabled(False)
-        self.continue_btn.clicked.connect(self.accept)
-        self.close_btn = QPushButton(self.i18n.tr("win2xcur_close"))
-        self.close_btn.clicked.connect(self.reject)
-        btn_row.addWidget(self.recheck_btn)
-        btn_row.addStretch()
-        btn_row.addWidget(self.close_btn)
-        btn_row.addWidget(self.continue_btn)
-        layout.addLayout(btn_row)
-
-        self._feedback = ButtonFeedbackController(self)
-        self._feedback.attach(self)
-        self._update_commands(self.distro_combo.currentIndex())
-        # Without this a long, wrapped error is squeezed and loses lines.
-        self.setMinimumHeight(layout.totalHeightForWidth(self.minimumWidth()))
-
-    @staticmethod
-    def _make_command_edit() -> QPlainTextEdit:
-        edit = QPlainTextEdit()
-        edit.setObjectName("monoEdit")
-        edit.setReadOnly(True)
-        edit.setFixedHeight(96)
-        return edit
-
-    def _update_commands(self, _index: int = -1) -> None:
-        distro_id = self.distro_combo.currentData() or "other"
-        step1, step2 = WIN2XCUR_SETUP_COMMANDS[distro_id]
-        self.step1_edit.setPlainText(step1)
-        self.step2_edit.setPlainText(step2)
-
-    def _copy(self, edit: QPlainTextEdit) -> None:
-        QApplication.clipboard().setText(edit.toPlainText())
-        self.status_lbl.setText(self.i18n.tr("win2xcur_copied"))
-        btn = self.copy1_btn if edit is self.step1_edit else self.copy2_btn
-        self._feedback.pulse(btn, "success")
-
-    def _accept_path(self, path: Path, status_key: str) -> None:
-        self.win2xcur_path = path
-        self.status_lbl.setText(self.i18n.tr(status_key, path=str(path)))
-        self.status_lbl.setObjectName("infoPill")
-        self._repolish(self.status_lbl)
-        self.continue_btn.setEnabled(True)
-
-    @staticmethod
-    def _repolish(widget) -> None:
-        style = widget.style()
-        if style is not None:
-            style.unpolish(widget)
-            style.polish(widget)
-
-    def _browse(self) -> None:
-        chosen, _filter = dep("QFileDialog").getOpenFileName(
-            self, self.i18n.tr("win2xcur_browse_title"), str(Path.home() / ".local" / "bin"), "All files (*)"
-        )
-        if not chosen:
-            return
-        candidate = Path(chosen).expanduser()
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            self._accept_path(candidate, "win2xcur_found")
-            return
-        self.win2xcur_path = None
-        self.continue_btn.setEnabled(False)
-        self.status_lbl.setText(self.i18n.tr("win2xcur_browse_invalid"))
-        self.status_lbl.setObjectName("warningPill")
-        self._repolish(self.status_lbl)
-
-    def recheck(self) -> bool:
-        """Rescan win2xcur locations now; unlock Continue when found."""
-        found = dep("find_win2xcur")()
-        if found is not None:
-            self._accept_path(found, "win2xcur_found")
-            self._feedback.pulse(self.recheck_btn, "success")
-            return True
-        self.win2xcur_path = None
-        self.continue_btn.setEnabled(False)
-        searched = ", ".join(["$PATH", *[str(p) for p in win2xcur_search_paths()]])
-        self.status_lbl.setText(self.i18n.tr("win2xcur_not_found_yet", paths=searched))
-        self.status_lbl.setObjectName("warningPill")
-        self._repolish(self.status_lbl)
-        self._feedback.pulse(self.recheck_btn, "info")
-        return False
-
-
 __all__ = [
     "BLZ_DOWNLOAD_LINKS",
     "BLZ_KOFI_LINK_KEYS",
@@ -502,6 +303,5 @@ __all__ = [
     "BlzGuideDialog",
     "MissingCursorImportDialog",
     "VS_THEMES_VIVIAN_URL",
-    "Win2xcurSetupDialog",
     "svg_icon",
 ]

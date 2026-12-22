@@ -2,18 +2,18 @@
 
 Windows installs the original files directly into the shared theme layout;
 no converter, symlink privilege or administrator rights are required.  Linux
-uses the external ``win2xcur`` converter to produce standard Xcursor files.
+uses the built-in converter to produce standard Xcursor files.
 Both paths validate inputs, map the 15 canonical roles and install
 atomically under ``index.theme`` + ``cursors/``.
 """
 
 from __future__ import annotations
 
+import csv
 import os
 import re
 import shutil
 import stat
-import subprocess
 import sys
 import tempfile
 import zipfile
@@ -26,20 +26,14 @@ from ..core.randomizer import CANONICAL_ROLES
 __all__ = [
     "CANONICAL_ROLES",
     "SYMLINK_ALIASES",
-    "WIN2XCUR_DISTRO_IDS",
-    "WIN2XCUR_SETUP_COMMANDS",
-    "Win2xcurConversionError",
-    "Win2xcurNotFoundError",
+    "XCURSOR_ROLE_NAMES",
     "WindowsImportCancelled",
     "WindowsImportResult",
     "build_windows_theme",
-    "convert_with_win2xcur",
-    "find_win2xcur",
     "map_windows_filename",
     "parse_install_inf",
     "parse_windows_cursor",
     "validate_windows_cursor_bytes",
-    "win2xcur_search_paths",
 ]
 
 def parse_windows_cursor(filepath: Path, preferred_size: int = 24):
@@ -71,38 +65,49 @@ class WindowsImportResult:
     copied_files: int = 0
 
 
-# Standard Xcursor alias symlinks per canonical anchor (relative targets).
-SYMLINK_ALIASES: dict[str, list[str]] = {
-    "default": (
-        "left_ptr arrow alias copy link context-menu grab openhand dnd-copy "
-        "dnd-link dotbox dot_box_mask icon target zoom-in zoom-out pirate "
-        "center_ptr color-picker down-arrow left-arrow right-arrow draft_large "
-        "draft_small draped_box ll_angle lr_angle ul_angle ur_angle "
-        "top_left_arrow right_ptr top_left_corner top_right_corner top_side "
-        "bottom_side left_side right_side top_tee bottom_tee left_tee right_tee "
-        "sb_down_arrow sb_left_arrow sb_right_arrow vertical-text wayland-cursor "
-        "x-cursor X_cursor 1081e37283d90000800003c07f3ef6bf "
+# Internal application role -> (canonical Xcursor filename, compatibility names).
+# Keep this as the single source for conversion, discovery and mixed themes.
+_XCURSOR_ROLE_DEFINITIONS: dict[str, tuple[str, str]] = {
+    "default": ("left_ptr", (
+        "arrow alias copy context-menu dnd-copy dnd-link dotbox dot_box_mask icon target "
+        "zoom-in zoom-out pirate color-picker down-arrow left-arrow right-arrow draft_large "
+        "draft_small draped_box ll_angle lr_angle ul_angle ur_angle top_left_arrow "
+        "top_tee bottom_tee left_tee right_tee sb_down_arrow sb_left_arrow sb_right_arrow "
+        "wayland-cursor x-cursor X_cursor 1081e37283d90000800003c07f3ef6bf "
         "3085a0e285430894940527032f8b26df 6407b0e94181790501fd1e167b474872 "
         "640fb0e74195791501fd1ed57b41487f a2a266d0498c3104214a47bd64ab0fc8 "
         "b66166c04f8c3109214a4fbd64a50fc8"
-    ).split(),
-    "pointer": "hand hand2 pointing_hand hand1 9d800788f1b08800ae810202380a0822 e29285e634086352946a0e7090d73106".split(),
-    "wait": ["watch"],
-    "progress": "left_ptr_watch half-busy 00000000000000020006000e7e9ffc3f 08e8e1c95fe2fc01f976f1e063a24ccd 3ecb610c1bf2410f44200f48c40d3599".split(),
-    "help": "question_arrow whats_this left_ptr_help 5c6cd98b3f3ebcb1f9c7f1c204630408 d9ce0ab605698f320427677b458ad60b".split(),
-    "crosshair": "cross plus cell tcross cross_reverse diamond_cross".split(),
-    "text": "xterm ibeam".split(),
-    "pencil": ["draft"],
-    "not-allowed": "forbidden no-drop dnd-no-drop circle crossed_circle 03b6e0fcb3499374a867c041f52298f0".split(),
-    "size_ver": "ns-resize n-resize s-resize row-resize split_v v_double_arrow double_arrow sb_v_double_arrow size-ver 2870a09082c103050810ffdffffe0204 00008160000006810000408080010102".split(),
-    "size_hor": "ew-resize e-resize w-resize col-resize split_h h_double_arrow sb_h_double_arrow size-hor 028006030e0e7ebffc7f7070c0600140 14fef782d02440884392942c11205230".split(),
-    "size_fdiag": "nwse-resize nw-resize se-resize bd_double_arrow size-fdiag c7088f0f3e6c8088236ef8e1e3e70000".split(),
-    "size_bdiag": "nesw-resize ne-resize sw-resize fd_double_arrow size-bdiag fcf1c3c7cd4491d801f1e1c78f100000".split(),
-    "fleur": "move size_all grabbing closedhand dnd-move dnd-none dnd-ask all-scroll fcf21c00b30f7e3f83fe0dfd12e71cff 4498f0e0c1937ffe01fd06f973665830 9081237383d90e509aa00f00170e968f".split(),
-    "up-arrow": ["sb_up_arrow"],
+    )),
+    "help": ("question_arrow", "whats_this left_ptr_help 5c6cd98b3f3ebcb1f9c7f1c204630408 d9ce0ab605698f320427677b458ad60b"),
+    "progress": ("left_ptr_watch", "half-busy 00000000000000020006000e7e9ffc3f 08e8e1c95fe2fc01f976f1e063a24ccd 3ecb610c1bf2410f44200f48c40d3599"),
+    "wait": ("watch", "busy"),
+    "crosshair": ("crosshair", "cross plus cell tcross cross_reverse diamond_cross"),
+    "text": ("xterm", "ibeam vertical-text"),
+    "pencil": ("pencil", "draft"),
+    "not-allowed": ("crossed_circle", "forbidden no-drop dnd-no-drop circle 03b6e0fcb3499374a867c041f52298f0"),
+    "size_ver": ("sb_v_double_arrow", "top_side bottom_side ns-resize n-resize s-resize row-resize split_v v_double_arrow double_arrow size-ver 2870a09082c103050810ffdffffe0204 00008160000006810000408080010102"),
+    "size_hor": ("sb_h_double_arrow", "left_side right_side ew-resize e-resize w-resize col-resize split_h h_double_arrow size-hor 028006030e0e7ebffc7f7070c0600140 14fef782d02440884392942c11205230"),
+    "size_fdiag": ("size_fdiag", "top_left_corner bottom_right_corner nwse-resize nw-resize se-resize bd_double_arrow size-fdiag c7088f0f3e6c8088236ef8e1e3e70000"),
+    "size_bdiag": ("size_bdiag", "top_right_corner bottom_left_corner nesw-resize ne-resize sw-resize fd_double_arrow size-bdiag fcf1c3c7cd4491d801f1e1c78f100000"),
+    "fleur": ("fleur", "move size_all grabbing closedhand dnd-move dnd-none dnd-ask all-scroll fcf21c00b30f7e3f83fe0dfd12e71cff 4498f0e0c1937ffe01fd06f973665830 9081237383d90e509aa00f00170e968f"),
+    "up-arrow": ("center_ptr", "sb_up_arrow up_arrow right_ptr"),
+    "pointer": ("hand2", "hand pointing_hand hand1 link grab openhand 9d800788f1b08800ae810202386a0822 9d800788f1b08800ae810202380a0822 e29285e634086352946a0e7090d73106"),
+    "pin": ("pin", ""),
+    "person": ("person", ""),
 }
 
-# Normalised Windows role / file-stem names -> canonical Xcursor role.
+# The app continues to use its stable internal role names, while imported
+# themes use the canonical Xcursor names as their real files.
+XCURSOR_ROLE_NAMES: dict[str, str] = {
+    role: canonical for role, (canonical, _) in _XCURSOR_ROLE_DEFINITIONS.items()
+}
+SYMLINK_ALIASES: dict[str, list[str]] = {
+    role: ([canonical] if canonical != role else [])
+    + [name for name in extra.split() if name != role and name != canonical]
+    for role, (canonical, extra) in _XCURSOR_ROLE_DEFINITIONS.items()
+}
+
+# Normalised Windows role / file-stem names -> stable application role.
 _WINDOWS_ROLE_MAP: dict[str, str] = {
     "arrow": "default",
     "normal": "default",
@@ -118,6 +123,7 @@ _WINDOWS_ROLE_MAP: dict[str, str] = {
     "cross": "crosshair",
     "precision": "crosshair",
     "ibeam": "text",
+    "beam": "text",
     "text": "text",
     "nwpen": "pencil",
     "pen": "pencil",
@@ -141,46 +147,72 @@ _WINDOWS_ROLE_MAP: dict[str, str] = {
     "sizenwse": "size_fdiag",
     "sizefdiag": "size_fdiag",
     "dgn1": "size_fdiag",
+    "diag1": "size_fdiag",
     "sizendiag": "size_fdiag",
     "sizenesw": "size_bdiag",
     "sizebdiag": "size_bdiag",
     "dgn2": "size_bdiag",
+    "diag2": "size_bdiag",
     "move": "fleur",
     "fleur": "fleur",
     "sizeall": "fleur",
     "uparrow": "up-arrow",
     "alternate": "up-arrow",
+    "alt": "up-arrow",
     "up": "up-arrow",
     "hand": "pointer",
     "link": "pointer",
     "hyperlink": "pointer",
     "pointer": "pointer",
+    "pin": "pin",
+    "person": "person",
 }
 
 # Ordered substring heuristics for stems like "Arrow (Working)" or
 # "Busy Animated Cursor". Checked only after exact normalised matches.
 _SUBSTRING_RULES: tuple[tuple[str, str], ...] = (
+    # More specific names must precede generic words such as arrow or hand.
     ("appstarting", "progress"),
+    ("working", "progress"),
+    ("progress", "progress"),
+    ("notallowed", "not-allowed"),
     ("unavail", "not-allowed"),
-    ("sizens", "size_ver"),
-    ("sizewe", "size_hor"),
     ("sizenwse", "size_fdiag"),
-    ("sizene", "size_bdiag"),
+    ("sizenesw", "size_bdiag"),
+    ("sizensw", "size_fdiag"),
+    ("sizefdiag", "size_fdiag"),
+    ("sizebdiag", "size_bdiag"),
+    ("diag1", "size_fdiag"),
+    ("dgn1", "size_fdiag"),
+    ("diag2", "size_bdiag"),
+    ("dgn2", "size_bdiag"),
+    ("sizens", "size_ver"),
+    ("sizever", "size_ver"),
+    ("sizewe", "size_hor"),
+    ("sizehor", "size_hor"),
+    ("sizeall", "fleur"),
+    ("uparrow", "up-arrow"),
+    ("alternate", "up-arrow"),
+    ("handwriting", "pencil"),
     ("crosshair", "crosshair"),
+    ("precision", "crosshair"),
+    ("cross", "crosshair"),
     ("ibeam", "text"),
-    ("arrow", "default"),
     ("help", "help"),
     ("wait", "wait"),
     ("busy", "wait"),
-    ("working", "progress"),
     ("move", "fleur"),
-    ("uparrow", "up-arrow"),
     ("hand", "pointer"),
+    ("pointer", "pointer"),
     ("link", "pointer"),
     ("pen", "pencil"),
     ("text", "text"),
+    ("beam", "text"),
+    ("vertical", "size_ver"),
     ("vert", "size_ver"),
+    ("horizontal", "size_hor"),
     ("horz", "size_hor"),
+    ("arrow", "default"),
 )
 
 
@@ -189,7 +221,7 @@ def _normalise_key(text: str) -> str:
 
 
 def map_windows_filename(filename: str) -> str | None:
-    """Map a Windows cursor file/role name to a canonical Xcursor role."""
+    """Map a Windows cursor file/role name to an internal application role."""
     stem = Path(filename).stem
     key = _normalise_key(stem)
     if key in _WINDOWS_ROLE_MAP:
@@ -241,7 +273,10 @@ def parse_install_inf(inf_path: Path) -> tuple[str | None, dict[str, str]]:
     references, and UTF-8, UTF-16 and cp1252 files are accepted.
     """
     try:
-        text = _decode_inf(Path(inf_path).read_bytes())
+        inf_path = Path(inf_path)
+        if inf_path.is_symlink() or inf_path.stat().st_size > 1024 * 1024:
+            raise ValueError("Unsafe or oversized install.inf")
+        text = _decode_inf(inf_path.read_bytes())
     except OSError:
         return None, {}
 
@@ -273,6 +308,14 @@ def parse_install_inf(inf_path: Path) -> tuple[str | None, dict[str, str]]:
             result = replaced
         return result.strip().strip('"')
 
+    install_sections: set[str] = set()
+    for section_name, line in entries:
+        if (section_name == "defaultinstall" or section_name.startswith("defaultinstall.nt")) and "=" in line:
+            key, value = line.split("=", 1)
+            if key.strip().lower() == "addreg":
+                install_sections.update(part.strip().strip('"').lower()
+                                        for part in substitute(value).split(",") if part.strip())
+
     role_files: dict[str, str] = {}
     display_name: str | None = None
 
@@ -298,9 +341,18 @@ def parse_install_inf(inf_path: Path) -> tuple[str | None, dict[str, str]]:
 
         quoted = re.findall(r'"([^"]*)"', line)
         if len(quoted) >= 3 and "cursors" in quoted[0].lower() and "schemes" in quoted[0].lower():
+            if install_sections and entry_section not in install_sections:
+                continue
             # HKLM,"...\\Cursors\\Schemes","Arrow",flags,"Arrow.cur"
-            role_name, value = quoted[1], substitute(quoted[-1])
-            if _normalise_key(role_name) in ("", "default") and not value.lower().endswith((".cur", ".ani")):
+            role_name, value = substitute(quoted[1]), substitute(quoted[-1])
+            if "," in value:
+                display_name = display_name or role_name
+                slots = ("Arrow", "Help", "AppStarting", "Wait", "Crosshair", "IBeam",
+                         "NWPen", "No", "SizeNS", "SizeWE", "SizeNWSE", "SizeNESW",
+                         "SizeAll", "UpArrow", "Hand", "Pin", "Person")
+                for slot, filename in zip(slots, next(csv.reader([value], skipinitialspace=True))):
+                    assign(slot, filename)
+            elif _normalise_key(role_name) in ("", "default") and not value.lower().endswith((".cur", ".ani")):
                 display_name = display_name or value
             else:
                 assign(role_name, value)
@@ -313,164 +365,21 @@ def parse_install_inf(inf_path: Path) -> tuple[str | None, dict[str, str]]:
     return display_name, role_files
 
 
-# ---------------------------------------------------------------------------
-# win2xcur location & conversion
-# ---------------------------------------------------------------------------
-
-# Choices offered by the setup guide, one per distinct set of commands.
-WIN2XCUR_DISTRO_IDS: tuple[str, ...] = (
-    "debian", "fedora", "el", "arch", "opensuse", "alpine", "gentoo", "nixos", "other",
-)
-
-WIN2XCUR_SETUP_COMMANDS: dict[str, tuple[str, ...]] = {
-    "ubuntu": (
-        "sudo apt update && sudo apt install -y pipx imagemagick",
-        "pipx install win2xcur",
-    ),
-    "debian": (
-        "sudo apt update && sudo apt install -y pipx imagemagick",
-        "pipx install win2xcur",
-    ),
-    "fedora": (
-        "sudo dnf install -y pipx ImageMagick ImageMagick-libs",
-        "pipx install win2xcur",
-    ),
-    # RHEL and its rebuilds: ImageMagick comes from EPEL, which needs CRB, and
-    # pipx is not packaged for EL9, so it is installed with pip.
-    "el": (
-        "sudo dnf install -y dnf-plugins-core https://dl.fedoraproject.org/pub/epel/epel-release-latest-$(rpm -E %rhel).noarch.rpm"
-        " && sudo crb enable && sudo dnf install -y ImageMagick ImageMagick-libs python3-pip"
-        " && python3 -m pip install --user pipx",
-        "python3 -m pipx install win2xcur",
-    ),
-    "arch": (
-        "sudo pacman -S --needed python-pipx imagemagick",
-        "pipx install win2xcur",
-    ),
-    "opensuse": (
-        "sudo zypper install -y python3-pipx ImageMagick",
-        "pipx install win2xcur",
-    ),
-    "alpine": (
-        "sudo apk add pipx imagemagick imagemagick-jpeg",
-        "pipx install win2xcur",
-    ),
-    # Gentoo dropped dev-python/pipx; uv provides the same isolated install.
-    "gentoo": (
-        "sudo emerge --ask media-gfx/imagemagick dev-python/uv",
-        "uv tool install win2xcur",
-    ),
-    # Wheels from PyPI do not run on NixOS; nixpkgs packages win2xcur itself.
-    "nixos": (
-        "nix-env -iA nixos.win2xcur",
-        "# Nothing else to do: this package already includes ImageMagick.",
-    ),
-    "generic": (
-        "# Install ImageMagick and pipx, then run: pipx install win2xcur",
-        "pipx install win2xcur",
-    ),
-    "other": (
-        "# Install ImageMagick and pipx, then run: pipx install win2xcur",
-        "pipx install win2xcur",
-    ),
-}
-
-
-def win2xcur_search_paths() -> list[Path]:
-    return [
-        Path.home() / ".local" / "bin" / "win2xcur",
-        Path("/usr/local/bin/win2xcur"),
-        Path("/usr/bin/win2xcur"),
-    ]
-
-
-def find_win2xcur() -> Path | None:
-    if (exe := shutil.which("win2xcur")):
-        return Path(exe)
-    for p in win2xcur_search_paths():
-        # Windows console-script entry points are commonly emitted as .cmd
-        # files; shutil.which handles these on PATH, but the explicit user-bin
-        # fallback must account for PATHEXT too.
-        candidates = (p.with_suffix(".cmd"), p.with_suffix(".exe"), p) if sys.platform == "win32" else (p,)
-        for candidate in candidates:
-            if candidate.is_file() and (sys.platform == "win32" or os.access(candidate, os.X_OK)):
-                return candidate
-    return None
-
-
-class Win2xcurNotFoundError(Exception):
-    def __init__(self, searched: list[str]) -> None:
-        self.searched = searched
-        super().__init__("\n".join([tr("win2xcur_not_found"), *(f"  - {path}" for path in searched)]))
-
-
-class Win2xcurConversionError(Exception):
-    def __init__(self, file: Path, message: str, returncode: int | None = None) -> None:
-        self.file = file
-        self.message = message
-        lines = [tr("win2xcur_convert_failed", name=file.name)]
-        lowered = message.lower()
-        if "magickwand" in lowered or "libmagick" in lowered:
-            lines.append(tr("win2xcur_magick_missing"))
-        elif "permission denied" in lowered:
-            lines.append(tr("win2xcur_permission_denied"))
-        if returncode:
-            lines.append(tr("win2xcur_exit_code", code=returncode))
-        # The tool's own output, for whatever the lines above do not explain.
-        lines.append("\n".join(message.splitlines()[-4:]) or tr("win2xcur_no_output"))
-        super().__init__("\n".join(lines))
-
-
-def validate_xcursor_header(path: Path) -> bool:
-    try:
-        with path.open("rb") as f:
-            magic = f.read(4)
-            return magic == b"Xcur"
-    except OSError:
-        return False
-
-
-def convert_with_win2xcur(src: Path, dest: Path, win2xcur_path: Path | None = None) -> None:
-    exe = Path(win2xcur_path).expanduser() if win2xcur_path else find_win2xcur()
-    if exe is None:
-        raise Win2xcurNotFoundError(["$PATH (shutil.which)", *[p.as_posix() for p in win2xcur_search_paths()]])
-
-    # win2xcur output goes to a directory; we want a specific output file.
-    # Use a temp dir and then move the generated file.
-    with tempfile.TemporaryDirectory(prefix="cursor-shuffle-win2xcur-") as tmp:
-        tmp_path = Path(tmp)
-        cmd = [str(exe), str(src), "-o", str(tmp_path)]
-        try:
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-        except subprocess.TimeoutExpired:
-            raise Win2xcurConversionError(src, tr("win2xcur_timeout", seconds=60, name=src.name))
-        except OSError as e:
-            raise Win2xcurConversionError(src, tr("win2xcur_launch_failed", exe=exe, error=e))
-
-        if result.returncode != 0:
-            raise Win2xcurConversionError(src, result.stderr.strip() or result.stdout.strip(), result.returncode)
-
-        generated = sorted(path for path in tmp_path.rglob("*") if path.is_file())
-        if not generated:
-            detail = result.stderr.strip() or result.stdout.strip()
-            raise Win2xcurConversionError(src, detail)
-
-        for generated_file in generated:
-            if validate_xcursor_header(generated_file):
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(generated_file), str(dest))
-                return
-
-        detail = result.stderr.strip() or result.stdout.strip()
-        raise Win2xcurConversionError(src, detail)
-
-
 def _safe_extract_zip(zip_path: Path, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
     dest_resolved = dest.resolve()
     with zipfile.ZipFile(zip_path) as archive:
         members = archive.infolist()
+        from .wincursor import UnsafeArchiveError
+        if len(members) > 2000:
+            raise UnsafeArchiveError("Too many archive entries")
+        total = 0
         for member in members:
+            if member.file_size > 32 * 1024 * 1024:
+                raise UnsafeArchiveError("Archive entry exceeds size limit")
+            total += member.file_size
+            if total > 256 * 1024 * 1024:
+                raise UnsafeArchiveError("Archive exceeds size limit")
             name = member.filename.replace("\\", "/")
             mode = member.external_attr >> 16
             if (
@@ -481,13 +390,26 @@ def _safe_extract_zip(zip_path: Path, dest: Path) -> None:
                 or ".." in name.split("/")
                 or stat.S_ISLNK(mode)
             ):
-                raise ValueError(tr("zip_unsafe_path"))
+                raise UnsafeArchiveError(tr("zip_unsafe_path"))
             target = (dest / name).resolve()
             if not target.is_relative_to(dest_resolved):
-                raise ValueError(tr("zip_unsafe_path"))
-        # Validate every member before writing any of them.  extractall() is
-        # used only after symlink entries and traversal paths were rejected.
-        archive.extractall(dest, members=members)
+                raise UnsafeArchiveError(tr("zip_unsafe_path"))
+        # Validate every member before writing any of them; count actual output bytes.
+        total_written = 0
+        for member in members:
+            target = dest.joinpath(*member.filename.replace("\\", "/").split("/"))
+            if member.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            written = 0
+            with archive.open(member) as src, target.open("wb") as out:
+                while chunk := src.read(1024 * 1024):
+                    written += len(chunk)
+                    total_written += len(chunk)
+                    if written > 32 * 1024 * 1024 or total_written > 256 * 1024 * 1024:
+                        raise UnsafeArchiveError("Archive exceeds size limit")
+                    out.write(chunk)
 
 
 def _find_pack_group(root: Path) -> tuple[Path, list[Path], Path | None]:
@@ -547,9 +469,9 @@ def _prepare_windows_pack(source: Path, tmp_path: Path) -> tuple[dict[str, Path]
     elif source.is_dir():
         search_root = source
         default_base = source.name
-    elif source.is_file() and source.suffix.lower() in (".cur", ".ani"):
+    elif source.is_file() and (source.suffix.lower() in (".cur", ".ani") or source.name.lower() == "install.inf"):
         search_root = source.parent
-        default_base = source.stem
+        default_base = source.parent.name if source.name.lower() == "install.inf" else source.stem
     else:
         raise ValueError(tr("win_import_bad_source"))
 
@@ -561,13 +483,41 @@ def _prepare_windows_pack(source: Path, tmp_path: Path) -> tuple[dict[str, Path]
         )
     else:
         _group_dir, group_files, inf_path = _find_pack_group(search_root)
+        if source.is_file() and source.name.lower() == "install.inf":
+            inf_path = source
 
     inf_display, inf_roles = parse_install_inf(inf_path) if inf_path is not None else (None, {})
+
+    def find_relative(base: Path, parts: list[str]) -> Path | None:
+        current = base
+        for part in parts:
+            if part in ("", "."):
+                continue
+            if not current.is_dir() or current.is_symlink():
+                return None
+            matches = sorted((p for p in current.iterdir() if p.name.casefold() == part.casefold()),
+                             key=lambda p: p.name)
+            if not matches:
+                return None
+            current = matches[0]
+            if current.is_symlink():
+                raise ValueError("Cursor source must not be a symlink")
+        return current if current.is_file() else None
+
     by_basename = {path.name.lower(): path for path in group_files}
     role_to_file: dict[str, Path] = {}
     for role, filename in inf_roles.items():
-        basename = filename.replace("\\", "/").rsplit("/", 1)[-1].lower()
-        found = by_basename.get(basename)
+        normalized = re.sub(r"^%CUR_DIR%[\\/]?", "", filename, flags=re.IGNORECASE).replace("\\", "/")
+        if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized) or ".." in normalized.split("/"):
+            raise ValueError("Unsafe cursor path in install.inf")
+        basename = normalized.rsplit("/", 1)[-1].lower()
+        found = None
+        if inf_path is not None:
+            found = find_relative(inf_path.parent, normalized.split("/"))
+            if found is None and inf_path.parent != search_root:
+                found = find_relative(search_root, normalized.split("/"))
+        if found is None:
+            found = by_basename.get(basename)
         if found is not None and role not in role_to_file:
             role_to_file[role] = found
 
@@ -594,8 +544,12 @@ def _prepare_windows_pack(source: Path, tmp_path: Path) -> tuple[dict[str, Path]
                     if role not in role_to_file:
                         role_to_file[role] = cursor_file
 
+    if not role_to_file and len(group_files) == 1:
+        role_to_file["default"] = group_files[0]
     if not role_to_file:
         raise ValueError(tr("win_import_unmapped"))
+    if any(path.is_symlink() for path in role_to_file.values()):
+        raise ValueError("Cursor source must not be a symlink")
     return role_to_file, inf_display, default_base
 
 
@@ -622,13 +576,13 @@ def build_windows_theme(
     *,
     progress=None,
     theme_name: str | None = None,
-    win2xcur_path: Path | None = None,
+    options=None,
     native: bool | None = None,
 ) -> WindowsImportResult:
     """Install a ZIP/folder/single CUR/ANI pack atomically.
 
     ``native=True`` keeps original Windows files.  By default native mode is
-    selected only on Windows; Linux converts to Xcursor with win2xcur.
+    selected only on Windows; Linux converts to Xcursor internally.
     """
     def report(percent: int, message: str) -> None:
         if progress is not None:
@@ -640,17 +594,9 @@ def build_windows_theme(
         tmp_path = Path(tmp)
         report(3, tr("win_import_reading"))
         role_to_file, inf_display, default_base = _prepare_windows_pack(Path(source), tmp_path)
-        for source_file in role_to_file.values():
-            _validate_source_cursor(source_file)
-
-        win2xcur_exe: Path | None = None
-        if not native:
-            win2xcur_exe = Path(win2xcur_path).expanduser() if win2xcur_path else find_win2xcur()
-            if win2xcur_exe is None:
-                raise Win2xcurNotFoundError(
-                    ["$PATH (shutil.which)", *[path.as_posix() for path in win2xcur_search_paths()]]
-                )
-            report(2, tr("win_import_using", path=win2xcur_exe))
+        if native:
+            for source_file in role_to_file.values():
+                _validate_source_cursor(source_file)
 
         display_name = (
             theme_name
@@ -658,6 +604,9 @@ def build_windows_theme(
             or default_base.replace("-", " ").strip()
             or "Windows Cursor Theme"
         )
+        display_name = " ".join(display_name.splitlines())
+        if options and any(c in options.inherit_theme for c in "\r\n"):
+            raise ValueError("Invalid inherited theme name")
         dir_base = _sanitise_dir_name(theme_name or inf_display or default_base)
         install_root = Path(install_root)
         install_root.mkdir(parents=True, exist_ok=True)
@@ -669,7 +618,7 @@ def build_windows_theme(
         try:
             cursors_dir = staging_theme / "cursors"
             cursors_dir.mkdir()
-            ordered_roles = [role for role in CANONICAL_ROLES if role in role_to_file]
+            ordered_roles = [role for role in (*CANONICAL_ROLES, "pin", "person") if role in role_to_file]
             total = max(1, len(ordered_roles))
             for index, role in enumerate(ordered_roles):
                 source_file = role_to_file[role]
@@ -679,7 +628,8 @@ def build_windows_theme(
                     shutil.copy2(source_file, destination)
                     copied += 1
                 else:
-                    convert_with_win2xcur(source_file, cursors_dir / role, win2xcur_path=win2xcur_exe)
+                    from .wincursor import convert_cursor_file
+                    convert_cursor_file(source_file, cursors_dir / XCURSOR_ROLE_NAMES[role], options)
                     converted += 1
 
             if native:
@@ -698,22 +648,32 @@ def build_windows_theme(
                             tr("win_import_missing_role", role=role, fallback=fallback_role)
                         )
             else:
-                anchored = [role for role in CANONICAL_ROLES if (cursors_dir / role).exists()]
+                anchored = [
+                    role for role in ordered_roles
+                    if (cursors_dir / XCURSOR_ROLE_NAMES[role]).is_file()
+                ]
                 if not anchored:
                     raise ValueError(tr("win_import_no_cursor_created"))
                 fallback = "default" if "default" in anchored else anchored[0]
+                fallback_name = XCURSOR_ROLE_NAMES[fallback]
                 for role in CANONICAL_ROLES:
-                    link = cursors_dir / role
-                    if not link.exists() and not link.is_symlink():
-                        _link_or_copy(fallback, link)
+                    canonical = cursors_dir / XCURSOR_ROLE_NAMES[role]
+                    if not canonical.exists() and not canonical.is_symlink():
+                        _link_or_copy(fallback_name, canonical)
                         if role != "default":
                             warnings.append(
                                 tr("win_import_missing_role", role=role, fallback=fallback)
                             )
-                for anchor, aliases in SYMLINK_ALIASES.items():
+                # Create compatibility names only after every real canonical
+                # file is in place; never replace a canonical cursor or link.
+                canonical_names = set(XCURSOR_ROLE_NAMES.values())
+                for role, aliases in SYMLINK_ALIASES.items():
+                    anchor = XCURSOR_ROLE_NAMES[role]
                     if not (cursors_dir / anchor).exists():
                         continue
-                    for alias in aliases:
+                    for alias in dict.fromkeys((role, *aliases)):
+                        if alias in canonical_names:
+                            continue
                         link = cursors_dir / alias
                         if not link.exists() and not link.is_symlink():
                             _link_or_copy(anchor, link)
@@ -725,6 +685,7 @@ def build_windows_theme(
                 "[Icon Theme]\n"
                 f"Name={display_name}\n"
                 f"Comment={tr('win_import_comment')}\n"
+                f"Inherits={options.inherit_theme if options else 'Adwaita'}\n"
                 f"Platform={platform}\n"
                 f"CursorFormat={cursor_format}\n",
                 encoding="utf-8",

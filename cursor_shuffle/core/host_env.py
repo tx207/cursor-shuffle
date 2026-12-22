@@ -2,7 +2,7 @@
 
 A PyInstaller build (and therefore the AppImage) points ``LD_LIBRARY_PATH`` and
 ``QT_PLUGIN_PATH`` into its own bundle.  Host programs such as gsettings,
-plasma-apply-cursortheme, win2xcur or xdg-open must not load from there: the
+plasma-apply-cursortheme or xdg-open must not load from there: the
 bundle was built on a different system and can be incompatible with the host.
 
 Removing the variables from the running application is safe once Qt has

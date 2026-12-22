@@ -21,19 +21,15 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 
 try:  # pragma: no cover - environment probe
-    from PySide6.QtWidgets import QApplication
+    import PySide6.QtWidgets  # noqa: F401
 except ImportError as qt_error:  # pragma: no cover
     pytest.skip(f"Qt GUI stack unavailable: {qt_error}", allow_module_level=True)
 
 from cursor_shuffle.platforms import linux as pb
-from cursor_shuffle import ui as ui_module
 from cursor_shuffle.app import run_headless_cli
 from cursor_shuffle.core.host_env import FORCED_QPA_MARKER, restore_host_environment
-from cursor_shuffle.core.i18n import Translator
 from cursor_shuffle.core.randomizer import default_settings
-from cursor_shuffle.ui.components.dialogs import Win2xcurSetupDialog
 from cursor_shuffle.ui.main_window import MainWindow
-from cursor_shuffle.cursors.windows_cursor import WIN2XCUR_SETUP_COMMANDS
 from cursor_shuffle.cursors.xcursor import get_system_theme_dirs
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -534,36 +530,6 @@ class WindowBehaviourTests(unittest.TestCase):
         self.assertEqual(window.show_toast.call_count, 2)
 
 
-class SetupGuideTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.app = QApplication.instance() or QApplication([])
-
-    def _dialog(self, detected: str) -> Win2xcurSetupDialog:
-        with patch.object(ui_module, "distro_setup_key", return_value=detected):
-            dialog = Win2xcurSetupDialog(None, Translator("en"))
-        self.addCleanup(dialog.close)
-        return dialog
-
-    def test_every_choice_is_labelled_and_shows_its_own_commands(self) -> None:
-        dialog = self._dialog("debian")
-        combo = dialog.distro_combo
-        for index in range(combo.count()):
-            key = combo.itemData(index)
-            with self.subTest(distro=key):
-                self.assertNotIn("distro_", combo.itemText(index))
-                combo.setCurrentIndex(index)
-                step1, step2 = WIN2XCUR_SETUP_COMMANDS[key]
-                self.assertEqual(dialog.step1_edit.toPlainText(), step1)
-                self.assertEqual(dialog.step2_edit.toPlainText(), step2)
-
-    def test_detected_distro_is_preselected(self) -> None:
-        for detected, expected in (
-            ("ubuntu", "debian"), ("el", "el"), ("gentoo", "gentoo"),
-            ("nixos", "nixos"), ("other", "other"),
-        ):
-            with self.subTest(detected=detected):
-                self.assertEqual(self._dialog(detected).distro_combo.currentData(), expected)
 
 
 if __name__ == "__main__":

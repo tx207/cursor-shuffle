@@ -51,7 +51,6 @@ from cursor_shuffle.ui import (
     SettingsComboBox,
     SettingsSpinBox,
     VS_THEMES_VIVIAN_URL,
-    Win2xcurSetupDialog,
 )
 
 
@@ -1016,21 +1015,6 @@ class UiRegressionTests(unittest.TestCase):
             host.close()
             host.deleteLater()
 
-    def test_win2xcur_dialog_shows_a_long_error_in_full(self) -> None:
-        previous = self.app.styleSheet()
-        self.app.setStyleSheet(CURSOR_SHUFFLE_STYLESHEET)
-        dialog = Win2xcurSetupDialog(
-            None, error_detail="\n".join(["một dòng lỗi khá dài từ win2xcur " * 4] * 5)
-        )
-        try:
-            dialog.show()
-            self.app.processEvents()
-            label = dialog._error_lbl
-            self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
-        finally:
-            dialog.close()
-            dialog.deleteLater()
-            self.app.setStyleSheet(previous)
 
     def test_state_panel_labels_wrap_within_panel_width(self) -> None:
         """Long empty-state text wraps inside the panel instead of overflowing."""

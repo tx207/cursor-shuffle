@@ -9,7 +9,7 @@ The GUI is split into small modules:
 * :mod:`.widgets` — shared widgets and button feedback
 * :mod:`.library_list` — theme list widget and item delegate
 * :mod:`.preview` — cursor preview panel
-* :mod:`.dialogs` — BLZ guide, missing-import and win2xcur setup dialogs
+* :mod:`.dialogs` — BLZ guide, and missing-import dialogs
 * :mod:`.state` — pure state → view-state derivation
 * :mod:`.views` — header, library, automation, about, status bar and toast
 * :mod:`.main_window` — :class:`MainWindow`
@@ -34,9 +34,7 @@ from .deps import (  # noqa: F401 - re-exported for patching
     current_cursor_theme,
     dep,
     detect_gnome_tray_support,
-    distro_setup_key,
     download_release_installer,
-    find_win2xcur,
     get_system_theme_dirs,
     get_user_theme_dirs,
     is_autostart_enabled,
@@ -85,7 +83,6 @@ from .components.dialogs import (  # noqa: F401
     VS_THEMES_VIVIAN_URL,
     BlzGuideDialog,
     MissingCursorImportDialog,
-    Win2xcurSetupDialog,
 )
 from .components.library_list import ThemeItemDelegate, ThemeLibraryList  # noqa: F401
 from .main_window import MainWindow  # noqa: F401
@@ -107,7 +104,6 @@ from .theme.stylesheet import (  # noqa: F401
     build_stylesheet,
 )
 from .components.widgets import ButtonFeedbackController, SettingsComboBox, SettingsSpinBox  # noqa: F401
-from ..cursors.windows_cursor import WIN2XCUR_SETUP_COMMANDS  # noqa: F401 - re-exported for tests/dialogs
 from ..platforms.linux import IPC_SERVER_NAME, update_ini_section  # noqa: F401
 
 # ``sys`` is deliberately the real module; tests patch it with
@@ -126,11 +122,11 @@ __all__ = [
     "IPC_SERVER_NAME", "LIGHT_STYLESHEET", "MainWindow", "MissingCursorImportDialog", "RETRO_STYLESHEET",
     "QFileDialog", "QMessageBox", "SettingsComboBox", "SettingsSpinBox",
     "ThemeItemDelegate", "ThemeLibraryList", "USER_THEMES", "VS_THEMES_VIVIAN_URL",
-    "WIN2XCUR_SETUP_COMMANDS", "Win2xcurSetupDialog", "apply_appearance", "apply_stylesheet", "apply_theme",
+    "apply_appearance", "apply_stylesheet", "apply_theme",
     "build_cli_command", "build_stylesheet", "build_windows_theme", "can_listen_global_mouse_clicks",
     "check_latest_release", "cleanup_stale_mixed_cursor_themes", "create_preview_cursor_theme", "current_cursor_theme",
-    "ElevationController", "dep", "detect_gnome_tray_support", "distro_setup_key", "download_release_installer",
-    "elevation_controller", "export_theme_zip", "extract_themes_safely", "find_win2xcur", "generate_custom_cursor_theme",
+    "ElevationController", "dep", "detect_gnome_tray_support", "download_release_installer",
+    "elevation_controller", "export_theme_zip", "extract_themes_safely", "generate_custom_cursor_theme",
     "generate_mixed_cursor_theme", "get_system_theme_dirs", "get_user_theme_dirs", "is_autostart_enabled",
     "is_desktop_launcher_installed", "is_flatpak_cursor_override_enabled", "is_flatpak_override_supported", "is_gnome_shortcut_registered",
     "is_windows", "launch_windows_installer", "load_settings_file",

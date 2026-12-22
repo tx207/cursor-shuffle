@@ -2,7 +2,7 @@
 
 # Cursor Shuffle
 
-**Manage, live-preview, mix, and automatically rotate mouse cursors on Linux and Windows — with native `.cur`/`.ani` import on Windows and `win2xcur` conversion on Linux.**
+**Manage, live-preview, mix, and automatically rotate mouse cursors on Linux and Windows — with native `.cur`/`.ani` import on Windows and built-in Xcursor conversion on Linux.**
 
 [![Release](https://img.shields.io/github/v/release/tx207/cursor-shuffle?style=flat-square&color=3584e4)](https://github.com/tx207/cursor-shuffle/releases)
 [![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue?style=flat-square)](LICENSE)
@@ -60,7 +60,7 @@
 
 | Feature | Summary |
 |---|---|
-| **Cross-platform import** | Import Xcursor themes on Linux and `.cur`/`.ani` packs (ZIP, folder, or single file) natively on Windows or via `win2xcur` on Linux |
+| **Cross-platform import** | Import Xcursor themes on Linux and `.cur`/`.ani` packs (ZIP, folder, or single file) natively on Windows or using built-in conversion on Linux |
 | **Mix & match across packs** | Combine roles from different installed themes — e.g., pointer from Pack A, text beam from Pack B, wait cursor from Pack C |
 | **Pin any of 15 cursor roles** | Lock your preferred pointer, wait, link, or resize cursor so shuffling never overrides it |
 | **Smart automatic rotation** | 6 configurable triggers + a **Shuffle Bag** that rotates without repeats |
@@ -73,8 +73,8 @@
 Open **Import** → **Windows cursors (.cur / .ani)** and select a **ZIP archive**, an **extracted folder** (with or without `install.inf`), or a **single `.cur`/`.ani` file**.
 
 - **Role detection:** Reads `install.inf` automatically, or infers roles from filenames (`Arrow.cur`, `Wait.ani`, `Hand.cur`, etc.).
-- **Windows:** Writes `.cur`/`.ani` paths directly to `HKCU\Control Panel\Cursors` with native DPI scaling — no `win2xcur` required.
-- **Linux:** Imports Xcursor themes natively, and converts `.cur`/`.ani` packs to Xcursor via `win2xcur` (showing setup guidance if missing).
+- **Windows:** Writes `.cur`/`.ani` paths directly to `HKCU\Control Panel\Cursors` with native DPI scaling.
+- **Linux:** Imports Xcursor themes natively, and converts `.cur`/`.ani` packs to Xcursor with the built-in converter.
 - **Safe extraction:** Built-in path-traversal protection for ZIP/TAR archives (`archive_safe.py`).
 
 ### Theme Mixing & Role Pinning
@@ -136,7 +136,7 @@ Releases after v1.1.1 need glibc 2.35 or newer (Debian 12, Ubuntu 22.04, Linux M
 # Linux
 git clone https://github.com/tx207/cursor-shuffle.git
 cd cursor-shuffle
-./run.sh    # creates .venv, installs PySide6, and launches the app (Python 3.10+)
+./run.sh    # creates .venv, installs dependencies, and launches the app (Python 3.10+)
 ```
 
 ```powershell
@@ -161,7 +161,22 @@ Cursor Shuffle does **not** include any cursor themes. Bring your own compatible
 1. Download any compatible Xcursor or `.cur`/`.ani` cursor pack.
 2. Open Cursor Shuffle and select **Import cursor ZIP…** (or pick a folder / single file under **Import**).
    - **Windows:** imports `.cur`/`.ani` natively.
-   - **Linux:** imports Xcursor natively; converts `.cur`/`.ani` via `win2xcur`.
+   - **Linux:** imports Xcursor natively; converts `.cur`/`.ani` with the built-in converter.
+
+For headless conversion after installing the Python dependencies:
+
+```bash
+python -m cursor_shuffle.cursors.wincursor Arrow.cur ./left_ptr
+python -m cursor_shuffle.cursors.wincursor pack.zip ~/.local/share/icons --scale 1.5 --shadow
+```
+
+For a single cursor, the destination is an Xcursor file. For a ZIP, folder or
+`install.inf`, the destination is the parent directory for the new theme.
+The converter rejects unsafe archives and limits extracted data and image sizes.
+On Linux it writes canonical Xcursor files (for example `left_ptr`, `watch`,
+`xterm`, and `hand2`) and relative compatibility symlinks, including Cursor
+Shuffle's internal role names. Missing roles point to a converted fallback.
+The role and alias definitions live in `cursor_shuffle/cursors/windows_cursor.py`.
 
 *(The app also includes a convenience shortcut under **Quick add cursor themes → BLZ · Ko-fi** pointing to the third-party creator whose packs appear in the screenshots; please follow each creator's own license and attribution terms.)*
 
@@ -173,7 +188,7 @@ Cursor Shuffle does **not** include any cursor themes. Bring your own compatible
 |---|---|---|
 | **Desktop integration** | See [Linux desktops](#linux-desktops) | Registry (`HKCU\Control Panel\Cursors`) + Win32 integration |
 | **Display server** | X11 & Wayland (request-based `clicks` trigger on both) | Native desktop |
-| **Pack formats** | Xcursor natively; `.cur`/`.ani` converted via `win2xcur` | `.cur`/`.ani` natively (no conversion needed) |
+| **Pack formats** | Xcursor natively; `.cur`/`.ani` converted with the built-in converter | `.cur`/`.ani` natively (no conversion needed) |
 | **Packaging** | AppImage (`zstd`, FUSE 3 runtime) · Source (`./run.sh`) · Flatpak-aware paths | NSIS installer (per-user) · Portable ZIP (no admin) · Source |
 | **Global hotkey** | GNOME, Budgie, Pantheon (enable in Settings tab) + `Ctrl+Alt+R` | Win32 hotkeys + `Ctrl+Alt+R` |
 | **CLI & tray** | Full CLI + JSON `--status` + tray | Full CLI + JSON `--status` + tray |
@@ -253,7 +268,7 @@ No. Cursor Shuffle is an independent, unofficial open-source project (**GPL-3.0-
 No. The app ships with zero themes. Import any compatible Xcursor or Windows `.cur`/`.ani` pack via **Import**.
 
 **Can I use Windows `.cur`/`.ani` cursors on Linux?**
-Yes. Import the ZIP, folder, or individual files; Cursor Shuffle converts them to Xcursor via `win2xcur` and displays setup guidance if it is not yet installed.
+Yes. Import the ZIP, folder, or individual files; Cursor Shuffle converts them to Xcursor with the built-in converter without external conversion tools.
 
 **Does it require admin rights on Windows?**
 No. Use `Cursor_Shuffle_Portable_<version>_x64.zip` or the per-user installer (`%LOCALAPPDATA%\Cursor Shuffle`).
@@ -317,7 +332,7 @@ cursor_shuffle/
 ├── cursors/
 │   ├── xcursor.py          Xcursor parser (QImage), LRU cache, scanner
 │   ├── cur_image.py        CUR/ANI decoder + animated frames
-│   ├── windows_cursor.py   pack import + install.inf + win2xcur
+│   ├── windows_cursor.py   pack import + install.inf + built-in conversion
 │   ├── cursor_customization.py  theme remapping + per-role mixed themes
 │   └── gnome_cursor_theme.py    cursors_scalable generator for GNOME Shell
 ├── platforms/
@@ -347,6 +362,8 @@ packaging/                  linux/ · windows/ · flatpak/
 ## 📄 License & Third-Party Credits
 
 **Code license:** **GPL-3.0-only** — see [LICENSE](LICENSE).
+
+**Image backend:** Pillow is used for headless cursor conversion; its package metadata identifies its license as MIT-CMU (PIL Software License).
 
 **Third-party demo artwork:** All cursor packs visible in the demo GIF and screenshots belong exclusively to their creator, **BLZ (`BLZ_部落長`)**, and are **not** included in this repository or covered by the GPL-3.0 license. Cursor Shuffle (`tx207`) has **no affiliation, partnership, or ownership** over those assets:
 

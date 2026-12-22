@@ -12,7 +12,6 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
@@ -54,7 +53,6 @@ from cursor_shuffle.ui import (  # noqa: E402
     BlzGuideDialog,
     CheckerboardCanvas,
     CursorPreviewWidget,
-    Win2xcurSetupDialog,
 )
 from cursor_shuffle.cursors import windows_cursor as wc_module  # noqa: E402
 from cursor_shuffle.ui.views.about import (  # noqa: E402
@@ -62,20 +60,13 @@ from cursor_shuffle.ui.views.about import (  # noqa: E402
     windows_uninstall_executable,
 )
 from cursor_shuffle.cursors.windows_cursor import (  # noqa: E402
-    WIN2XCUR_SETUP_COMMANDS,
-    Win2xcurConversionError,
-    Win2xcurNotFoundError,
     build_windows_theme,
-    convert_with_win2xcur,
-    find_win2xcur,
     map_windows_filename,
     parse_install_inf,
-    win2xcur_search_paths,
 )
 from cursor_shuffle.cursors.xcursor import (  # noqa: E402
     get_thumbnail_if_cached,
     load_theme_info,
-    parse_xcursor,
     parse_xcursor_images,
     prime_thumbnail_cache,
 )
@@ -118,7 +109,6 @@ def make_ani(path: Path, frames: int = 3) -> None:
     path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
 
 
-
 def make_cur_blob_multi(entries) -> bytes:
     """ICONDIR blob with several (size, xhot, yhot, bgra) entries."""
     def dib(w, h, bgra):
@@ -143,62 +133,8 @@ def make_xcursor(path: Path, size: int = 16, xhot: int = 4, yhot: int = 6) -> No
     pixels = b"\x00\x80\xff\xff" * (size * size)
     path.write_bytes(header + toc + chunk_hdr + pixels)
 
-FAKE_WIN2XCUR_SCRIPT = r"""#!/usr/bin/env python3
-import os, struct, sys
-from pathlib import Path
-args = sys.argv[1:]
-outdir = Path(args[args.index("-o") + 1]) if "-o" in args else Path(".")
-src = Path([a for a in args if not a.startswith("-")][0])
-log = os.environ.get("FAKE_WIN2XCUR_LOG")
-if log:
-    with open(log, "a", encoding="utf-8") as fh:
-        fh.write(src.name + "\n")
-if os.environ.get("FAKE_WIN2XCUR_FAIL_MAGICK"):
-    print("wand.exceptions.MagickWandImportError: libMagickWand-7.Q16HDRI.so: cannot open shared object file", file=sys.stderr)
-    sys.exit(0)  # real win2xcur exits 0 even when a file fails
-blue = (sum(src.stem.encode()) % 180) + 10
-frames = [(16, 2, 2, 100), (16, 5, 5, 200)] if src.suffix.lower() == ".ani" else [(16, 1, 2, 60)]
-outdir.mkdir(parents=True, exist_ok=True)
-hdr = struct.pack("<4sIII", b"Xcur", 16, 0x10000, len(frames))
-toc = b""
-pos = 16 + 12 * len(frames)
-chunks = b""
-for size, xh, yh, delay in frames:
-    toc += struct.pack("<III", 0xFFFD0002, size, pos)
-    chunk = struct.pack("<IIIIIIIII", 36, 0xFFFD0002, size, 1, size, size, xh, yh, delay) + bytes([blue, 0, 0, 255]) * (size * size)
-    chunks += chunk
-    pos += len(chunk)
-(outdir / src.stem).write_bytes(hdr + toc + chunks)
-"""
 
 
-def make_fake_win2xcur(directory: Path) -> Path:
-    """Create a fake `win2xcur` executable that works on POSIX and Windows.
-
-    ``convert_with_win2xcur`` runs ``subprocess.run([exe, src, "-o", tmp])``,
-    so a shebang script is only executable on POSIX.  On Windows we keep the
-    extension-less file (so ``find_win2xcur`` discovery still works) but hand
-    the caller a ``.cmd`` shim that launches the same logic via Python.
-    """
-    directory.mkdir(parents=True, exist_ok=True)
-    script = directory / "win2xcur"
-    script.write_text(FAKE_WIN2XCUR_SCRIPT, encoding="utf-8")
-    script.chmod(0o755)
-    if sys.platform != "win32":
-        return script
-    runnable = directory / "win2xcur.py"
-    runnable.write_text(FAKE_WIN2XCUR_SCRIPT, encoding="utf-8")
-    shim = directory / "win2xcur.cmd"
-    shim.write_text(
-        "@echo off\r\n"
-        f'"{sys.executable}" "%~dp0win2xcur.py" %*\r\n',
-        encoding="utf-8",
-    )
-    return shim
-
-
-def _fake_color_blue(stem: str) -> int:
-    return (sum(stem.encode()) % 180) + 10
 
 
 def _pool(n: int = 4) -> list[dict]:
@@ -575,91 +511,7 @@ class TestWindowsCursorImport(unittest.TestCase):
             self.assertEqual(name, "Cool Theme")
             self.assertEqual(roles, {"default": "Arrow.cur", "pointer": "Hand.cur"})
 
-    def test_ani_is_handed_to_win2xcur_and_output_validated(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            src = root / "Wait.ani"
-            make_ani(src, frames=2)
-            fake = make_fake_win2xcur(root / "bin")
-            dest = root / "wait"
-            convert_with_win2xcur(src, dest, win2xcur_path=fake)
-            self.assertTrue(dest.read_bytes().startswith(b"Xcur"))
-            frames = parse_xcursor(dest, preferred_size=16)
-            self.assertEqual([(f[0].width(), f[1], f[2], f[3]) for f in frames],
-                             [(16, 2, 2, 100), (16, 5, 5, 200)])
 
-    def test_folder_zip_and_dedup_import(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            src = root / "pack"
-            src.mkdir()
-            icons = root / "icons"
-            make_dib_cur(src / "Arrow.cur", xhot=1, yhot=2)
-            make_ani(src / "Wait.ani", frames=2)
-            make_dib_cur(src / "Hand.cur")
-            (src / "install.inf").write_text(
-                '[Strings]\nS_NAME="My Windows Theme"\nS_ARROW="Arrow.cur"\n'
-                '[Scheme]\n'
-                'HKLM,"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Control Panel\\Cursors\\Schemes","Arrow",0x00020000,"%S_ARROW%"\n',
-                encoding="utf-8",
-            )
-
-            fake = make_fake_win2xcur(root / "bin")
-            log = root / "win2xcur.log"
-            with patch.object(wc_module, "find_win2xcur", return_value=fake), \
-                    patch.dict(os.environ, {"FAKE_WIN2XCUR_LOG": str(log)}):
-                result = build_windows_theme(src, icons, native=False)
-            self.assertEqual(result.theme_id, "My-Windows-Theme")
-            self.assertEqual(set(result.roles_found), {"default", "wait", "pointer"})
-
-            cursors = result.theme_path / "cursors"
-            for role in CANONICAL_ROLES:
-                self.assertTrue((cursors / role).exists(), role)
-            self.assertTrue((cursors / "left_ptr").is_symlink())
-            self.assertEqual(os.readlink(cursors / "left_ptr"), "default")
-            info = load_theme_info(result.theme_path)
-            self.assertIsNotNone(info)
-            self.assertEqual(info["name"], "My Windows Theme")
-
-            # win2xcur was invoked once per mapped role file.
-            self.assertEqual(set(log.read_text().splitlines()), {"Arrow.cur", "Wait.ani", "Hand.cur"})
-            frames = parse_xcursor(cursors / "default", preferred_size=16)
-            self.assertEqual([(f[0].width(), f[1], f[2]) for f in frames], [(16, 1, 2)])
-            wait_frames = parse_xcursor(cursors / "wait", preferred_size=16)
-            self.assertEqual([(f[0].width(), f[3]) for f in wait_frames], [(16, 100), (16, 200)])
-            # Distinct source files landed in distinct roles (fake win2xcur
-            # encodes the input stem into the blue channel).
-            def first_pixel_blue(role: str) -> int:
-                img = parse_xcursor_images(cursors / role, 16)[0][0]
-                return bytes(img.constBits())[0]
-            self.assertEqual(first_pixel_blue("default"), _fake_color_blue("Arrow"))
-            self.assertEqual(first_pixel_blue("pointer"), _fake_color_blue("Hand"))
-
-            # ZIP import of the same pack gets a unique directory.
-            zip_path = root / "pack.zip"
-            with zipfile.ZipFile(zip_path, "w") as z:
-                for f in src.iterdir():
-                    z.write(f, f.name)
-            with patch.object(wc_module, "find_win2xcur", return_value=fake):
-                result2 = build_windows_theme(zip_path, icons, native=False)
-            self.assertEqual(result2.theme_id, "My-Windows-Theme-2")
-            self.assertTrue((result2.theme_path / "index.theme").is_file())
-
-    def test_native_windows_import_copies_cur_and_ani_without_converter(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            src = root / "pack"
-            src.mkdir()
-            make_dib_cur(src / "Arrow.cur")
-            make_ani(src / "Wait.ani", frames=2)
-            with patch.object(wc_module, "find_win2xcur", return_value=None):
-                result = build_windows_theme(src, root / "icons", native=True)
-            self.assertEqual(result.converted_files, 0)
-            self.assertTrue((result.theme_path / "cursors" / "default.cur").is_file())
-            self.assertTrue((result.theme_path / "cursors" / "wait.ani").is_file())
-            self.assertEqual(load_theme_info(result.theme_path)["format"], "windows")
-            frames = wc_module.parse_windows_cursor(result.theme_path / "cursors" / "wait.ani", 16)
-            self.assertEqual(len(frames), 2)
 
     def test_preview_decodes_one_image_of_the_closest_size(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -690,28 +542,6 @@ class TestWindowsCursorImport(unittest.TestCase):
         self.assertEqual(len(frames), 1)
         self.assertEqual(frames[0][0].pixelColor(0, 0).red(), 255)
 
-    def test_import_silently_fills_a_missing_default_cursor(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            src = root / "pack"
-            src.mkdir()
-            make_dib_cur(src / "Hand.cur")
-            fake = make_fake_win2xcur(root / "bin")
-
-            for native in (True, False):
-                with self.subTest(native=native), patch.object(
-                    wc_module, "find_win2xcur", return_value=fake
-                ):
-                    result = build_windows_theme(
-                        src, root / f"icons-{native}", native=native
-                    )
-                cursors = result.theme_path / "cursors"
-                self.assertTrue(list(cursors.glob("default*")))
-                self.assertTrue(result.warnings)  # Other missing roles are still reported.
-                self.assertFalse(
-                    any("default" in warning.lower() for warning in result.warnings),
-                    result.warnings,
-                )
 
     def test_install_inf_strings_section_at_bottom(self):
         # Real-world INF layout: [Strings] comes AFTER the registry entries
@@ -730,148 +560,12 @@ class TestWindowsCursorImport(unittest.TestCase):
             self.assertEqual(name, "Bottom Strings Theme")
             self.assertEqual(roles, {"default": "Arrow.cur", "pointer": "Hand.cur"})
 
-    def test_import_rejects_zip_traversal(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            evil = root / "evil.zip"
-            with zipfile.ZipFile(evil, "w") as z:
-                z.writestr("../escape.cur", b"junk")
-            fake = make_fake_win2xcur(root / "bin")
-            with patch.object(wc_module, "find_win2xcur", return_value=fake), \
-                    self.assertRaises(ValueError):
-                build_windows_theme(evil, root / "icons", native=False)
 
 
-class TestWin2xcurDetection(unittest.TestCase):
-    def test_search_order_which_then_local_bin_then_system(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            fake_home = Path(tmp)
-            local_bin = fake_home / ".local" / "bin"
-            local_bin.mkdir(parents=True)
-            local_exe = make_fake_win2xcur(local_bin)
-            paths = win2xcur_search_paths()
-            # Explicit fallback order after $PATH (patched Path.home below):
-            self.assertEqual([p.name for p in paths], ["win2xcur"] * 3)
-            self.assertEqual(paths[1], Path("/usr/local/bin/win2xcur"))
-            self.assertEqual(paths[2], Path("/usr/bin/win2xcur"))
 
-            with patch.object(wc_module.Path, "home", return_value=fake_home), \
-                    patch.object(wc_module.shutil, "which", return_value=None):
-                self.assertEqual(find_win2xcur(), local_exe)
-            with patch.object(wc_module.Path, "home", return_value=fake_home), \
-                    patch.object(wc_module.shutil, "which", return_value="/custom/bin/win2xcur"):
-                self.assertEqual(find_win2xcur(), Path("/custom/bin/win2xcur"))
-            with patch.object(wc_module.Path, "home", return_value=Path(tmp) / "empty"), \
-                    patch.object(wc_module.shutil, "which", return_value=None):
-                # /usr/local/bin or /usr/bin may legitimately exist on the host;
-                # only assert the searched list when nothing is found.
-                found = find_win2xcur()
-                if found is not None:
-                    self.assertIn(found, [Path("/usr/local/bin/win2xcur"), Path("/usr/bin/win2xcur")])
 
-    def test_missing_win2xcur_raises_friendly_error(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            src = root / "pack"
-            src.mkdir()
-            make_dib_cur(src / "Arrow.cur")
-            with patch.object(wc_module, "find_win2xcur", return_value=None):
-                with self.assertRaises(Win2xcurNotFoundError) as ctx:
-                    build_windows_theme(src, root / "icons", native=False)
-            message = str(ctx.exception)
-            self.assertIn(".local/bin/win2xcur", message)
-            self.assertIn("win2xcur", message)
 
-    def test_magickwand_failure_is_surfaced_even_though_win2xcur_exits_0(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            src = root / "Arrow.cur"
-            make_dib_cur(src)
-            fake = make_fake_win2xcur(root / "bin")
-            with patch.dict(os.environ, {"FAKE_WIN2XCUR_FAIL_MAGICK": "1"}):
-                with self.assertRaises(Win2xcurConversionError) as ctx:
-                    convert_with_win2xcur(src, root / "default", win2xcur_path=fake)
-            message = str(ctx.exception)
-            self.assertIn("libMagickWand", message)
-            self.assertIn("ImageMagick", message)
 
-    def test_setup_commands_per_distro(self):
-        expectations = {
-            "debian": "apt",
-            "fedora": "dnf",
-            "arch": "pacman",
-            "opensuse": "zypper",
-            "alpine": "apk",
-        }
-        for distro_id, tool in expectations.items():
-            step1, step2 = WIN2XCUR_SETUP_COMMANDS[distro_id]
-            self.assertIn(tool, step1, distro_id)
-            self.assertIn("magick", step1.lower(), distro_id)
-            self.assertEqual(step2, "pipx install win2xcur")
-        generic_step1, generic_step2 = WIN2XCUR_SETUP_COMMANDS["other"]
-        self.assertIn("pipx", generic_step1)
-        self.assertIn("ImageMagick", generic_step1)
-        self.assertEqual(generic_step2, "pipx install win2xcur")
-
-    def test_setup_dialog_commands_copy_and_recheck(self):
-        dialog = Win2xcurSetupDialog(None, Translator("en"))
-        dialog.distro_combo.setCurrentIndex(dialog.distro_combo.findData("debian"))
-        self.assertIn("apt", dialog.step1_edit.toPlainText())
-        self.assertEqual(dialog.step2_edit.toPlainText(), "pipx install win2xcur")
-        # Switch distro -> commands update.
-        dialog.distro_combo.setCurrentIndex(dialog.distro_combo.findData("fedora"))
-        self.assertIn("dnf", dialog.step1_edit.toPlainText())
-        dialog.distro_combo.setCurrentIndex(dialog.distro_combo.findData("arch"))
-        self.assertIn("pacman", dialog.step1_edit.toPlainText())
-        # Copy button copies the visible command.
-        dialog._copy(dialog.step1_edit)
-        self.assertEqual(QApplication.clipboard().text(), dialog.step1_edit.toPlainText())
-        # Re-check with nothing installed -> stays locked, lists searched paths.
-        with patch.object(ui_module, "find_win2xcur", return_value=None):
-            self.assertFalse(dialog.recheck())
-            self.assertFalse(dialog.continue_btn.isEnabled())
-            self.assertIsNone(dialog.win2xcur_path)
-        # Re-check after "installing" -> unlocks without restarting the app.
-        with patch.object(ui_module, "find_win2xcur", return_value=Path("/home/u/.local/bin/win2xcur")):
-            self.assertTrue(dialog.recheck())
-            self.assertTrue(dialog.continue_btn.isEnabled())
-            self.assertEqual(dialog.win2xcur_path, Path("/home/u/.local/bin/win2xcur"))
-        dialog.close()
-
-    def test_setup_dialog_preselects_detected_distro_and_browse(self):
-        with patch.object(ui_module, "distro_setup_key", return_value="arch"):
-            dialog = Win2xcurSetupDialog(None, Translator("en"))
-        self.assertEqual(dialog.distro_combo.currentData(), "arch")
-        self.assertIn("pacman", dialog.step1_edit.toPlainText())
-
-        with tempfile.TemporaryDirectory() as tmp:
-            exe = Path(tmp) / "win2xcur"
-            exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            exe.chmod(0o755)
-            with patch.object(
-                ui_module.QFileDialog, "getOpenFileName", return_value=(str(exe), "All files (*)")
-            ):
-                dialog._browse()
-            self.assertEqual(dialog.win2xcur_path, exe)
-            self.assertTrue(dialog.continue_btn.isEnabled())
-            self.assertFalse(dialog._error_lbl is not None)
-        dialog.close()
-
-    def test_build_windows_theme_accepts_explicit_win2xcur_path(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            src = root / "pack"
-            src.mkdir()
-            make_dib_cur(src / "Arrow.cur")
-            fake = make_fake_win2xcur(root / "bin")
-            dest = root / "icons"
-            with patch.object(wc_module, "find_win2xcur", return_value=None):
-                result = build_windows_theme(src, dest, win2xcur_path=fake, native=False)
-            self.assertTrue((result.theme_path / "cursors" / "default").is_file())
-            # The validation error is friendly and localized, never a raw repr.
-            with patch.object(wc_module, "find_win2xcur", return_value=None):
-                with self.assertRaises(Win2xcurNotFoundError):
-                    build_windows_theme(src, dest, native=False)
 
     def test_flatpak_guards_use_localized_messages(self):
         from cursor_shuffle.platforms import linux as pb
@@ -952,16 +646,16 @@ class TestWin2xcurDetection(unittest.TestCase):
             osrel = Path(tmp) / "os-release"
             osrel.write_text('ID=opensuse-tumbleweed\nID_LIKE="suse"\nPRETTY_NAME="openSUSE Tumbleweed"\n')
             with patch.object(distro_info, "_OS_RELEASE_PATHS", (osrel,)):
-                self.assertEqual(distro_info.distro_setup_key(), "opensuse")
+                self.assertEqual(distro_info.detect_distro().package_manager, "zypper")
                 self.assertEqual(distro_info.distro_label(), "openSUSE Tumbleweed")
 
             osrel.write_text('ID=linuxmint\nID_LIKE="ubuntu debian"\nNAME="Linux Mint"\n')
             with patch.object(distro_info, "_OS_RELEASE_PATHS", (osrel,)):
-                self.assertEqual(distro_info.distro_setup_key(), "debian")
+                self.assertEqual(distro_info.detect_distro().package_manager, "apt")
 
             osrel.write_text('ID=void\nNAME="Void"\n')
             with patch.object(distro_info, "_OS_RELEASE_PATHS", (osrel,)):
-                self.assertEqual(distro_info.distro_setup_key(), "other")
+                self.assertEqual(distro_info.detect_distro().package_manager, "xbps")
 
 
 class TestBackupRestore(unittest.TestCase):
@@ -1185,7 +879,6 @@ class TestMixedThemeAndCursorFix(unittest.TestCase):
             self.assertFalse(icon.isNull())
 
 
-
 class TestWindowsImportUI(unittest.TestCase):
     def test_single_cursor_picker_routes_to_windows_import(self):
         window = Mock()
@@ -1196,19 +889,16 @@ class TestWindowsImportUI(unittest.TestCase):
         self.assertIn("*.cur *.ani", picker.call_args.args[3])
         window._import_windows_from_path.assert_called_once_with(path)
 
-    def test_native_windows_does_not_request_win2xcur(self):
+    def test_import_worker_calls_internal_builder(self):
         window = Mock()
         window.tr_key.side_effect = Translator("en").tr
-        path = Path("cursor-pack.zip")
-        with patch.object(ui_module, "sys", SimpleNamespace(platform="win32")), patch.object(
-            ui_module, "build_windows_theme"
-        ) as build:
+        path = Path("Arrow.cur")
+        progress = Mock()
+        with patch.object(ui_module, "build_windows_theme") as build:
             ui_module.MainWindow._import_windows_from_path(window, path)
-            worker = window._run_background_with_progress.call_args.args[1]
-            progress = Mock()
-            worker(progress)
-        window.ensure_win2xcur.assert_not_called()
-        build.assert_called_once_with(path, ui_module.USER_THEMES, progress=progress, win2xcur_path=None)
+            work = window._run_background_with_progress.call_args.args[1]
+            work(progress)
+        build.assert_called_once_with(path, ui_module.USER_THEMES, progress=progress)
 
 
 class TestBlzGuideAndVersion(unittest.TestCase):

@@ -13,7 +13,8 @@ authors = [
     {name = "tx207"}
 ]
 dependencies = [
-    "PySide6-Essentials>=6.6"
+    "PySide6-Essentials>=6.6",
+    "Pillow>=10.0"
 ]
 
 [project.gui-scripts]
