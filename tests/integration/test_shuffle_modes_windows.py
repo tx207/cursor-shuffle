@@ -857,6 +857,50 @@ class TestMixedThemeAndCursorFix(unittest.TestCase):
                 preview.shutdown()
                 preview.close()
 
+    def test_windows_theme_preview_names_cursors_like_xcursor_ones(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "pack"
+            source.mkdir()
+            for name in ("Arrow.cur", "Diagonal Resize 1.cur", "Pin.cur"):
+                make_dib_cur(source / name)
+            result = build_windows_theme(source, root / "icons", native=True)
+            preview = CursorPreviewWidget(Translator("en"), inherit_enabled=False)
+            try:
+                preview.load_theme(result.theme_path, preferred_size=16, blocking=True)
+                preview._on_mode_clicked(0)  # "Essential"
+                tiles = dict(zip(preview._tile_cursor_names, (label.text() for _, label in preview._tiles)))
+                # The essential view used to be empty: file names carry a suffix.
+                self.assertEqual(len(tiles), len(CANONICAL_ROLES) + 1)
+                self.assertEqual(preview._tile_cursor_names[0], "default.cur")
+                for name, friendly in (
+                    ("default.cur", "Default (arrow)"),
+                    ("size_fdiag.cur", "Diagonal 2"),
+                    ("up-arrow.cur", "Up Arrow"),
+                    ("pin.cur", "Location Select"),
+                ):
+                    self.assertIn(friendly, preview._cursor_option_label(name), name)
+                    self.assertIn(name, tiles)
+            finally:
+                preview.shutdown()
+                preview.close()
+
+    def test_tray_icon_shows_the_windows_theme_arrow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "pack"
+            source.mkdir()
+            make_dib_cur(source / "Arrow.cur")
+            result = build_windows_theme(source, root / "icons", native=True)
+            window = Mock(current_id=result.theme_id, _default_mode=False)
+            with (
+                patch.object(ui_module, "get_user_theme_dirs", return_value=(root / "icons",)),
+                patch.object(ui_module, "get_system_theme_dirs", return_value=()),
+            ):
+                icon = ui_module.MainWindow._build_tray_icon(window)
+            expected = wc_module.parse_windows_cursor(source / "Arrow.cur", 32)[0][0]
+            self.assertEqual(icon.pixmap(16, 16).toImage().pixelColor(8, 8), expected.pixelColor(8, 8))
+
     def test_thumbnail_cache_miss_returns_none_not_crash(self):
         with tempfile.TemporaryDirectory() as tmp:
             theme = Path(tmp) / "ColdTheme"
@@ -899,6 +943,36 @@ class TestWindowsImportUI(unittest.TestCase):
             work = window._run_background_with_progress.call_args.args[1]
             work(progress)
         build.assert_called_once_with(path, ui_module.USER_THEMES, progress=progress)
+
+    def test_drop_sends_each_item_to_the_importer_that_reads_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pack_zip, theme_zip = root / "pack.zip", root / "theme.zip"
+            with zipfile.ZipFile(pack_zip, "w") as archive:
+                archive.writestr("Pack/Arrow.cur", b"x")
+            with zipfile.ZipFile(theme_zip, "w") as archive:
+                archive.writestr("Theme/index.theme", b"x")
+                archive.writestr("Theme/cursors/left_ptr", b"x")
+            pack_dir, theme_dir, loose = root / "pack", root / "theme", root / "loose"
+            for folder in (pack_dir, theme_dir / "cursors", loose):
+                folder.mkdir(parents=True)
+            (theme_dir / "index.theme").write_text("[Icon Theme]\nName=T\n")
+            files = [pack_dir / "Arrow.cur", loose / "Arrow.cur", loose / "install.inf", root / "Wait.ani"]
+            for path in files:
+                path.write_bytes(b"x")
+
+            window = Mock()
+            ui_module.MainWindow._on_files_dropped(
+                window, [pack_zip, theme_zip, pack_dir, theme_dir, *files[1:]]
+            )
+
+        # The dropped INF stands for its folder, so its sibling is not a second theme.
+        self.assertEqual(
+            [call.args[0] for call in window._import_windows_from_path.call_args_list],
+            [pack_dir, pack_zip, loose / "install.inf", root / "Wait.ani"],
+        )
+        window._import_archive_path.assert_called_once_with(theme_zip)
+        window._import_folder_path.assert_called_once_with(theme_dir)
 
 
 class TestBlzGuideAndVersion(unittest.TestCase):

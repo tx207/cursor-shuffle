@@ -1,20 +1,23 @@
 """Scale and shadow using a headless Pillow image backend."""
 import math
 
-from PIL import Image, ImageFilter
-
 from .models import ConvertOptions, CursorBitmap, CursorFormatError
 
 
 def apply_effects(bitmap: CursorBitmap, options: ConvertOptions) -> CursorBitmap:
     if not math.isfinite(options.scale) or options.scale <= 0:
         raise ValueError('Scale must be positive and finite')
-    im = Image.frombytes('RGBA', (bitmap.width, bitmap.height), bitmap.rgba)
     w, h = max(1, round(bitmap.width * options.scale)), max(1, round(bitmap.height * options.scale))
     if max(w, h) > 512:
         raise CursorFormatError('Scaled cursor exceeds dimension limit')
     x, y = min(w-1, round(bitmap.xhot * options.scale)), min(h-1, round(bitmap.yhot * options.scale))
     nominal = max(1, round(bitmap.nominal * options.scale))
+    if (w, h) == (bitmap.width, bitmap.height) and not options.shadow:
+        # Every import in the app takes this path; it must not require Pillow.
+        return CursorBitmap(bitmap.rgba, w, h, x, y, nominal)
+    from PIL import Image, ImageFilter
+
+    im = Image.frombytes('RGBA', (bitmap.width, bitmap.height), bitmap.rgba)
     if (w, h) != im.size:
         im = im.resize((w, h), Image.Resampling.LANCZOS)
     if options.shadow:

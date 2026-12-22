@@ -387,6 +387,7 @@ class MetadataTests(unittest.TestCase):
             )
         self.assertIn('DeleteRegValue HKCU "Control Panel\\Cursors" ""', installer)
         self.assertIn('DeleteRegValue HKCU "Control Panel\\Cursors" "Scheme Source"', installer)
+        self.assertIn('DeleteRegValue HKCU "Control Panel\\Cursors\\Schemes" "${APP_NAME}"', installer)
 
         success_handler = installer.split("Function .onInstSuccess", 1)[1].split("FunctionEnd", 1)[0]
         self.assertIn('cursor-shuffle.exe.previous', success_handler)

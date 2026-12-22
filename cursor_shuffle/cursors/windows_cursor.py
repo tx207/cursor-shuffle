@@ -10,6 +10,7 @@ atomically under ``index.theme`` + ``cursors/``.
 from __future__ import annotations
 
 import csv
+import itertools
 import os
 import re
 import shutil
@@ -30,6 +31,7 @@ __all__ = [
     "WindowsImportCancelled",
     "WindowsImportResult",
     "build_windows_theme",
+    "looks_like_windows_pack",
     "map_windows_filename",
     "parse_install_inf",
     "parse_windows_cursor",
@@ -63,6 +65,8 @@ class WindowsImportResult:
     warnings: list[str] = field(default_factory=list)
     converted_files: int = 0
     copied_files: int = 0
+    # Cursor schemes the pack also holds, which this import left out.
+    other_schemes: int = 0
 
 
 # Internal application role -> (canonical Xcursor filename, compatibility names).
@@ -166,6 +170,12 @@ _WINDOWS_ROLE_MAP: dict[str, str] = {
     "pointer": "pointer",
     "pin": "pin",
     "person": "person",
+    # The remaining names Windows' own pointer list uses.
+    "diagonalresize1": "size_fdiag",
+    "diagonalresize2": "size_bdiag",
+    "locationselect": "pin",
+    "location": "pin",
+    "personselect": "person",
 }
 
 # Ordered substring heuristics for stems like "Arrow (Working)" or
@@ -220,26 +230,33 @@ def _normalise_key(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", text.lower())
 
 
-def map_windows_filename(filename: str) -> str | None:
-    """Map a Windows cursor file/role name to an internal application role."""
-    stem = Path(filename).stem
-    key = _normalise_key(stem)
-    if key in _WINDOWS_ROLE_MAP:
-        return _WINDOWS_ROLE_MAP[key]
+def _match_windows_filename(filename: str) -> tuple[int, str] | None:
+    """``(quality, role)`` for a file/role name; a lower quality is a surer match."""
+    key = _normalise_key(Path(filename).stem)
+    # Packs often number their files: "01-Normal", "09 Location Select".
+    for quality, exact in enumerate((key, key.lstrip("0123456789"))):
+        if exact in _WINDOWS_ROLE_MAP:
+            return quality, _WINDOWS_ROLE_MAP[exact]
     # Strip common decorative verbs stuck to the real role name.
     for prefix in ("normal", "default", "the"):
         if key.startswith(prefix) and len(key) > len(prefix):
             rest = key[len(prefix):]
             if rest in _WINDOWS_ROLE_MAP:
-                return _WINDOWS_ROLE_MAP[rest]
+                return 2, _WINDOWS_ROLE_MAP[rest]
     for needle, role in _SUBSTRING_RULES:
         if needle in key:
-            return role
+            return 3, role
     return None
 
 
+def map_windows_filename(filename: str) -> str | None:
+    """Map a Windows cursor file/role name to an internal application role."""
+    match = _match_windows_filename(filename)
+    return match[1] if match else None
+
+
 # ---------------------------------------------------------------------------
-# install.inf parsing
+# INF parsing
 # ---------------------------------------------------------------------------
 
 def _decode_inf(raw: bytes) -> str:
@@ -275,7 +292,7 @@ def parse_install_inf(inf_path: Path) -> tuple[str | None, dict[str, str]]:
     try:
         inf_path = Path(inf_path)
         if inf_path.is_symlink() or inf_path.stat().st_size > 1024 * 1024:
-            raise ValueError("Unsafe or oversized install.inf")
+            raise ValueError("Unsafe or oversized INF file")
         text = _decode_inf(inf_path.read_bytes())
     except OSError:
         return None, {}
@@ -412,33 +429,93 @@ def _safe_extract_zip(zip_path: Path, dest: Path) -> None:
                     out.write(chunk)
 
 
-def _find_pack_group(root: Path) -> tuple[Path, list[Path], Path | None]:
+def _inf_cursor_names(inf_path: Path) -> frozenset[str]:
+    """Lower-cased file names an INF assigns to roles; empty for an unrelated INF."""
+    try:
+        _name, roles = parse_install_inf(inf_path)
+    except (ValueError, csv.Error):
+        return frozenset()
+    return frozenset(value.replace("\\", "/").rsplit("/", 1)[-1].lower() for value in roles.values())
+
+
+@dataclass
+class _PackGroup:
+    """The folder of cursors to import and the INF that describes them."""
+
+    files: list[Path]
+    inf_path: Path | None
+    # Several schemes share the folder: only the INF can tell their files apart.
+    shared_folder: bool
+    other_schemes: int
+
+
+def _find_pack_group(root: Path, chosen_inf: Path | None = None) -> _PackGroup:
+    """Pick the cursors to import; ``chosen_inf`` is an INF the user selected."""
     groups: dict[Path, list[Path]] = {}
-    inf_candidates: list[Path] = []
+    inf_files: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if not d.startswith(".")]
         current = Path(dirpath)
         cursor_files = [current / f for f in filenames if f.lower().endswith((".cur", ".ani"))]
         if cursor_files:
             groups[current] = sorted(cursor_files, key=lambda p: p.name.lower())
-        for f in filenames:
-            if f.lower() == "install.inf":
-                inf_candidates.append(current / f)
+        inf_files.extend(current / f for f in filenames if f.lower().endswith(".inf"))
 
     if not groups:
         raise ValueError(tr("win_pack_no_cursors"))
 
+    # INFs are named freely (Installer.inf, Breeze.inf, ...), so each is judged
+    # by the cursor files it names.
+    inf_names = {inf: _inf_cursor_names(inf) for inf in inf_files}
+    if chosen_inf is not None:
+        inf_names[chosen_inf] = _inf_cursor_names(chosen_inf)
+
+    def matches(inf: Path, files: list[Path]) -> int:
+        return len(inf_names[inf] & {path.name.lower() for path in files})
+
+    def is_install_inf(inf: Path) -> bool:
+        return inf.name.lower() == "install.inf"
+
     def score(item: tuple[Path, list[Path]]) -> tuple:
         folder, files = item
-        has_inf = any(inf.parent == folder for inf in inf_candidates)
+        has_inf = any(
+            inf.parent == folder and (is_install_inf(inf) or matches(inf, files)) for inf in inf_files
+        )
         depth = len(folder.relative_to(root).parts) if folder != root else 0
-        return (0 if has_inf else 1, 0 if "cursor" in folder.name.lower() else 1, depth, -len(files))
+        return (
+            -matches(chosen_inf, files) if chosen_inf is not None else 0,
+            0 if has_inf else 1,
+            0 if "cursor" in folder.name.lower() else 1,
+            depth,
+            -len(files),
+        )
 
     group_dir, files = min(groups.items(), key=score)
-    inf_path = next((inf for inf in inf_candidates if inf.parent == group_dir), None)
-    if inf_path is None and inf_candidates:
-        inf_path = min(inf_candidates, key=lambda p: len(p.parts))
-    return group_dir, files, inf_path
+    inf_path = chosen_inf
+    if inf_path is None:
+        inf_path = min(
+            (inf for inf in inf_files if is_install_inf(inf) or matches(inf, files)),
+            key=lambda inf: (
+                0 if matches(inf, files) else 1,
+                0 if inf.parent == group_dir else 1,
+                0 if is_install_inf(inf) else 1,
+                len(inf.parts),
+                -matches(inf, files),
+                inf.name.lower(),
+            ),
+            default=None,
+        )
+
+    shared_folder = inf_path is not None and len(
+        {inf_names[inf] for inf in inf_files if inf.parent == inf_path.parent and matches(inf, files)}
+    ) > 1
+    other_schemes = 0
+    if chosen_inf is None and inf_path is not None:
+        schemes = {
+            (inf.parent, inf_names[inf]) for inf in inf_files if matches(inf, groups.get(inf.parent, []))
+        }
+        other_schemes = len(schemes - {(inf_path.parent, inf_names[inf_path])})
+    return _PackGroup(files, inf_path, shared_folder, other_schemes)
 
 
 def _sanitise_dir_name(name: str) -> str:
@@ -456,8 +533,40 @@ def _unique_theme_dirname(install_root: Path, base: str) -> str:
     raise ValueError(tr("win_pack_no_dirname", base=repr(base)))
 
 
-def _prepare_windows_pack(source: Path, tmp_path: Path) -> tuple[dict[str, Path], str | None, str]:
-    """Extract and map a pack without writing to the destination."""
+def looks_like_windows_pack(source: Path) -> bool:
+    """True when a ZIP or folder is a Windows cursor pack rather than a theme.
+
+    An Xcursor theme (``index.theme`` beside ``cursors/``) is installed as it
+    is, so it does not count even when it holds ``.cur`` files.
+    """
+    source = Path(source)
+    try:
+        if source.is_dir():
+            themes = (source, *source.iterdir())
+            if any((t / "index.theme").is_file() and (t / "cursors").is_dir() for t in themes):
+                return False
+            # Bounded: this runs on the GUI thread and any folder can be dropped.
+            names = itertools.islice((name for *_, files in os.walk(source) for name in files), 5000)
+        else:
+            with zipfile.ZipFile(source) as archive:
+                names = [name.replace("\\", "/") for name in archive.namelist()]
+            theme_roots = {name[: -len("index.theme")] for name in names if name.endswith("index.theme")}
+            for name in names:
+                parts = name.split("/")
+                if "cursors" in parts[:-1] and "".join(
+                    f"{part}/" for part in parts[: parts.index("cursors")]
+                ) in theme_roots:
+                    return False
+        return any(name.lower().endswith((".cur", ".ani")) for name in names)
+    except (OSError, zipfile.BadZipFile):
+        return False
+
+
+def _prepare_windows_pack(source: Path, tmp_path: Path) -> tuple[dict[str, Path], str | None, str, int]:
+    """Extract and map a pack without writing to the destination.
+
+    Returns ``(role -> file, display name, fallback folder name, other schemes)``.
+    """
     source = Path(source).expanduser().resolve()
     if not source.exists():
         raise ValueError(tr("import_source_missing", path=source))
@@ -469,22 +578,22 @@ def _prepare_windows_pack(source: Path, tmp_path: Path) -> tuple[dict[str, Path]
     elif source.is_dir():
         search_root = source
         default_base = source.name
-    elif source.is_file() and (source.suffix.lower() in (".cur", ".ani") or source.name.lower() == "install.inf"):
+    elif source.is_file() and source.suffix.lower() in (".cur", ".ani", ".inf"):
         search_root = source.parent
         default_base = source.parent.name if source.name.lower() == "install.inf" else source.stem
     else:
         raise ValueError(tr("win_import_bad_source"))
 
     if source.is_file() and source.suffix.lower() in (".cur", ".ani"):
-        group_files = [source]
         inf_path = next(
             (path for path in search_root.iterdir() if path.is_file() and path.name.lower() == "install.inf"),
             None,
         )
+        group = _PackGroup([source], inf_path, shared_folder=False, other_schemes=0)
     else:
-        _group_dir, group_files, inf_path = _find_pack_group(search_root)
-        if source.is_file() and source.name.lower() == "install.inf":
-            inf_path = source
+        chosen_inf = source if source.is_file() and source.suffix.lower() == ".inf" else None
+        group = _find_pack_group(search_root, chosen_inf)
+    group_files, inf_path = group.files, group.inf_path
 
     inf_display, inf_roles = parse_install_inf(inf_path) if inf_path is not None else (None, {})
 
@@ -509,7 +618,7 @@ def _prepare_windows_pack(source: Path, tmp_path: Path) -> tuple[dict[str, Path]
     for role, filename in inf_roles.items():
         normalized = re.sub(r"^%CUR_DIR%[\\/]?", "", filename, flags=re.IGNORECASE).replace("\\", "/")
         if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized) or ".." in normalized.split("/"):
-            raise ValueError("Unsafe cursor path in install.inf")
+            raise ValueError("Unsafe cursor path in INF file")
         basename = normalized.rsplit("/", 1)[-1].lower()
         found = None
         if inf_path is not None:
@@ -521,15 +630,24 @@ def _prepare_windows_pack(source: Path, tmp_path: Path) -> tuple[dict[str, Path]
         if found is not None and role not in role_to_file:
             role_to_file[role] = found
 
-    for cursor_file in group_files:
+    # In a folder shared by several schemes a file the INF leaves out belongs
+    # to another one, so its name says nothing about this scheme.
+    guess = not (group.shared_folder and role_to_file)
+    guesses: list[tuple[int, int, str, str, Path]] = []
+    for cursor_file in group_files if guess else ():
         if cursor_file in role_to_file.values():
             continue
-        mapped = map_windows_filename(cursor_file.name)
-        if mapped and mapped not in role_to_file:
-            role_to_file[mapped] = cursor_file
+        match = _match_windows_filename(cursor_file.name)
+        if match:
+            length = len(_normalise_key(cursor_file.stem))
+            guesses.append((match[0], length, cursor_file.name.lower(), match[1], cursor_file))
+    # Surest names first, then the plainest: "Text" beats "Context-menu" and
+    # "Help" beats "Help (Mirrored)".
+    for *_, role, cursor_file in sorted(guesses):
+        role_to_file.setdefault(role, cursor_file)
 
     missing = [role for role in CANONICAL_ROLES if role not in role_to_file]
-    if missing and len(group_files) >= len(missing):
+    if guess and missing and len(group_files) >= len(missing):
         numeric: list[tuple[int, Path]] = []
         for cursor_file in group_files:
             match = re.fullmatch(r"(\d+)", _normalise_key(cursor_file.stem))
@@ -550,7 +668,7 @@ def _prepare_windows_pack(source: Path, tmp_path: Path) -> tuple[dict[str, Path]
         raise ValueError(tr("win_import_unmapped"))
     if any(path.is_symlink() for path in role_to_file.values()):
         raise ValueError("Cursor source must not be a symlink")
-    return role_to_file, inf_display, default_base
+    return role_to_file, inf_display, default_base, group.other_schemes
 
 
 def _validate_source_cursor(path: Path) -> None:
@@ -593,7 +711,7 @@ def build_windows_theme(
     with tempfile.TemporaryDirectory(prefix="cursor-shuffle-win-import-") as tmp:
         tmp_path = Path(tmp)
         report(3, tr("win_import_reading"))
-        role_to_file, inf_display, default_base = _prepare_windows_pack(Path(source), tmp_path)
+        role_to_file, inf_display, default_base, other_schemes = _prepare_windows_pack(Path(source), tmp_path)
         if native:
             for source_file in role_to_file.values():
                 _validate_source_cursor(source_file)
@@ -706,4 +824,5 @@ def build_windows_theme(
             warnings=warnings,
             converted_files=converted,
             copied_files=copied,
+            other_schemes=other_schemes,
         )

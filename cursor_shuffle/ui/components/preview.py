@@ -82,6 +82,13 @@ CURSOR_FRIENDLY_NAMES: dict[str, str] = {
     "copy": "Copy",
     "link": "Link",
     "alias": "Link",
+    "size_ver": "Vertical Resize",
+    "size_hor": "Horizontal Resize",
+    "size_bdiag": "Diagonal 1",
+    "size_fdiag": "Diagonal 2",
+    "up-arrow": "Up Arrow",
+    "pin": "Location Select",
+    "person": "Person Select",
 }
 
 CURSOR_FRIENDLY_TRANSLATION_KEYS = {
@@ -120,6 +127,13 @@ CURSOR_FRIENDLY_TRANSLATION_KEYS = {
     "copy": "cursor_copy",
     "link": "cursor_link",
     "alias": "cursor_link",
+    "size_ver": "role_size_ver",
+    "size_hor": "role_size_hor",
+    "size_bdiag": "cursor_diagonal_1",
+    "size_fdiag": "cursor_diagonal_2",
+    "up-arrow": "role_up_arrow",
+    "pin": "cursor_pin",
+    "person": "cursor_person",
 }
 
 ESSENTIAL_CURSOR_NAMES: tuple[str, ...] = (
@@ -143,6 +157,12 @@ ESSENTIAL_CURSOR_NAMES: tuple[str, ...] = (
     "size_bdiag",
     "pencil",
 )
+
+
+def _cursor_stem(name: str) -> str:
+    """The name the tables above use: Windows themes keep ``.cur``/``.ani``."""
+    stem, _dot, suffix = name.rpartition(".")
+    return stem if stem and suffix.lower() in ("cur", "ani") else name
 
 
 # Height shared by every control in the preview header row.
@@ -834,10 +854,11 @@ class CursorPreviewWidget(QFrame):
         names = sorted(self._cursor_files)
         if self._mode != "essential":
             return names
-        preferred = [name for name in ESSENTIAL_CURSOR_NAMES if name in self._cursor_files]
+        by_stem = {_cursor_stem(name): name for name in names}
+        preferred = [by_stem[stem] for stem in ESSENTIAL_CURSOR_NAMES if stem in by_stem]
         rest = [
             name for name in names
-            if name not in preferred and name in CURSOR_FRIENDLY_NAMES
+            if name not in preferred and _cursor_stem(name) in CURSOR_FRIENDLY_NAMES
         ]
         return preferred + rest
 
@@ -1171,8 +1192,9 @@ class CursorPreviewWidget(QFrame):
         self._restart_animation()
 
     def _cursor_option_label(self, name: str) -> str:
-        key = CURSOR_FRIENDLY_TRANSLATION_KEYS.get(name)
-        friendly = self.i18n.tr(key) if key else CURSOR_FRIENDLY_NAMES.get(name, name)
+        stem = _cursor_stem(name)
+        key = CURSOR_FRIENDLY_TRANSLATION_KEYS.get(stem)
+        friendly = self.i18n.tr(key) if key else CURSOR_FRIENDLY_NAMES.get(stem, name)
         return friendly if friendly == name else f"{friendly} ({name})"
 
     def _on_target_changed(self, _index: int) -> None:

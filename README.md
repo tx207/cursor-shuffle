@@ -70,10 +70,10 @@
 | **Windows updates** | Checks GitHub Releases in the background, downloads and verifies the official installer, then installs it directly without opening a browser — the theme library is snapshotted first and restored automatically if the update removes it |
 
 ### Windows `.cur`/`.ani` & Linux Xcursor Import
-Open **Import** → **Windows cursors (.cur / .ani)** and select a **ZIP archive**, an **extracted folder** (with or without `install.inf`), or a **single `.cur`/`.ani` file**.
+Open **Import** → **Windows cursors (.cur / .ani)** and select a **ZIP archive**, an **extracted folder**, or a **single `.cur`/`.ani`/`.inf` file**. ZIPs, folders and these files can also be dragged onto the library.
 
-- **Role detection:** Reads `install.inf` automatically, or infers roles from filenames (`Arrow.cur`, `Wait.ani`, `Hand.cur`, etc.).
-- **Windows:** Writes `.cur`/`.ani` paths directly to `HKCU\Control Panel\Cursors` with native DPI scaling.
+- **Role detection:** Follows the pack's installer `.inf` file (`install.inf` or any other name), or infers roles from filenames (`Arrow.cur`, `Wait.ani`, `Hand.cur`, etc.). A pack with several `.inf` schemes imports one of them and says how many are left; import a particular `.inf` file to get that scheme.
+- **Windows:** Writes `.cur`/`.ani` paths directly to `HKCU\Control Panel\Cursors` with native DPI scaling, and saves them as the *Cursor Shuffle* scheme in Mouse Properties.
 - **Linux:** Imports Xcursor themes natively, and converts `.cur`/`.ani` packs to Xcursor with the built-in converter.
 - **Safe extraction:** Built-in path-traversal protection for ZIP/TAR archives (`archive_safe.py`).
 
@@ -154,7 +154,7 @@ py -m venv .venv
 
 Cursor Shuffle does **not** include any cursor themes. Bring your own compatible packs from any creator, open-source repo, gallery, or custom design:
 
-- **Windows cursor packs (`.cur` / `.ani`):** ZIP archive, extracted folder (with or without `install.inf`), or a single `.cur`/`.ani` file.
+- **Windows cursor packs (`.cur` / `.ani`):** ZIP archive, extracted folder (with or without an `.inf` file), or a single `.cur`/`.ani`/`.inf` file.
 - **Linux Xcursor themes:** Standard theme archive or folder containing `index.theme` + `cursors/`. *(You can also place them in your icons directory manually and press **Refresh**.)*
 
 **To import a pack:**
@@ -171,7 +171,7 @@ python -m cursor_shuffle.cursors.wincursor pack.zip ~/.local/share/icons --scale
 ```
 
 For a single cursor, the destination is an Xcursor file. For a ZIP, folder or
-`install.inf`, the destination is the parent directory for the new theme.
+`.inf` file, the destination is the parent directory for the new theme.
 The converter rejects unsafe archives and limits extracted data and image sizes.
 On Linux it writes canonical Xcursor files (for example `left_ptr`, `watch`,
 `xterm`, and `hand2`) and relative compatibility symlinks, including Cursor
@@ -288,7 +288,7 @@ Wayland blocks global click monitoring, so the trigger tracks *shuffle requests*
 |---|---|
 | **Cursor doesn't update in some apps** | Restart the affected apps (Flatpak/XWayland on Linux; Explorer on Windows) |
 | **No tray icon on GNOME** | Enable the *App Indicator* extension, or choose "Minimize to Dock" close behavior |
-| **Windows import fails** | Confirm `.cur`/`.ani` files are valid and inspect `install.inf` |
+| **Windows import fails** | Confirm `.cur`/`.ani` files are valid and inspect the pack's `.inf` file |
 | **Manually copied theme missing** | Verify the folder contains `index.theme` + `cursors/`, then click **Refresh** |
 
 ---

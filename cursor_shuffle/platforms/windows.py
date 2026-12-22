@@ -34,6 +34,10 @@ from ..core.randomizer import CANONICAL_ROLES
 
 # Registry paths
 CURSOR_REGISTRY_KEY = r"Control Panel\Cursors"
+# Subkey of the above listing the user's saved schemes; ours is named APP_NAME.
+SCHEMES_SUBKEY = "Schemes"
+# "Scheme Source" of a scheme saved by the user (0 is Windows Default, 2 a system one).
+SCHEME_SOURCE_USER = 1
 USER_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 # Virtual-key codes for the accelerators the app documents.
@@ -67,7 +71,8 @@ class LASTINPUTINFO(ctypes.Structure):
 # Windows Registry cursor key mapping
 # ---------------------------------------------------------------------------
 
-# Windows Registry cursor value names -> Canonical Xcursor role
+# Windows Registry cursor value names -> Canonical Xcursor role.  The order is
+# the one Windows uses in a saved scheme's comma-separated list.
 WIN_CURSOR_MAP: dict[str, str] = {
     "Arrow": "default",
     "Help": "help",
@@ -84,6 +89,8 @@ WIN_CURSOR_MAP: dict[str, str] = {
     "SizeAll": "fleur",
     "UpArrow": "up-arrow",
     "Hand": "pointer",
+    "Pin": "pin",
+    "Person": "person",
 }
 
 
@@ -135,10 +142,10 @@ class WindowsBackend(PlatformBackend):
 
         # Imported themes live in cursors/ and may mix .cur and .ani files.
         # Use the same inheritance/alias resolver as scan and preview.
-        from ..cursors.xcursor import find_cursor_file, load_theme_info
+        from ..cursors.xcursor import find_cursor_file
 
         resolved: dict[str, Path] = {}
-        for role in CANONICAL_ROLES:
+        for role in CANONICAL_TO_WIN:
             cursor = find_cursor_file(theme_path, role)
             if cursor is not None and cursor.suffix.lower() in (".cur", ".ani"):
                 resolved[role] = cursor.resolve()
@@ -146,22 +153,31 @@ class WindowsBackend(PlatformBackend):
         if default_cursor is None:
             return False, [tr("err_win_no_cursor_files", name=theme_id)]
 
+        values: dict[str, str] = {}
+        for win_name, role in WIN_CURSOR_MAP.items():
+            # A theme without its own Pin/Person keeps Windows' ones (empty
+            # value); the arrow would hide which of the two is meant.
+            fallback = default_cursor if role in CANONICAL_ROLES else ""
+            values[win_name] = str(resolved.get(role, fallback))
+
         try:
+            # Save the scheme first so the selection below names one that exists.
+            with winreg.CreateKey(
+                winreg.HKEY_CURRENT_USER, f"{CURSOR_REGISTRY_KEY}\\{SCHEMES_SUBKEY}"
+            ) as key:
+                winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, ",".join(values.values()))
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, CURSOR_REGISTRY_KEY) as key:
-                for role, win_name in CANONICAL_TO_WIN.items():
-                    cursor_file = resolved.get(role, default_cursor)
-                    winreg.SetValueEx(key, win_name, 0, winreg.REG_SZ, str(cursor_file))
-                info = load_theme_info(theme_path) or {}
-                display_name = info.get("name", theme_id)
-                winreg.SetValueEx(key, "", 0, winreg.REG_SZ, display_name)
-                winreg.SetValueEx(key, "Scheme Source", 0, winreg.REG_SZ, display_name)
+                for win_name, value in values.items():
+                    winreg.SetValueEx(key, win_name, 0, winreg.REG_SZ, value)
+                winreg.SetValueEx(key, "", 0, winreg.REG_SZ, APP_NAME)
+                winreg.SetValueEx(key, "Scheme Source", 0, winreg.REG_DWORD, SCHEME_SOURCE_USER)
             self._refresh_cursors()
             return True, errors
         except OSError as exc:
             return False, [tr("err_win_registry", error=exc)]
 
     def reset_to_default(self, size: int = 24) -> tuple[bool, list[str]]:
-        """Remove the cursor scheme values written by ``apply_theme``."""
+        """Remove the cursor values and the saved scheme written by ``apply_theme``."""
         if winreg is None:
             return False, ["Windows Registry is unavailable on this platform"]
         errors: list[str] = []
@@ -177,6 +193,18 @@ class WindowsBackend(PlatformBackend):
                         pass
                     except OSError as exc:
                         errors.append(tr("err_win_registry", error=f"{value_name or '(default)'}: {exc}"))
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            errors.append(tr("err_win_registry", error=exc))
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                f"{CURSOR_REGISTRY_KEY}\\{SCHEMES_SUBKEY}",
+                0,
+                winreg.KEY_SET_VALUE,
+            ) as key:
+                winreg.DeleteValue(key, APP_NAME)
         except FileNotFoundError:
             pass
         except OSError as exc:

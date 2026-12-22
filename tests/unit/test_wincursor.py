@@ -5,6 +5,7 @@ import struct
 import subprocess
 import sys
 import zipfile
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -142,6 +143,59 @@ def test_effects_scale_and_shadow():
     shadow = apply_effects(image, ConvertOptions(scale=1.5, shadow=True))
     assert shadow.width > 6 and shadow.height > 6
     assert shadow.xhot > 3 and shadow.yhot > 3
+
+
+def test_pack_import_does_not_require_pillow(tmp_path):
+    # An older .venv or a system Python may lack Pillow; importing must still work.
+    # A subprocess blocks it before the app is imported, like a missing install.
+    pack = tmp_path/'pack'
+    pack.mkdir()
+    static = cur([(2, 2, 1, 1, dib(32, 2, 2, alpha=200))])
+    (pack/'Arrow.cur').write_bytes(static)
+    (pack/'Wait.ani').write_bytes(ani([static, static], sequence=(0, 1), rates=(2, 2)))
+    script = ('import sys; sys.modules["PIL"] = None\n'
+              'from pathlib import Path\n'
+              'from cursor_shuffle.cursors.windows_cursor import build_windows_theme\n'
+              'build_windows_theme(Path(sys.argv[1]), Path(sys.argv[2]), native=False)\n')
+    out = tmp_path/'themes'
+    subprocess.run([sys.executable, '-c', script, str(pack), str(out)],
+                   cwd=Path(__file__).resolve().parents[2], check=True)
+
+    cursors = next(out.iterdir())/'cursors'
+    assert read_xcursor((cursors/'left_ptr').read_bytes()).frames[0].images[0].rgba[3] == 200
+    assert len(read_xcursor((cursors/'watch').read_bytes()).frames) == 2
+
+
+def test_png_cursors_decode_the_same_without_pillow(monkeypatch):
+    pytest.importorskip('PySide6.QtGui', exc_type=ImportError)
+    rgba = Image.new('RGBA', (3, 2), (200, 100, 50, 128))
+    rgba.putpixel((0, 0), (1, 2, 3, 0))
+    palette = Image.new('P', (3, 2), 1)
+    palette.putpalette([0, 0, 0, 200, 100, 50])
+    palette.putpixel((0, 0), 0)
+    variants = [(rgba, {}), (rgba.convert('RGB'), {}), (rgba.convert('LA'), {}),
+                (palette, {'transparency': 0})]
+    cursors = []
+    for image, save_options in variants:
+        out = io.BytesIO()
+        image.save(out, format='PNG', **save_options)
+        cursors.append(cur([(3, 2, 1, 1, out.getvalue())]))
+    expected = [decode_cur(data) for data in cursors]
+    monkeypatch.setitem(sys.modules, 'PIL', None)
+
+    assert [decode_cur(data) for data in cursors] == expected
+
+
+def test_broken_png_is_rejected_without_pillow(monkeypatch):
+    pytest.importorskip('PySide6.QtGui', exc_type=ImportError)
+    oversized = bytearray(png())
+    struct.pack_into('>I', oversized, 16, 100_000)  # IHDR width
+    truncated = png()[:40]
+    monkeypatch.setitem(sys.modules, 'PIL', None)
+
+    for blob in (bytes(oversized), truncated):
+        with pytest.raises(CursorFormatError):
+            decode_cur(cur([(2, 2, 0, 0, blob)]))
 
 
 def test_inf_utf16_and_case_insensitive(tmp_path):
@@ -420,3 +474,131 @@ def test_optional_only_cursor_can_supply_fallback(tmp_path):
     if (cursors/'left_ptr').is_symlink():
         assert os.readlink(cursors/'left_ptr') == 'pin'
         assert os.readlink(cursors/'default') == 'left_ptr'
+
+
+def _cursor_files(folder, *names):
+    """One cursor per name, each with its own colour so copies can be traced."""
+    folder.mkdir(parents=True, exist_ok=True)
+    blobs = {}
+    for shade, name in enumerate(names, 1):
+        blobs[name] = cur([(2, 2, 0, 0, png(color=(shade * 10 % 256, shade, 0, 255)))])
+        (folder/name).write_bytes(blobs[name])
+    return blobs
+
+
+def _scheme_inf(path, title, *names):
+    """An installer INF listing ``names`` in the order of a Windows scheme."""
+    files = ','.join(f'%10%\\%CUR_DIR%\\{name}' for name in names)
+    path.write_text(
+        '[DefaultInstall]\nAddReg=Scheme.Reg\n[Scheme.Reg]\n'
+        f'HKCU,"Control Panel\\Cursors\\Schemes","%NAME%",,"{files}"\n'
+        f'[Strings]\nCUR_DIR="Cursors\\{title}"\nNAME="{title}"\n',
+        encoding='utf-8',
+    )
+
+
+def test_inf_of_any_name_beats_file_name_guessing(tmp_path):
+    from cursor_shuffle.cursors.windows_cursor import build_windows_theme
+
+    pack = tmp_path/'pack'
+    blobs = _cursor_files(pack, 'Help.cur', 'Arrow.cur', 'Text Alt.cur', 'Text.cur')
+    # The author's choice differs from what the names suggest.
+    _scheme_inf(pack/'Installer.inf', 'Named', 'Arrow.cur', 'Help.cur', '', '', '', 'Text Alt.cur')
+    result = build_windows_theme(pack, tmp_path/'themes', native=True)
+    assert result.display_name == 'Named' and result.other_schemes == 0
+    for role, name in (('default', 'Arrow.cur'), ('help', 'Help.cur'), ('text', 'Text Alt.cur')):
+        assert (result.theme_path/'cursors'/f'{role}.cur').read_bytes() == blobs[name], role
+
+
+def test_folder_of_several_schemes_is_not_mixed(tmp_path):
+    from cursor_shuffle.cursors.windows_cursor import build_windows_theme
+
+    pack = tmp_path/'pack'
+    blobs = _cursor_files(pack, 'a-arrow.cur', 'a-wait.cur', 'b-arrow.cur', 'b-help.cur', 'Pin.cur')
+    _scheme_inf(pack/'1 First.inf', 'First', 'a-arrow.cur', '', '', 'a-wait.cur')
+    _scheme_inf(pack/'2 Second.inf', 'Second', 'b-arrow.cur', 'b-help.cur')
+
+    first = build_windows_theme(pack, tmp_path/'themes', native=True)
+    assert (first.display_name, first.other_schemes) == ('First', 1)
+    # Nothing is borrowed from the other scheme or from unlisted files.
+    assert sorted(first.roles_found) == ['default', 'wait']
+    assert (first.theme_path/'cursors'/'help.cur').read_bytes() == blobs['a-arrow.cur']
+
+    second = build_windows_theme(pack/'2 Second.inf', tmp_path/'themes', native=True)
+    assert (second.display_name, second.other_schemes) == ('Second', 0)
+    assert sorted(second.roles_found) == ['default', 'help']
+    assert (second.theme_path/'cursors'/'default.cur').read_bytes() == blobs['b-arrow.cur']
+
+
+def test_unrelated_inf_files_are_ignored(tmp_path):
+    from cursor_shuffle.cursors.windows_cursor import build_windows_theme
+
+    pack = tmp_path/'pack'
+    _cursor_files(pack, 'Arrow.cur', 'Wait.cur')
+    (pack/'autorun.inf').write_text('[autorun]\nicon=setup.ico\n')
+    (pack/'driver.inf').write_bytes(b';' * (1024 * 1024 + 1))
+    result = build_windows_theme(pack, tmp_path/'themes', native=True)
+    assert result.display_name == 'pack' and sorted(result.roles_found) == ['default', 'wait']
+
+
+def test_surest_file_name_wins_when_there_is_no_inf(tmp_path):
+    from cursor_shuffle.cursors.windows_cursor import build_windows_theme
+
+    pack = tmp_path/'pack'
+    expected = {
+        'default': '01-Normal.cur', 'text': 'text.cur', 'wait': 'busy.cur',
+        'fleur': 'move.cur', 'pointer': 'pointer.cur', 'help': 'Help.cur',
+        'size_fdiag': '13-Diagonal Resize 1.cur', 'size_bdiag': '14-Diagonal Resize 2.cur',
+        'pin': '09-Location Select.cur', 'person': '10-Person Select.cur',
+    }
+    # Each of these contains a role word and sorts before the real file.
+    decoys = ('context-menu.cur', 'await.cur', 'dnd-move.cur', 'closedhand.cur', 'Help (Mirrored).cur')
+    blobs = _cursor_files(pack, *expected.values(), *decoys)
+    result = build_windows_theme(pack, tmp_path/'themes', native=True)
+    for role, name in expected.items():
+        assert (result.theme_path/'cursors'/f'{role}.cur').read_bytes() == blobs[name], role
+
+
+def test_dropped_packs_are_told_apart_from_themes(tmp_path):
+    from cursor_shuffle.cursors.windows_cursor import looks_like_windows_pack
+
+    def archive(name, *members):
+        with zipfile.ZipFile(tmp_path/name, 'w') as z:
+            for member in members:
+                z.writestr(member, b'x')
+        return tmp_path/name
+
+    assert looks_like_windows_pack(archive('pack.zip', 'Pack/Arrow.cur', 'Pack/install.inf'))
+    assert looks_like_windows_pack(archive('nested.zip', 'Pack/Cursors/Wait.ANI'))
+    assert not looks_like_windows_pack(archive('theme.zip', 'T/index.theme', 'T/cursors/default.cur'))
+    assert not looks_like_windows_pack(archive('flat.zip', 'index.theme', 'cursors/left_ptr'))
+    assert not looks_like_windows_pack(archive('docs.zip', 'readme.txt'))
+    (tmp_path/'broken.zip').write_bytes(b'not a zip')
+    assert not looks_like_windows_pack(tmp_path/'broken.zip')
+
+    _cursor_files(tmp_path/'folder'/'sub', 'Arrow.cur')
+    assert looks_like_windows_pack(tmp_path/'folder')
+    _cursor_files(tmp_path/'themes'/'T'/'cursors', 'default.cur')
+    (tmp_path/'themes'/'T'/'index.theme').write_text('[Icon Theme]\nName=T\n')
+    assert not looks_like_windows_pack(tmp_path/'themes')
+    assert not looks_like_windows_pack(tmp_path/'themes'/'T')
+
+
+def test_native_theme_cursors_can_be_remapped(tmp_path):
+    from cursor_shuffle.cursors.cursor_customization import generate_custom_cursor_theme
+    from cursor_shuffle.cursors.cur_image import parse_windows_cursor
+    from cursor_shuffle.cursors.windows_cursor import build_windows_theme
+
+    pack = tmp_path/'pack'
+    _cursor_files(pack, 'Arrow.cur')
+    (pack/'Wait.ani').write_bytes(ani([cur([(2, 2, 0, 0, png())])] * 2))
+    base = build_windows_theme(pack, tmp_path/'themes', native=True).theme_path
+
+    _theme_id, custom = generate_custom_cursor_theme(
+        base, {'help.cur': 'wait.ani'}, tmp_path/'themes', tmp_path/'backup',
+    )
+    # An animation is not installed under a still cursor's name.
+    remapped = custom/'cursors'/'help.ani'
+    assert not (custom/'cursors'/'help.cur').exists()
+    assert remapped.read_bytes() == (base/'cursors'/'wait.ani').read_bytes()
+    assert len(parse_windows_cursor(remapped, 32)) > 1  # still animated

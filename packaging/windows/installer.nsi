@@ -337,8 +337,8 @@ unNoRunningApp:
     ; referenced) is gone. The app's own --default reset runs first; the
     ; registry deletions below mirror it as a fallback for a missing or
     ; corrupt executable. Keep the value list in sync with
-    ; CANONICAL_TO_WIN.values() + ("", "Scheme Source") in
-    ; cursor_shuffle/platforms/windows.py (reset_to_default).
+    ; CANONICAL_TO_WIN.values() + ("", "Scheme Source") and the saved scheme
+    ; in cursor_shuffle/platforms/windows.py (reset_to_default).
     ${If} $UninstallRestoreDefault == "1"
         IfFileExists "$INSTDIR\cursor-shuffle.exe" 0 unNoExeDefault
         ExecWait '"$INSTDIR\cursor-shuffle.exe" --default' $0
@@ -358,8 +358,11 @@ unNoRunningApp:
         DeleteRegValue HKCU "Control Panel\Cursors" "SizeAll"
         DeleteRegValue HKCU "Control Panel\Cursors" "UpArrow"
         DeleteRegValue HKCU "Control Panel\Cursors" "Hand"
+        DeleteRegValue HKCU "Control Panel\Cursors" "Pin"
+        DeleteRegValue HKCU "Control Panel\Cursors" "Person"
         DeleteRegValue HKCU "Control Panel\Cursors" ""
         DeleteRegValue HKCU "Control Panel\Cursors" "Scheme Source"
+        DeleteRegValue HKCU "Control Panel\Cursors\Schemes" "${APP_NAME}"
         ; SPI_SETCURSORS with SPIF_UPDATEINIFILE | SPIF_SENDCHANGE reloads
         ; the default scheme immediately, without a logoff.
         System::Call 'user32::SystemParametersInfoW(i 0x0057, i 0, p 0, i 3)'

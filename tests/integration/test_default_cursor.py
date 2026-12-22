@@ -1,6 +1,7 @@
 """Regression tests for restoring the operating-system default cursor."""
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import sys
@@ -190,6 +191,97 @@ class WindowsDefaultResetTests(unittest.TestCase):
         refresh.assert_called_once_with()
 
 
+class _MemoryKey(_FakeRegistryKey):
+    def __init__(self, path: str) -> None:
+        super().__init__(0)
+        self.path = path
+
+
+class _MemoryWinreg:
+    """The few ``winreg`` calls apply and reset make, over dictionaries."""
+
+    HKEY_CURRENT_USER = object()
+    KEY_SET_VALUE = 0x0002
+    REG_SZ = 1
+    REG_DWORD = 4
+
+    def __init__(self) -> None:
+        self.keys: dict[str, dict[str, tuple[object, int]]] = {}
+
+    def CreateKey(self, _root, path: str) -> _MemoryKey:
+        self.keys.setdefault(path, {})
+        return _MemoryKey(path)
+
+    def OpenKey(self, _root, path: str, _reserved=0, _access=0) -> _MemoryKey:
+        if path not in self.keys:
+            raise FileNotFoundError(path)
+        return _MemoryKey(path)
+
+    def SetValueEx(self, key, name: str, _reserved, kind: int, value) -> None:
+        self.keys[key.path][name] = (value, kind)
+
+    def QueryValueEx(self, key, name: str) -> tuple[object, int]:
+        if name not in self.keys[key.path]:
+            raise FileNotFoundError(name)
+        return self.keys[key.path][name]
+
+    def DeleteValue(self, key, name: str) -> None:
+        if self.keys[key.path].pop(name, None) is None:
+            raise FileNotFoundError(name)
+
+
+APPLY_TEST_KEY = r"Software\cursor-shuffle-apply-tests"
+
+
+def _check_apply_then_reset(case: unittest.TestCase, registry) -> None:
+    """Apply a theme through ``registry``, read it back, then reset it."""
+
+    def read(path: str, name: str) -> tuple[object, int]:
+        with registry.OpenKey(registry.HKEY_CURRENT_USER, path) as key:
+            return registry.QueryValueEx(key, name)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cursors = Path(tmp) / "Demo" / "cursors"
+        cursors.mkdir(parents=True)
+        for name in ("default.cur", "wait.ani", "pin.cur"):
+            (cursors / name).write_bytes(b"cursor")
+        backend = WindowsBackend.__new__(WindowsBackend)
+        backend._theme_dir = Path(tmp)
+        arrow = str((cursors / "default.cur").resolve())
+        with (
+            patch.object(windows_platform, "winreg", registry),
+            patch.object(windows_platform, "CURSOR_REGISTRY_KEY", APPLY_TEST_KEY),
+            patch.object(WindowsBackend, "_refresh_cursors"),
+        ):
+            case.assertEqual(backend.apply_theme("Demo", 32), (True, []))
+
+            expected = {name: arrow for name in CANONICAL_TO_WIN.values()}
+            expected["Wait"] = str((cursors / "wait.ani").resolve())
+            expected["Pin"] = str((cursors / "pin.cur").resolve())
+            expected["Person"] = ""  # not in the theme: Windows keeps its own
+            for name, value in expected.items():
+                case.assertEqual(read(APPLY_TEST_KEY, name), (value, registry.REG_SZ), name)
+            case.assertEqual(read(APPLY_TEST_KEY, ""), ("Cursor Shuffle", registry.REG_SZ))
+            case.assertEqual(read(APPLY_TEST_KEY, "Scheme Source"), (1, registry.REG_DWORD))
+
+            scheme, _kind = read(APPLY_TEST_KEY + "\\Schemes", "Cursor Shuffle")
+            order = (
+                "Arrow Help AppStarting Wait Crosshair IBeam NWPen No SizeNS SizeWE "
+                "SizeNWSE SizeNESW SizeAll UpArrow Hand Pin Person"
+            ).split()
+            case.assertEqual(scheme.split(","), [expected[name] for name in order])
+
+            case.assertEqual(backend.reset_to_default(), (True, []))
+            for path, name in ((APPLY_TEST_KEY, "Pin"), (APPLY_TEST_KEY + "\\Schemes", "Cursor Shuffle")):
+                with case.assertRaises(FileNotFoundError):
+                    read(path, name)
+
+
+class WindowsApplyTests(unittest.TestCase):
+    def test_apply_saves_a_scheme_with_every_pointer_and_reset_removes_it(self) -> None:
+        _check_apply_then_reset(self, _MemoryWinreg())
+
+
 class WindowsIdleTimeTests(unittest.TestCase):
     def test_idle_time_reads_the_kernel_tick_and_survives_wraparound(self) -> None:
         def last_input(pointer) -> int:
@@ -228,6 +320,17 @@ class RealWindowsTests(unittest.TestCase):
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.KEY) as key:
             names = [winreg.EnumValue(key, i)[0] for i in range(winreg.QueryInfoKey(key)[1])]
         self.assertEqual(names, ["Unrelated"])
+
+    def test_apply_and_reset_round_trip(self) -> None:
+        import winreg
+
+        def remove_keys() -> None:
+            for path in (APPLY_TEST_KEY + "\\Schemes", APPLY_TEST_KEY):
+                with contextlib.suppress(FileNotFoundError):
+                    winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
+
+        self.addCleanup(remove_keys)
+        _check_apply_then_reset(self, winreg)
 
     def test_autostart_can_be_enabled_and_disabled(self) -> None:
         import winreg

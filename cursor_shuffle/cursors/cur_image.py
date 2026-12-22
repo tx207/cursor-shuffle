@@ -326,7 +326,9 @@ def parse_windows_cursor(filepath: Path, preferred_size: int = 24) -> list[Curso
         data = filepath.read_bytes()
     except OSError:
         return []
-    if filepath.suffix.lower() == ".ani" or (len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"ACON"):
+    # By content: a remapped cursor keeps its role's file name, so an animated
+    # image can sit in a .cur file and a static one in a .ani file.
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"ACON":
         return _parse_ani_blob(data, preferred_size)
     frame = _best_frame(data, preferred_size)
     return [] if frame is None else [frame]

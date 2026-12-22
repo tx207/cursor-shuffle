@@ -3,8 +3,6 @@ import io
 import struct
 from dataclasses import replace
 
-from PIL import Image, UnidentifiedImageError
-
 from .models import AnimFrame, ConvertOptions, CursorBitmap, CursorFormatError, DecodedCursor
 
 _MAX_DIM = 512
@@ -119,6 +117,41 @@ def decode_dib(data: bytes, options: ConvertOptions) -> tuple[bytes, int, int]:
     return bytes(result), w, h
 
 
+def _decode_png(payload: bytes) -> tuple[bytes, int, int]:
+    """Decode a PNG-backed cursor image to straight-alpha RGBA.
+
+    The app only needs Qt to run, so importing must also work where Pillow is
+    not installed (an older ``.venv``, a system Python): Qt decodes there.
+    """
+    try:
+        from PIL import Image, UnidentifiedImageError
+    except ImportError:
+        return _decode_png_with_qt(payload)
+    try:
+        with Image.open(io.BytesIO(payload)) as im:
+            if im.format != 'PNG':
+                raise CursorFormatError('Invalid PNG')
+            w, h = im.size
+            _dimensions(w, h)
+            return im.convert('RGBA').tobytes(), w, h
+    except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
+        raise CursorFormatError('Invalid PNG cursor image') from exc
+
+
+def _decode_png_with_qt(payload: bytes) -> tuple[bytes, int, int]:
+    from PySide6.QtGui import QImage
+
+    # Qt decodes everything at once, so check the declared size before it does.
+    if len(payload) < 24 or payload[12:16] != b'IHDR':
+        raise CursorFormatError('Invalid PNG cursor image')
+    _dimensions(*struct.unpack_from('>II', payload, 16))
+    image = QImage.fromData(payload, 'PNG')
+    if image.isNull():
+        raise CursorFormatError('Invalid PNG cursor image')
+    image = image.convertToFormat(QImage.Format.Format_RGBA8888)
+    return bytes(image.constBits()), image.width(), image.height()
+
+
 def decode_cur(data: bytes, options: ConvertOptions | None = None, *, allow_ico=False) -> DecodedCursor:
     options = options or ConvertOptions()
     if len(data) > _MAX_FILE or len(data) < 6:
@@ -134,15 +167,7 @@ def decode_cur(data: bytes, options: ConvertOptions | None = None, *, allow_ico=
             raise CursorFormatError('Cursor image extends beyond input')
         payload = data[offset:offset + length]
         if payload.startswith(_PNG):
-            try:
-                with Image.open(io.BytesIO(payload)) as im:
-                    if im.format != 'PNG':
-                        raise CursorFormatError('Invalid PNG')
-                    w, h = im.size
-                    _dimensions(w, h)
-                    rgba = im.convert('RGBA').tobytes()
-            except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
-                raise CursorFormatError('Invalid PNG cursor image') from exc
+            rgba, w, h = _decode_png(payload)
             depth = 32
         else:
             rgba, w, h = decode_dib(payload, options)

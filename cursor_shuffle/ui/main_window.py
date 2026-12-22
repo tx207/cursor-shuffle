@@ -66,7 +66,9 @@ from ..services.backup import (
     restore_backup,
     restore_missing_themes_after_update,
 )
+from ..cursors.cur_image import parse_windows_cursor
 from ..cursors.cursor_customization import mixed_theme_sources
+from ..cursors.windows_cursor import looks_like_windows_pack
 from ..core.i18n import Translator, set_default_language
 from ..platforms.linux import IPC_SERVER_NAME, update_ini_section
 from ..core.randomizer import (
@@ -1924,9 +1926,13 @@ class MainWindow(QMainWindow):
     def _build_tray_icon(self) -> QIcon:
         if self.current_id and not getattr(self, "_default_mode", False):
             for root in (*dep("get_user_theme_dirs")(), *dep("get_system_theme_dirs")()):
-                cfile = root / self.current_id / "cursors" / "left_ptr"
-                if cfile.is_file():
-                    frames = dep("parse_xcursor")(cfile, 32)
+                cursors = root / self.current_id / "cursors"
+                # Xcursor themes, then native Windows ones.
+                for name in ("left_ptr", "default.cur", "default.ani"):
+                    if not (cursors / name).is_file():
+                        continue
+                    parse = parse_windows_cursor if "." in name else dep("parse_xcursor")
+                    frames = parse(cursors / name, 32)
                     if frames:
                         return QIcon(QPixmap.fromImage(frames[0][0]))
 
@@ -3226,18 +3232,27 @@ class MainWindow(QMainWindow):
         archives = [p for p in paths if p.suffix.lower() == ".zip" or p.name.lower().endswith((".tar", ".tar.gz", ".tgz", ".tar.xz", ".tar.bz2"))]
         folders = [p for p in paths if p.is_dir()]
         for folder in folders:
-            self._import_folder_path(folder)
+            if looks_like_windows_pack(folder):
+                self._import_windows_from_path(folder)
+            else:
+                self._import_folder_path(folder)
         for archive in archives:
-            self._import_archive_path(archive)
+            if looks_like_windows_pack(archive):
+                self._import_windows_from_path(archive)
+            else:
+                self._import_archive_path(archive)
         windows_files = [
             p
             for p in paths
             if p.is_file()
-            and p.suffix.lower() in (".cur", ".ani")
+            and p.suffix.lower() in (".cur", ".ani", ".inf")
             and p not in archives
         ]
+        # A dropped .inf stands for the pack beside it, not one more theme per file.
+        described = {p.parent for p in windows_files if p.suffix.lower() == ".inf"}
         for cursor_file in windows_files:
-            self._import_windows_from_path(cursor_file)
+            if cursor_file.suffix.lower() == ".inf" or cursor_file.parent not in described:
+                self._import_windows_from_path(cursor_file)
 
     # --- Import / Rename / Delete / Export ---
     def _install_theme_dirs(
@@ -3503,9 +3518,15 @@ class MainWindow(QMainWindow):
             display = result.display_name
             roles_n = len(getattr(result, "roles_found", []) or [])
 
+            others = getattr(result, "other_schemes", 0)
+
             def _select() -> None:
                 self._select_theme_by_id(theme_id)
-                self.show_toast(self.tr_key("toast_imported", name=display, n=roles_n), kind="success")
+                if others:
+                    message = self.tr_key("toast_imported_more_schemes", name=display, count=others)
+                    self.show_toast(message, kind="success", timeout_ms=12000)
+                else:
+                    self.show_toast(self.tr_key("toast_imported", name=display, n=roles_n), kind="success")
 
             self.refresh(after=_select)
             warnings = getattr(result, "warnings", []) or []

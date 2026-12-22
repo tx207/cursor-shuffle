@@ -383,10 +383,10 @@ def _backup_original_default(
     cursor_files: dict[str, tuple[Path, str]],
     backup_root: Path,
 ) -> None:
-    source = next(
-        (cursor_files[name][0] for name in ("default", "left_ptr", "arrow") if name in cursor_files),
-        None,
+    names = (
+        f"{role}{suffix}" for role in ("default", "left_ptr", "arrow") for suffix in ("", ".cur", ".ani")
     )
+    source = next((cursor_files[name][0] for name in names if name in cursor_files), None)
     if source is None:
         raise ValueError(tr("err_theme_no_role", name=theme_id, role="default"))
 
@@ -466,7 +466,12 @@ def generate_custom_cursor_theme(
         for name, (source_path, _source_theme) in cursor_files.items():
             shutil.copyfile(source_path, cursors_dir / name)
         for target, source in mappings.items():
-            shutil.copyfile(cursor_files[source][0], cursors_dir / target)
+            origin, copy = cursor_files[source][0], cursors_dir / target
+            # Windows names stills and animations apart: keep the image's suffix.
+            if {origin.suffix.lower(), copy.suffix.lower()} <= {".cur", ".ani"}:
+                copy.unlink(missing_ok=True)
+                copy = copy.with_suffix(origin.suffix.lower())
+            shutil.copyfile(origin, copy)
 
         (staging / "index.theme").write_text(
             "[Icon Theme]\n"
