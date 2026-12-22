@@ -58,7 +58,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_ID, APP_NAME, APP_VERSION
-from ..backup import (
+from ..services.backup import (
     create_backup,
     create_update_snapshot,
     inspect_backup,
@@ -66,10 +66,10 @@ from ..backup import (
     restore_backup,
     restore_missing_themes_after_update,
 )
-from ..cursor_customization import mixed_theme_sources
-from ..i18n import Translator, set_default_language
-from ..platform_backend import IPC_SERVER_NAME, update_ini_section
-from ..randomizer import (
+from ..cursors.cursor_customization import mixed_theme_sources
+from ..core.i18n import Translator, set_default_language
+from ..platforms.linux import IPC_SERVER_NAME, update_ini_section
+from ..core.randomizer import (
     CANONICAL_ROLES,
     CONFIG_DIR,
     LEGACY_MODE_TO_TRIGGERS,
@@ -89,15 +89,15 @@ from ..randomizer import (
     sanitize_triggers,
     store_triggers,
 )
-from ..xcursor import (
+from ..cursors.xcursor import (
     evict_theme_cache,
     get_thumbnail_if_cached,
     is_preview_theme_id,
     load_theme_info,
     missing_cursor_roles,
 )
-from . import tokens
-from .tokens import (
+from .theme import tokens
+from .theme.tokens import (
     COMPACT_BREAKPOINT,
     NAV_SIDEBAR_BREAKPOINT,
     PRIMARY_HEIGHT,
@@ -106,8 +106,8 @@ from .tokens import (
     WINDOW_MIN_SIZE,
 )
 from .deps import dep
-from .dialogs import BlzGuideDialog, MissingCursorImportDialog, Win2xcurSetupDialog
-from .library_list import (
+from .components.dialogs import BlzGuideDialog, MissingCursorImportDialog, Win2xcurSetupDialog
+from .components.library_list import (
     ROLE_ACTIVE,
     ROLE_ACTIVE_TAG,
     ROLE_COUNT,
@@ -132,7 +132,7 @@ from .views.settings import SettingsView
 from .views.sidebar import NAV_ITEMS, PAGE_AUTOMATION, PAGE_LIBRARY, PAGE_SETTINGS, SidebarView
 from .views.statusbar import StatusBarView
 from .views.toast import ToastOverlay
-from .widgets import ButtonFeedbackController
+from .components.widgets import ButtonFeedbackController
 from .workers import (
     _ACTIVE_UPDATE_TASKS,
     _BackgroundTask,
@@ -324,7 +324,7 @@ class MainWindow(QMainWindow):
             snapshot = surface.grab()
         resolved = "dark"
         try:
-            from .stylesheet import apply_appearance
+            from .theme.stylesheet import apply_appearance
 
             with self._input_filters_detached(app):
                 resolved = apply_appearance(app, requested)
@@ -358,7 +358,7 @@ class MainWindow(QMainWindow):
         font and palette events, and running both filters in Python for each
         one nearly doubled the time of a theme switch.
         """
-        from .elevation import elevation_controller
+        from .theme.elevation import elevation_controller
 
         filters = [elevation_controller(app)]
         if getattr(getattr(self, "preview", None), "_event_filter_installed", False):

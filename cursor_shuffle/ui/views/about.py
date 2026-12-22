@@ -18,11 +18,11 @@ from PySide6.QtWidgets import (
 )
 
 from ... import APP_ID, APP_NAME, APP_VERSION
-from ...distro_info import distro_label
-from ...randomizer import CONFIG_FILE
-from .. import tokens
+from ...platforms.distro_info import distro_label
+from ...core.randomizer import CONFIG_FILE
+from ..theme import tokens
 from ..deps import dep
-from ..tokens import ABOUT_VIEW_MAX_WIDTH
+from ..theme.tokens import ABOUT_VIEW_MAX_WIDTH
 
 
 def windows_uninstall_executable(executable: str | Path | None = None) -> Path | None:

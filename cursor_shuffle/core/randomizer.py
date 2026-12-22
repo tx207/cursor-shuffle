@@ -1,0 +1,790 @@
+"""Shuffle engine & atomic JSON settings persistence for Cursor Shuffle."""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import re
+import shutil
+import tempfile
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from .. import LEGACY_CONFIG_DIRS
+
+HOME = Path.home()
+XDG_CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config"))
+CONFIG_DIR = XDG_CONFIG_HOME / "cursor-shuffle"
+CONFIG_FILE = CONFIG_DIR / "settings.json"
+
+# Windows paths
+APPDATA = Path(os.environ.get("APPDATA", HOME / "AppData" / "Roaming"))
+WIN_CONFIG_DIR = APPDATA / "cursor-shuffle"
+
+# Canonical Xcursor roles, in the order used by the classic 15-role schemes.
+CANONICAL_ROLES: tuple[str, ...] = (
+    "default",
+    "help",
+    "progress",
+    "wait",
+    "crosshair",
+    "text",
+    "pencil",
+    "not-allowed",
+    "size_ver",
+    "size_hor",
+    "size_fdiag",
+    "size_bdiag",
+    "fleur",
+    "up-arrow",
+    "pointer",
+)
+
+# Trigger situations
+TRIGGER_IDS: tuple[str, ...] = (
+    "timer",
+    "clicks",
+    "startup",
+    "schedule",
+    "per_role",
+    "idle",
+)
+DEFAULT_TRIGGERS: tuple[str, ...] = ("timer", "per_role")
+
+# Manual presses bypass the cooldown between automatic rotations.
+AUTO_TRIGGER_COOLDOWN_SECONDS = 20.0
+
+# Generated Mixed packs are never shuffle sources.
+MIXED_THEME_ID = "CursorShuffleMixed"
+MIXED_THEME_NAME = "Cursor Shuffle - Mixed"
+_MIXED_PREFIX = "CursorShuffleMixed-"
+_GENERATED_PREFIX = "CursorShuffle"
+
+
+def is_mixed_theme_id(theme_id: object) -> bool:
+    """True for the virtual Mixed id and generated ``CursorShuffleMixed-*`` ids."""
+    tid = str(theme_id or "")
+    return tid == MIXED_THEME_ID or tid.startswith(_MIXED_PREFIX)
+
+
+def is_generated_theme_id(theme_id: object) -> bool:
+    """True for app-generated packs (Mixed / Pinned / custom copies)."""
+    tid = str(theme_id or "")
+    return tid.startswith(_GENERATED_PREFIX)
+
+
+def is_mixed_theme(theme: dict) -> bool:
+    """True when a scanned theme record represents the live Mixed pack.
+
+    Both Mixed and Pinned generation use the ``CursorShuffleMixed-`` prefix;
+    the display name/metadata distinguishes them so a Pinned pack is not
+    accidentally promoted to the special library entry.
+    """
+    if not isinstance(theme, dict):
+        return False
+    if theme.get("virtual") or theme.get("is_mixed") or theme.get("mixed"):
+        return True
+    name = str(theme.get("name") or "").lower()
+    if "pinned" in name or "custom" in name:
+        return False
+    if str(theme.get("id") or "") == MIXED_THEME_ID:
+        return True
+    if is_mixed_theme_id(theme.get("id")):
+        return True
+    # Some callers generate a mixed theme with the generic CursorShuffle-
+    # prefix.  Recognise that form only for app-managed records; an ordinary
+    # user pack may happen to use the same display name.
+    return bool(
+        is_generated_theme_id(theme.get("id")) or theme.get("generated") or theme.get("generated_pack")
+    ) and name == MIXED_THEME_NAME.lower()
+
+
+def is_generated_theme(theme: dict) -> bool:
+    """True when a scanned theme record is an app-generated artifact."""
+    if not isinstance(theme, dict):
+        return False
+    if is_generated_theme_id(theme.get("id")) or is_mixed_theme(theme):
+        return True
+    return bool(theme.get("generated") or theme.get("generated_pack"))
+
+
+def get_auto_cooldown(settings: dict) -> float:
+    try:
+        value = float(settings.get("auto_cooldown_seconds", AUTO_TRIGGER_COOLDOWN_SECONDS))
+    except (TypeError, ValueError):
+        value = AUTO_TRIGGER_COOLDOWN_SECONDS
+    return max(0.0, min(600.0, value))
+
+
+# Legacy 2.0 shuffle modes -> trigger migration map.
+LEGACY_MODE_TO_TRIGGERS: dict[str, tuple[str, ...]] = {
+    "theme_bag": ("timer",),
+    "theme_random": ("timer",),
+    "theme_cycle": ("timer",),
+    "theme_weighted": ("timer",),
+    "theme_no_repeat": ("timer",),
+    "per_click": ("timer", "clicks"),
+    "per_role": ("timer", "per_role"),
+}
+
+
+def get_config_dir() -> Path:
+    """Return the per-user configuration directory for the current OS."""
+    import sys
+
+    config_dir = WIN_CONFIG_DIR if sys.platform == "win32" else CONFIG_DIR
+    config_dir.mkdir(parents=True, exist_ok=True)
+    return config_dir
+
+
+def _get_config_file() -> Path:
+    """Get the platform-appropriate config file path."""
+    return get_config_dir() / "settings.json"
+
+
+def default_settings() -> dict:
+    return {
+        "active_theme": "",
+        "default_mode": False,
+        "mixed_theme_id": "",
+        "active_role_assignments": {},
+        "size": 24,
+        "interval_minutes": 30,
+        "random_enabled": True,
+        "random_pool_mode": "selected",
+        "random_included": [],
+        "random_included_initialized": False,
+        "shuffle_bag": [],
+        "last_random_at": 0.0,
+        "last_shuffle_theme_id": "",
+        "reset_timer_on_manual": True,
+        "hotkey": "Ctrl+Alt+R",
+        "gnome_shortcut": "<Primary><Alt>r",
+        "random_on_start": False,
+        "close_behavior": "auto",
+        "preview_inherit_parent": True,
+        "instant_size_apply": True,
+        "cursor_mappings": {},
+        "custom_cursor_base_id": "",
+        "language": "auto",
+        "appearance": "dark",
+        "sidebar_compact": None,
+        "shuffle_triggers": list(DEFAULT_TRIGGERS),
+        "triggers_migrated": True,
+        "clicks_per_shuffle": 5,
+        "shuffle_click_counter": 0,
+        "startup_delay_seconds": 1,
+        "schedule_times": "08:00,12:00,18:00",
+        "last_schedule_fired": "",
+        "idle_minutes": 5,
+        "per_role_random_percent": 100,
+        "per_role_avoid_last": True,
+        "auto_cooldown_seconds": 20,
+        "pinned_roles": {},
+        "role_bags": {},
+        "per_role_last_assignments": {},
+        "blz_guide_seen": False,
+        "preview_click_hint_seen": False,
+        # Legacy 2.0 keys, retained for migration and compatibility reads.
+        "shuffle_mode": "theme_bag",
+        "shuffle_avoid_repeat": True,
+        "shuffle_recent_exclude": 3,
+        "shuffle_history": [],
+        "shuffle_stats": {},
+    }
+
+
+# ---------------------------------------------------------------------------
+# Legacy config migration
+# ---------------------------------------------------------------------------
+
+def migrate_legacy_config(
+    config_file: Path = CONFIG_FILE,
+    legacy_dirs: tuple[str, ...] = LEGACY_CONFIG_DIRS,
+    config_root: Path | None = None,
+) -> bool:
+    if config_file.is_file():
+        return False
+    root = config_root or config_file.parent.parent
+    for legacy_name in legacy_dirs:
+        legacy_dir = root / legacy_name
+        legacy_settings = legacy_dir / "settings.json"
+        if not legacy_settings.is_file():
+            continue
+        config_file.parent.mkdir(parents=True, exist_ok=True)
+        created = False
+        try:
+            shutil.copy2(legacy_settings, config_file)
+            created = True
+        except OSError:
+            try:
+                config_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return False
+        originals = legacy_dir / "cursor-originals"
+        target_originals = config_file.parent / "cursor-originals"
+        if originals.is_dir() and not target_originals.exists():
+            try:
+                shutil.copytree(originals, target_originals, symlinks=False)
+            except OSError:
+                pass
+        return created
+    return False
+
+
+def migrate_triggers(cfg: dict) -> None:
+    triggers = [t for t in cfg.get("shuffle_triggers", []) if t in TRIGGER_IDS]
+    if not cfg.get("triggers_migrated"):
+        mode = cfg.get("shuffle_mode", "theme_bag")
+        migrated = list(LEGACY_MODE_TO_TRIGGERS.get(mode, ("timer",)))
+        if not cfg.get("random_enabled"):
+            migrated = [t for t in migrated if t != "timer"]
+        triggers = migrated
+        cfg["triggers_migrated"] = True
+    if cfg.get("random_on_start") and "startup" not in triggers:
+        triggers.append("startup")
+    cfg["shuffle_triggers"] = [t for t in TRIGGER_IDS if t in set(triggers)]
+    cfg["random_enabled"] = "timer" in cfg["shuffle_triggers"]
+    cfg["random_on_start"] = "startup" in cfg["shuffle_triggers"]
+
+    # Keep persisted/user-edited values inside the ranges exposed by the UI.
+    limits = {
+        "interval_minutes": (1, 1440, 30),
+        "clicks_per_shuffle": (1, 100, 5),
+        "startup_delay_seconds": (0, 60, 1),
+        "idle_minutes": (1, 480, 5),
+        "per_role_random_percent": (10, 100, 100),
+        "auto_cooldown_seconds": (0, 600, AUTO_TRIGGER_COOLDOWN_SECONDS),
+    }
+    for key, (minimum, maximum, fallback) in limits.items():
+        try:
+            value = int(cfg.get(key, fallback))
+        except (TypeError, ValueError):
+            value = int(fallback)
+        cfg[key] = max(minimum, min(maximum, value))
+
+
+_TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+
+
+def parse_schedule_times(raw: object) -> list[tuple[int, int]]:
+    text = raw if isinstance(raw, str) else ""
+    out: set[tuple[int, int]] = set()
+    for part in text.split(","):
+        m = _TIME_RE.match(part.strip())
+        if m:
+            out.add((int(m.group(1)), int(m.group(2))))
+    return sorted(out)
+
+
+def _next_schedule_datetime(now: float | None = None, raw_times: object = None) -> datetime | None:
+    import time as _time
+
+    timestamp = _time.time() if now is None else now
+    current = datetime.fromtimestamp(timestamp)
+    if isinstance(raw_times, dict):
+        raw_times = raw_times.get("schedule_times", "")
+    times = parse_schedule_times(
+        default_settings()["schedule_times"] if raw_times is None else raw_times
+    )
+    for day_offset in (0, 1):
+        day = current + timedelta(days=day_offset)
+        for hour, minute in times:
+            candidate = day.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if candidate > current:
+                return candidate
+    return None
+
+
+def next_schedule_time(now: float | None = None, raw_times: object = None) -> tuple[int, int] | None:
+    """Return the next ``(hour, minute)``, including next-day rollover."""
+    candidate = _next_schedule_datetime(now, raw_times)
+    return (candidate.hour, candidate.minute) if candidate is not None else None
+
+
+def seconds_until_next_schedule(now: float | None = None, raw_times: object = None) -> float | None:
+    """Return seconds until the next configured local wall-clock time."""
+    import time as _time
+
+    timestamp = _time.time() if now is None else now
+    candidate = _next_schedule_datetime(timestamp, raw_times)
+    return max(0.0, (candidate - datetime.fromtimestamp(timestamp)).total_seconds()) if candidate else None
+
+
+# ---------------------------------------------------------------------------
+# Settings persistence (atomic)
+# ---------------------------------------------------------------------------
+
+def load_settings_file(config_file: Path | None = None) -> dict:
+    cfg_file = config_file or _get_config_file()
+    migrate_legacy_config(cfg_file)
+    defaults = default_settings()
+    if not cfg_file.is_file():
+        return defaults
+    try:
+        data = json.loads(cfg_file.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return defaults
+    except (json.JSONDecodeError, OSError):
+        return defaults
+    # Merge with defaults (handles new keys). A pre-triggers (2.0) file has
+    # neither trigger key: it must still migrate from its legacy
+    # shuffle_mode instead of silently inheriting the fresh-install
+    # default triggers merged in below.
+    legacy_triggers_file = "triggers_migrated" not in data and "shuffle_triggers" not in data
+    for k, v in defaults.items():
+        data.setdefault(k, v)
+    if legacy_triggers_file:
+        data["triggers_migrated"] = False
+    migrate_triggers(data)
+    data["default_mode"] = bool(data.get("default_mode", False))
+    data["pinned_roles"] = sanitize_pinned_roles(data.get("pinned_roles"))
+    data["active_role_assignments"] = canonical_role_assignments(data.get("active_role_assignments"))
+    data["per_role_last_assignments"] = canonical_role_assignments(data.get("per_role_last_assignments"))
+    if not isinstance(data.get("mixed_theme_id"), str):
+        data["mixed_theme_id"] = ""
+    if not isinstance(data.get("schedule_times"), str):
+        data["schedule_times"] = defaults["schedule_times"]
+    data["appearance"] = sanitize_appearance(data.get("appearance"))
+    if not isinstance(data.get("sidebar_compact"), bool):
+        data["sidebar_compact"] = None
+    if not isinstance(data.get("random_included"), list):
+        data["random_included"] = []
+    else:
+        data["random_included"] = [item for item in data["random_included"] if isinstance(item, str)]
+    if not isinstance(data.get("shuffle_bag"), list):
+        data["shuffle_bag"] = []
+    if not isinstance(data.get("role_bags"), dict):
+        data["role_bags"] = {}
+    else:
+        data["role_bags"] = {
+            str(role): [item for item in value if isinstance(item, str)]
+            for role, value in data["role_bags"].items()
+            if role in CANONICAL_ROLES and isinstance(value, list)
+        }
+    return data
+
+
+def save_settings_file(settings: dict, config_file: Path | None = None) -> None:
+    cfg_file = config_file or _get_config_file()
+    cfg_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=cfg_file.parent,
+            prefix=f".{cfg_file.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp = Path(handle.name)
+            json.dump(settings, handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        tmp.replace(cfg_file)
+    finally:
+        if tmp is not None and tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------------------
+# Sanitization helpers
+# ---------------------------------------------------------------------------
+
+APPEARANCE_MODES: tuple[str, ...] = ("dark", "light", "corporate", "retro", "system")
+
+
+def sanitize_appearance(mode: object) -> str:
+    """Normalize the persisted ``appearance`` setting to dark/light/corporate/retro/system."""
+    value = str(mode or "").strip().lower()
+    return value if value in APPEARANCE_MODES else "dark"
+
+
+def sanitize_triggers(triggers: object) -> list[str]:
+    if not isinstance(triggers, list):
+        return []
+    return [t for t in triggers if isinstance(t, str) and t in TRIGGER_IDS]
+
+
+def store_triggers(cfg: dict, triggers: object) -> None:
+    """Set the triggers together with the two 2.0 flags that mirror them.
+
+    ``migrate_triggers`` adds "startup" back while ``random_on_start`` is set,
+    so writing the list on its own cannot turn that trigger off.
+    """
+    cfg["shuffle_triggers"] = sanitize_triggers(triggers)
+    cfg["random_enabled"] = "timer" in cfg["shuffle_triggers"]
+    cfg["random_on_start"] = "startup" in cfg["shuffle_triggers"]
+
+
+def sanitize_pinned_roles(pinned: object) -> dict[str, str]:
+    if not isinstance(pinned, dict):
+        return {}
+    return {
+        str(role): str(theme_id)
+        for role, theme_id in pinned.items()
+        if role in CANONICAL_ROLES and isinstance(theme_id, str) and theme_id
+    }
+
+
+def canonical_role_assignments(assignments: object) -> dict[str, str]:
+    """Validate persisted per-role theme assignments."""
+    return sanitize_pinned_roles(assignments)
+
+
+# ---------------------------------------------------------------------------
+# Theme pool selection
+# ---------------------------------------------------------------------------
+
+def ensure_pool_initialized(settings: dict, themes: list[dict]) -> bool:
+    """Seed ``random_included`` on first run; return True when settings changed.
+
+    Both the GUI and the headless CLI call this, so ``cursor-shuffle --random``
+    (hotkey / autostart, before the window ever ran) starts from the same pool
+    instead of reporting an empty shuffle pool.  An already-initialised config
+    keeps whatever the user selected, including a deliberately empty pool.
+    """
+    if settings.get("random_included_initialized", False):
+        return False
+    sources = [t for t in themes if not is_generated_theme(t)]
+    user_ids = [t["id"] for t in sources if t.get("user", False)]
+    settings["random_included"] = user_ids or [t["id"] for t in sources]
+    settings["random_included_initialized"] = True
+    return True
+
+
+def get_shuffle_pool(themes: list[dict], settings: dict) -> list[dict]:
+    # Generated packs (Mixed / Pinned / custom copies) are artifacts, never
+    # mixing sources — even when they are visible/pinned in the library.
+    themes = [t for t in themes if not is_generated_theme(t)]
+    mode = settings.get("random_pool_mode", "selected")
+    if mode == "all":
+        return themes
+    if mode == "user_only":
+        return [t for t in themes if t.get("user", False)]
+    # "selected": an empty list means the user cleared the pool.  First-run
+    # seeding lives in ensure_pool_initialized() so it happens once, on the
+    # thread that owns the settings file.
+    included = set(settings.get("random_included") or [])
+    return [t for t in themes if t["id"] in included]
+
+
+# ---------------------------------------------------------------------------
+# Shuffle Bag (non-repeating random draw)
+# ---------------------------------------------------------------------------
+
+def bag_draw(
+    pool_ids: list[str],
+    bag: list[str],
+    *,
+    exclude_id: str = "",
+    rng: Any = None,
+) -> tuple[str, list[str]]:
+    rng = rng or random
+    pool_set = set(pool_ids)
+    bag = [x for x in bag if x in pool_set]
+    if not bag:
+        bag = pool_ids.copy()
+        rng.shuffle(bag)
+    for i, item in enumerate(bag):
+        if item != exclude_id:
+            choice = bag.pop(i)
+            return choice, bag
+    # Only the excluded item is left in the bag.  Restart the cycle from the
+    # other pool members before falling back to a repeat, otherwise the active
+    # theme is redrawn even though fresh alternatives exist.
+    alternatives = [x for x in pool_ids if x != exclude_id]
+    if alternatives:
+        bag = alternatives.copy()
+        rng.shuffle(bag)
+        choice = bag.pop(0)
+        return choice, bag
+    # Single-theme pool: repeating is the only option.
+    choice = bag.pop(0)
+    return choice, bag
+
+
+def _plan_per_role(
+    pool_ids: list[str],
+    all_ids: set[str],
+    settings: dict,
+    rng: Any = None,
+    base_id: str | None = None,
+) -> tuple[dict[str, str], dict[str, list[str]]]:
+    rng = rng or random
+    pinned = {r: tid for r, tid in sanitize_pinned_roles(settings.get("pinned_roles")).items() if tid in all_ids}
+    try:
+        percent = max(10, min(100, int(settings.get("per_role_random_percent", 100))))
+    except (TypeError, ValueError):
+        percent = 100
+    avoid_last = bool(settings.get("per_role_avoid_last", True))
+    last = settings.get("per_role_last_assignments", {}) or {}
+
+    bags = {k: list(v) for k, v in (settings.get("role_bags", {}) or {}).items()}
+    assignments: dict[str, str] = {}
+
+    for role in CANONICAL_ROLES:
+        if role in pinned:
+            assignments[role] = pinned[role]
+            continue
+        if percent < 100:
+            if base_id and rng.random() * 100 > percent:
+                assignments[role] = base_id
+                continue
+        choice, remaining = bag_draw(
+            pool_ids,
+            bags.get(role, []),
+            exclude_id=str(last.get(role, "") or "") if avoid_last else "",
+            rng=rng,
+        )
+        bags[role] = remaining
+        assignments[role] = choice
+
+    return assignments, bags
+
+
+def plan_mixed_shuffle(
+    themes: list[dict],
+    settings: dict,
+    *,
+    rng: Any = None,
+) -> dict:
+    """Plan one re-randomisation of the Mixed pack's components.
+
+    Unlike :func:`plan_shuffle` this ignores triggers, the clicks counter
+    and the automatic cooldown: pressing *Random* on the Mixed pack always
+    re-rolls every eligible role from the shuffle pool (honouring pinned
+    roles, ``per_role_random_percent`` and ``per_role_avoid_last``).
+    Returns the same shape as :func:`plan_shuffle` (``triggered`` /
+    ``reason`` / ``choice`` / ``role_assignments`` / bags / ``pool_size``).
+    """
+    rng = rng or random
+    pool = get_shuffle_pool(themes, settings)
+    pool_ids = [t["id"] for t in pool]
+    result: dict = {
+        "triggered": False,
+        "reason": "",
+        "choice": None,
+        "role_assignments": None,
+        "shuffle_bag": list(settings.get("shuffle_bag", []) or []),
+        "role_bags": {k: list(v) for k, v in (settings.get("role_bags", {}) or {}).items()},
+        "click_counter": int(settings.get("shuffle_click_counter", 0) or 0),
+        "clicks_needed": max(1, int(settings.get("clicks_per_shuffle", 5) or 5)),
+        "trigger": "mixed_random",
+        "pool_size": len(pool),
+    }
+    if not pool:
+        result["reason"] = "empty_pool"
+        return result
+    current_id = settings.get("last_shuffle_theme_id") or settings.get("active_theme", "")
+    # Pins may refer to a pack outside the selected pool, but generated
+    # artifacts must never become sources for another generated mix.
+    all_ids = {t["id"] for t in themes if not is_generated_theme(t)}
+    base_id, result["shuffle_bag"] = bag_draw(
+        pool_ids, result["shuffle_bag"], exclude_id=current_id, rng=rng,
+    )
+    base_choice = next(t for t in pool if t["id"] == base_id)
+    assignments, new_bags = _plan_per_role(
+        pool_ids, all_ids, settings, rng, base_id=base_id,
+    )
+    result.update(
+        triggered=True,
+        role_assignments=assignments,
+        role_bags=new_bags,
+        choice=base_choice,
+    )
+    return result
+
+
+def plan_shuffle(
+    themes: list[dict],
+    settings: dict,
+    *,
+    trigger: str = "manual",
+    rng: Any = None,
+    now: float | None = None,
+) -> dict:
+    import time as _time
+
+    rng = rng or random
+    now = _time.time() if now is None else now
+    triggers = sanitize_triggers(settings.get("shuffle_triggers"))
+    pool = get_shuffle_pool(themes, settings)
+    pool_ids = [t["id"] for t in pool]
+    result: dict = {
+        "triggered": False,
+        "reason": "",
+        "choice": None,
+        "role_assignments": None,
+        "shuffle_bag": list(settings.get("shuffle_bag", []) or []),
+        "role_bags": {k: list(v) for k, v in (settings.get("role_bags", {}) or {}).items()},
+        "click_counter": int(settings.get("shuffle_click_counter", 0) or 0),
+        "clicks_needed": max(1, int(settings.get("clicks_per_shuffle", 5) or 5)),
+        "trigger": trigger,
+        "pool_size": len(pool),
+    }
+    if not pool:
+        result["reason"] = "empty_pool"
+        if trigger == "manual" and "clicks" in triggers:
+            counter = result["click_counter"] + 1
+            result["click_counter"] = 0 if counter >= result["clicks_needed"] else counter
+        return result
+
+    if trigger == "manual" and "clicks" in triggers:
+        counter = result["click_counter"] + 1
+        if counter < result["clicks_needed"]:
+            result["click_counter"] = counter
+            result["reason"] = "counted"
+            return result
+        result["click_counter"] = 0
+    elif trigger in ("manual", "force"):
+        result["click_counter"] = 0
+
+    if trigger not in ("manual", "force"):
+        cooldown = get_auto_cooldown(settings)
+        try:
+            last = float(settings.get("last_random_at", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            last = 0.0
+        if cooldown > 0 and last > 0 and (now - last) < cooldown:
+            result["reason"] = "cooldown"
+            return result
+
+    current_id = settings.get("last_shuffle_theme_id") or settings.get("active_theme", "")
+    all_ids = {t["id"] for t in themes if not is_generated_theme(t)}
+    pinned = {r: tid for r, tid in sanitize_pinned_roles(settings.get("pinned_roles")).items() if tid in all_ids}
+
+    if "per_role" in triggers or trigger == "per_role":
+        # Always draw a base theme.  It is used for roles kept at the base
+        # percentage, as a fallback for missing cursor files, and by callers
+        # that record the shuffle outcome.
+        base_id, result["shuffle_bag"] = bag_draw(
+            pool_ids, result["shuffle_bag"], exclude_id=current_id, rng=rng,
+        )
+        base_choice = next(t for t in pool if t["id"] == base_id)
+        assignments, new_bags = _plan_per_role(
+            pool_ids, all_ids, settings, rng, base_id=base_id,
+        )
+        result.update(
+            triggered=True,
+            role_assignments=assignments,
+            role_bags=new_bags,
+            choice=base_choice,
+        )
+        return result
+
+    # --- default: whole-theme bag draw (+ pins override via mix) ----------
+    choice_id, bag = bag_draw(
+        pool_ids, result["shuffle_bag"], exclude_id=current_id, rng=rng,
+    )
+    choice = next(t for t in pool if t["id"] == choice_id)
+    result.update(triggered=True, choice=choice, shuffle_bag=bag)
+    if pinned:
+        assignments = {role: choice_id for role in CANONICAL_ROLES}
+        assignments.update(pinned)
+        result["role_assignments"] = assignments
+    return result
+
+
+def record_shuffle_outcome(settings: dict, theme_id: str) -> None:
+    if not theme_id:
+        return
+    history = [h for h in settings.get("shuffle_history", []) if isinstance(h, str)]
+    history = [h for h in history if h != theme_id]
+    history.insert(0, theme_id)
+    settings["shuffle_history"] = history[:50]
+    stats = settings.get("shuffle_stats", {})
+    if not isinstance(stats, dict):
+        stats = {}
+    try:
+        stats[theme_id] = int(stats.get(theme_id, 0) or 0) + 1
+    except (TypeError, ValueError):
+        stats[theme_id] = 1
+    settings["shuffle_stats"] = stats
+
+
+# ---------------------------------------------------------------------------
+# Trigger conflict detection
+# ---------------------------------------------------------------------------
+
+def detect_conflicts(settings: dict) -> list[dict]:
+    triggers = set(sanitize_triggers(settings.get("shuffle_triggers")))
+    pinned = sanitize_pinned_roles(settings.get("pinned_roles"))
+    conflicts: list[dict] = []
+
+    if "per_role" in triggers and pinned:
+        conflicts.append({
+            "id": "per_role_pin",
+            "triggers": ("per_role",),
+            "severity": "warn",
+            "key": "conflict_per_role_pin",
+        })
+
+    try:
+        interval = int(settings.get("interval_minutes", 30) or 30)
+    except (TypeError, ValueError):
+        interval = 30
+    clicks_n = max(1, int(settings.get("clicks_per_shuffle", 5) or 5))
+    if "timer" in triggers and "clicks" in triggers and interval < 2 and clicks_n <= 3:
+        conflicts.append({
+            "id": "too_frequent",
+            "triggers": ("timer", "clicks"),
+            "severity": "warn",
+            "key": "conflict_too_frequent",
+        })
+
+    if "idle" in triggers and "timer" in triggers:
+        conflicts.append({
+            "id": "idle_timer",
+            "triggers": ("idle", "timer"),
+            "severity": "info",
+            "key": "conflict_idle_timer",
+        })
+
+    if "schedule" in triggers and "timer" in triggers:
+        conflicts.append({
+            "id": "schedule_timer",
+            "triggers": ("schedule", "timer"),
+            "severity": "info",
+            "key": "conflict_schedule_timer",
+        })
+
+    if "clicks" in triggers and clicks_n == 1:
+        conflicts.append({
+            "id": "clicks_one",
+            "triggers": ("clicks",),
+            "severity": "info",
+            "key": "conflict_clicks_one",
+        })
+
+    if not triggers:
+        conflicts.append({
+            "id": "manual_only",
+            "triggers": (),
+            "severity": "info",
+            "key": "conflict_manual_only",
+        })
+
+    return conflicts
+
+
+# ---------------------------------------------------------------------------
+# Idle detection (Linux via xprintidle; Windows via GetLastInputInfo)
+# ---------------------------------------------------------------------------
+
+def idle_seconds() -> float | None:
+    """Compatibility wrapper; use the active platform backend."""
+    from ..platforms.factory import get_backend
+
+    return get_backend().idle_seconds()
+
+
+def idle_supported() -> bool:
+    """Compatibility wrapper; use the active platform backend."""
+    from ..platforms.factory import get_backend
+
+    return get_backend().idle_supported()

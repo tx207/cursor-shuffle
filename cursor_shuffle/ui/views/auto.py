@@ -16,10 +16,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ...randomizer import CANONICAL_ROLES, idle_supported
+from ...core.randomizer import CANONICAL_ROLES, idle_supported
 from ..deps import dep
-from ..tokens import AUTO_VIEW_MAX_WIDTH
-from ..widgets import SettingsComboBox, SettingsSpinBox, make_card
+from ..theme.tokens import AUTO_VIEW_MAX_WIDTH
+from ..components.widgets import SettingsComboBox, SettingsSpinBox, make_card
 
 class AutoView:
     """Builds the Automation page. All behaviour lives on ``MainWindow``."""

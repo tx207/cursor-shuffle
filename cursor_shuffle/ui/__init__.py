@@ -64,19 +64,19 @@ from .deps import (  # noqa: F401 - re-exported for patching
     supports_global_shortcut,
     unregister_gnome_custom_shortcut,
 )
-from ..cursor_customization import (  # noqa: F401 - patched via ui_module
+from ..cursors.cursor_customization import (  # noqa: F401 - patched via ui_module
     cleanup_stale_mixed_cursor_themes,
     create_preview_cursor_theme,
     generate_custom_cursor_theme,
     generate_mixed_cursor_theme,
     remove_preview_cursor_themes,
 )
-from ..archive_safe import (  # noqa: F401 - dialogs/main window use them
+from ..core.archive_safe import (  # noqa: F401 - dialogs/main window use them
     export_theme_zip,
     extract_themes_safely,
     validate_internal_symlinks,
 )
-from .dialogs import (  # noqa: F401
+from .components.dialogs import (  # noqa: F401
     BLZ_DOWNLOAD_LINKS,
     BLZ_KOFI_LINK_KEYS,
     BLZ_KOFI_SHOP_URL,
@@ -87,16 +87,16 @@ from .dialogs import (  # noqa: F401
     MissingCursorImportDialog,
     Win2xcurSetupDialog,
 )
-from .library_list import ThemeItemDelegate, ThemeLibraryList  # noqa: F401
+from .components.library_list import ThemeItemDelegate, ThemeLibraryList  # noqa: F401
 from .main_window import MainWindow  # noqa: F401
-from .preview import CursorPreviewWidget  # noqa: F401
-from .preview import CheckerboardCanvas  # noqa: F401
-from .preview import (  # noqa: F401 - patched by tests / used by dialogs
+from .components.preview import CursorPreviewWidget  # noqa: F401
+from .components.preview import CheckerboardCanvas  # noqa: F401
+from .components.preview import (  # noqa: F401 - patched by tests / used by dialogs
     CURSOR_FRIENDLY_NAMES,
     CURSOR_FRIENDLY_TRANSLATION_KEYS,
 )
-from .elevation import ElevationController, elevation_controller, sync_elevation  # noqa: F401
-from .stylesheet import (  # noqa: F401
+from .theme.elevation import ElevationController, elevation_controller, sync_elevation  # noqa: F401
+from .theme.stylesheet import (  # noqa: F401
     CORPORATE_STYLESHEET,
     CURSOR_SHUFFLE_STYLESHEET,
     DARK_STYLESHEET,
@@ -106,18 +106,9 @@ from .stylesheet import (  # noqa: F401
     apply_stylesheet,
     build_stylesheet,
 )
-from .widgets import (  # noqa: F401
-    ButtonFeedbackController,
-    SettingsComboBox,
-    SettingsSpinBox,
-)
-from ..windows_cursor import (  # noqa: F401 - re-exported for tests/dialogs
-    WIN2XCUR_SETUP_COMMANDS,
-)
-from ..platform_backend import (  # noqa: F401
-    IPC_SERVER_NAME,
-    update_ini_section,
-)
+from .components.widgets import ButtonFeedbackController, SettingsComboBox, SettingsSpinBox  # noqa: F401
+from ..cursors.windows_cursor import WIN2XCUR_SETUP_COMMANDS  # noqa: F401 - re-exported for tests/dialogs
+from ..platforms.linux import IPC_SERVER_NAME, update_ini_section  # noqa: F401
 
 # ``sys`` is deliberately the real module; tests patch it with
 # ``patch.object(ui_module, "sys", SimpleNamespace(platform="win32"))``.

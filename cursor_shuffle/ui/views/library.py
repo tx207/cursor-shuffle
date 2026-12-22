@@ -17,14 +17,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import tokens
+from ..theme import tokens
 from ..deps import is_windows
-from ..icons import icon as svg_icon
-from ..icons import pixmap as svg_pixmap
-from ..library_list import ThemeItemDelegate, ThemeLibraryList
-from ..preview import CursorPreviewWidget
+from ..theme.icons import icon as svg_icon
+from ..theme.icons import pixmap as svg_pixmap
+from ..components.library_list import ThemeItemDelegate, ThemeLibraryList
+from ..components.preview import CursorPreviewWidget
 from ..state import LIBRARY_EMPTY, LIBRARY_NO_RESULTS
-from ..tokens import (
+from ..theme.tokens import (
     ACTION_BAR_HEIGHT,
     SIDEBAR_BOTTOM_BAR_HEIGHT,
     SIDEBAR_COMPACT_WIDTH,
@@ -33,7 +33,7 @@ from ..tokens import (
     SIDEBAR_MIN_WIDTH,
     THUMBNAIL_SIZE,
 )
-from ..widgets import (
+from ..components.widgets import (
     SettingsComboBox,
     make_card,
     make_icon_button,

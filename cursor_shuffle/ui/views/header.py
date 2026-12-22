@@ -5,10 +5,10 @@ from __future__ import annotations
 from PySide6.QtCore import QSize
 from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QLabel, QPushButton
 
-from ...randomizer import sanitize_appearance
-from .. import tokens
-from ..icons import icon as svg_icon
-from ..tokens import HEADER_HEIGHT
+from ...core.randomizer import sanitize_appearance
+from ..theme import tokens
+from ..theme.icons import icon as svg_icon
+from ..theme.tokens import HEADER_HEIGHT
 from .sidebar import NAV_ITEMS, PAGE_LIBRARY
 
 

@@ -77,7 +77,7 @@ jobs:
 
       - name: Build portable ZIP and NSIS installer
         shell: pwsh
-        run: .\build-windows.ps1 -Version $env:BUILD_VERSION -Arch ${{ matrix.arch }}
+        run: .\packaging\windows\build-windows.ps1 -Version $env:BUILD_VERSION -Arch ${{ matrix.arch }}
 
       - name: Verify build output
         shell: pwsh

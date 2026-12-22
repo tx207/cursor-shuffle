@@ -83,8 +83,8 @@ jobs:
       - name: Build AppImage
         run: |
           source .venv/bin/activate
-          chmod +x build-appimage.sh
-          ./build-appimage.sh
+          chmod +x packaging/linux/build-appimage.sh
+          ./packaging/linux/build-appimage.sh
 
       - name: Check the glibc requirement
         run: |

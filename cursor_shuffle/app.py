@@ -13,9 +13,9 @@ import sys
 import time
 
 from . import APP_ID, APP_NAME, APP_SLUG, APP_VERSION
-from .host_env import restore_host_environment
-from .ipc import IPC_SERVER_NAME, send_ipc_command
-from .randomizer import (
+from .core.host_env import restore_host_environment
+from .core.ipc import IPC_SERVER_NAME, send_ipc_command
+from .core.randomizer import (
     LEGACY_MODE_TO_TRIGGERS,
     TRIGGER_IDS,
     ensure_pool_initialized,
@@ -70,7 +70,7 @@ def get_backend():
     Kept as a module-level function (not an import) so settings-only commands
     never touch the Qt-backed backend, while tests can still patch this name.
     """
-    from .platform_factory import get_backend as _platform_backend
+    from .platforms.factory import get_backend as _platform_backend
 
     return _platform_backend()
 
@@ -271,7 +271,7 @@ def run_headless_cli(args: list[str]) -> int:
         sent, resp = send_ipc_command("RANDOM_FORCE" if force else "RANDOM")
         if sent:
             return _print_reply(resp)
-        from .xcursor import scan_themes
+        from .cursors.xcursor import scan_themes
 
         settings = load_settings_file()
         if settings.get("default_mode", False):
@@ -297,12 +297,12 @@ def run_headless_cli(args: list[str]) -> int:
         custom_base_id = ""
         mixed_path = None
         if assignments:
-            from .cursor_customization import (
+            from .cursors.cursor_customization import (
                 cleanup_stale_mixed_cursor_themes,
                 generate_mixed_cursor_theme,
                 mixed_theme_sources,
             )
-            from .xcursor import USER_THEMES
+            from .cursors.xcursor import USER_THEMES
 
             sources = mixed_theme_sources(themes, assignments)
             try:
@@ -404,7 +404,7 @@ def main() -> None:
     app.setDesktopFileName(APP_ID)
 
     try:
-        from .randomizer import load_settings_file, sanitize_appearance
+        from .core.randomizer import load_settings_file, sanitize_appearance
         from .ui import MainWindow, apply_appearance
 
         # Views read the palette while constructing their controls and icons.

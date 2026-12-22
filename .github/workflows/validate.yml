@@ -66,6 +66,18 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python -m pytest tests/ -q --timeout=120 -l --tb=short 2>&1 | Tee-Object -FilePath pytest.log
+      # Annotations are readable from the Checks page and the API, also for
+      # pushes and manual runs where there is no pull request to comment on.
+      - name: Annotate test failures
+        if: failure()
+        continue-on-error: true
+        run: |
+          if (Test-Path pytest.log) {
+            $text = (Get-Content pytest.log -Tail 80) -join "`n"
+            if ($text.Length -gt 60000) { $text = $text.Substring($text.Length - 60000) }
+            $text = $text.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Host "::error title=Windows test failures::$text"
+          }
       - name: Report failures on the pull request
         if: failure() && github.event_name == 'pull_request'
         continue-on-error: true

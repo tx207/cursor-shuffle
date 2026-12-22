@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontMetrics
 from PySide6.QtWidgets import QLabel
 
-from ..tokens import STATUS_BAR_HEIGHT
+from ..theme.tokens import STATUS_BAR_HEIGHT
 
 
 class StatusBarView:

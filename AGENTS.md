@@ -8,37 +8,54 @@ The project targets Python 3.10 or later and is licensed under GPL-3.0-only.
 
 ## Repository Structure
 
-- `main.py` — Minimal application entry point.
-- `cursor_shuffle/app.py` — CLI and GUI bootstrap logic (headless flags, IPC probes).
-- `cursor_shuffle/ipc.py` — Single-instance local socket helper (QtNetwork only).
-- `cursor_shuffle/ui/` — PySide6 user interface package (see "UI Layering").
-- `cursor_shuffle/randomizer.py` — Shuffle Bag, triggers, and per-role pins.
-- `cursor_shuffle/platform_factory.py` — Runtime platform/backend selection.
-- `cursor_shuffle/platform_backend.py` — Linux platform integration.
-- `cursor_shuffle/windows/platform_backend.py` — Windows Registry/Win32 integration.
-- `cursor_shuffle/xcursor.py` — shared theme discovery/resolution and Xcursor parsing.
-- `cursor_shuffle/cur_image.py` — bounded native CUR/ANI preview decoding.
-- `cursor_shuffle/windows_cursor.py` — `install.inf` handling and cross-platform pack installation.
-- `cursor_shuffle/backup.py` — Portable backup and restore.
-- `cursor_shuffle/archive_safe.py` — Safe archive extraction, path traversal and size limits.
-- `cursor_shuffle/distro_info.py` — `/etc/os-release` detection and win2xcur setup keys.
-- `cursor_shuffle/gnome_cursor_theme.py` — Scalable cursor assets for GNOME Shell.
-- `cursor_shuffle/i18n.py` — English and Vietnamese translations.
-- `tests/` — Automated test suite (GUI modules skip themselves without a Qt stack).
-- `data/`, `flatpak/`, and `scripts/` — Desktop metadata, Flatpak manifest, and release helpers.
-- `installer.nsi`, `build-windows.ps1`, and `cursor-shuffle-win.spec` — Windows packaging configuration.
+```text
+main.py                  source entry point (stays at the root)
+cursor_shuffle/
+  app.py                 CLI and GUI bootstrap (headless flags, IPC probes)
+  core/                  randomizer (Shuffle Bag, triggers, pins, settings), i18n,
+                         ipc (single-instance socket), host_env, archive_safe
+  cursors/               xcursor (discovery/parsing), cur_image (CUR/ANI decoding),
+                         windows_cursor (install.inf, pack import), cursor_customization
+                         (remap/mixed themes), gnome_cursor_theme (scalable assets)
+  platforms/             factory (backend protocol and selection), linux, windows,
+                         distro_info
+  services/              backup (backup/restore, update snapshot), update_checker
+  ui/                    PySide6 interface (see "UI Layering")
+tests/
+  unit/                  run without a Qt GUI stack
+  integration/           backends, themes, backup; need the Qt GUI libraries
+  ui/                    widgets and window behaviour; need the Qt GUI libraries
+packaging/
+  linux/                 AppImage script and PyInstaller spec
+  windows/               PowerShell build, PyInstaller spec, NSIS installer, icon helper
+  flatpak/               Flatpak manifest
+data/                    desktop entry, metainfo, icons (bundled at runtime)
+scripts/                 headless UI smoke tests
+```
+
+### Where new code goes
+
+- A new cursor format or theme transformation: `cursors/`.
+- A new OS integration: a method on the protocol in `platforms/factory.py`,
+  implemented in both `platforms/linux.py` and `platforms/windows.py`.
+- A background feature that is neither cursor parsing nor OS integration: `services/`.
+- A new screen: `ui/views/`; a reusable control or dialog: `ui/components/`;
+  colours, spacing, icons or styles: `ui/theme/`.
+- A new distribution format: its own folder under `packaging/`.
+- Tests: `tests/unit/` if they need no GUI libraries, otherwise
+  `tests/integration/` or `tests/ui/`. Keep test file names unique across folders.
 
 ## UI Layering (`cursor_shuffle/ui/`)
 
 The interface is a package so screens stay independently readable:
 
-- `tokens.py` — design tokens (palettes, spacing, radii, control sizes);
+- `theme/tokens.py` — design tokens (palettes, spacing, radii, control sizes);
   views read colours from `tokens.palette()`, never hard-coded hex values.
-- `icons.py` — inline SVG icon set (`icon()`/`pixmap()`, cached, falls back to
+- `theme/icons.py` — inline SVG icon set (`icon()`/`pixmap()`, cached, falls back to
   the `dot` glyph for unknown names).
-- `stylesheet.py` — one generated QSS per appearance (`build_stylesheet(mode)`,
+- `theme/stylesheet.py` — one generated QSS per appearance (`build_stylesheet(mode)`,
   `apply_stylesheet(app, mode)`).
-- `elevation.py` — Corporate-only emulation of what QSS cannot express:
+- `theme/elevation.py` — Corporate-only emulation of what QSS cannot express:
   animated `QGraphicsDropShadowEffect` shadows, hover-lift/active-scale
   geometry shifts (guarded so layouts always win), and an offset focus-ring
   overlay. Synced from `stylesheet.apply_*` on every appearance change;
@@ -47,19 +64,19 @@ The interface is a package so screens stay independently readable:
   fade); its uppercase+tracked serif headings are emulated by
   `MainWindow._sync_retro_typography` (plain text stashed in a widget
   property, restored when leaving retro).
-- `widgets.py` — shared building blocks (`make_card`, `make_pill`,
+- `components/widgets.py` — shared building blocks (`make_card`, `make_pill`,
   `make_icon_button`, `SettingsComboBox`, `ButtonFeedbackController`, …).
 - `deps.py` — `dep(name)` resolver so tests can
   `patch("cursor_shuffle.ui.<name>")`; re-exported names live in
   `ui/__init__.py`.
 - `state.py` — immutable `UiState` snapshot plus the pure text builders.
 - `workers.py` — `_BackgroundTask` and the bounded decode pools.
-- `library_list.py` — theme list widget and its item delegate.
-- `preview.py` — `CheckerboardCanvas` and `CursorPreviewWidget`.
-- `dialogs.py` — modal/non-modal dialogs (BLZ guide, win2xcur setup, missing
+- `components/library_list.py` — theme list widget and its item delegate.
+- `components/preview.py` — `CheckerboardCanvas` and `CursorPreviewWidget`.
+- `components/dialogs.py` — modal/non-modal dialogs (BLZ guide, win2xcur setup, missing
   import).
-- `views/` — one module per screen (`header`, `toast`, `library`, `auto`,
-  `about`, `statusbar`); each exposes a `build(window, …)` helper and keeps
+- `views/` — one module per screen (`header`, `sidebar`, `toast`, `library`,
+  `auto`, `settings`, `about`, `statusbar`); each exposes a `build(window, …)` helper and keeps
   the window-attribute names the tests expect.
 - `main_window.py` — `MainWindow`: state, signals, shuffling and the glue
   between views.
@@ -74,7 +91,7 @@ Conventions:
 - Impossible/short states use `show_toast()` and `_pulse_button()`; blocking
   dialogs are reserved for destructive or unrecoverable operations.
 - Every visible string goes through `self.tr_key()`; add the key to both
-  dictionaries in `cursor_shuffle/i18n.py`.
+  dictionaries in `cursor_shuffle/core/i18n.py`.
 
 ## Development Environment
 
@@ -108,13 +125,13 @@ When modifying platform integration, cursor parsing, archive handling, backup/re
 
 - Preserve Linux and Windows compatibility; guard platform-specific APIs appropriately.
 - Use the existing backend/factory abstractions instead of spreading platform checks through the UI.
-- Keep PySide6 imports lazy in CLI and bootstrap paths so non-GUI commands remain usable. `QtWidgets`/`QtGui` may only be imported inside functions, and settings/IPC commands must go through `cursor_shuffle/ipc.py`.
+- Keep PySide6 imports lazy in CLI and bootstrap paths so non-GUI commands remain usable. `QtWidgets`/`QtGui` may only be imported inside functions, and settings/IPC commands must go through `cursor_shuffle/core/ipc.py`.
 - Every `PlatformBackend` protocol method must be implemented by both backends with a compatible signature; `tests/test_backend_contract.py` enforces this.
 - Never register an OS-wide shortcut or overwrite a shared desktop config entry (GNOME `custom-keybindings`, `settings.ini`, `kdeglobals`) unless the operation can be performed safely and reversibly. A failed read is an error, never an empty list.
 - Write shared config files atomically (temp file + `os.replace`), never with an in-place truncating write.
 - Validate filesystem and archive paths, prevent path traversal, and enforce the `MAX_ARCHIVE_*`/`MAX_BACKUP_*` limits on anything that expands an archive.
 - Do not delete or overwrite user themes, settings, or backups unless explicitly required.
-- Route user-facing strings through `cursor_shuffle/i18n.py` and update both translations when needed.
+- Route user-facing strings through `cursor_shuffle/core/i18n.py` and update both translations when needed.
 - Worker threads must not touch `self.settings`, `save_settings()`, or the translator: compute labels on the GUI thread and apply settings changes in the completion callback.
 - Preserve Shuffle Bag semantics and keep generated binaries, personal data, and bundled cursor packs out of the repository.
 - An update must never lose user data: the Windows updater snapshots the library
@@ -130,16 +147,16 @@ Linux AppImage:
 
 ```bash
 pip install pyinstaller
-./build-appimage.sh
+./packaging/linux/build-appimage.sh
 ```
 
 Windows:
 
 ```powershell
 .venv\Scripts\pip.exe install pyinstaller pillow
-.\build-windows.ps1 -Version 1.1.2 -Arch x64
+.\packaging\windows\build-windows.ps1 -Version 1.1.2 -Arch x64
 # Portable ZIP without NSIS:
-.\build-windows.ps1 -SkipNSIS
+.\packaging\windows\build-windows.ps1 -SkipNSIS
 ```
 
 The build script generates the ICO, checks native command exit codes and keeps portable ZIP creation independent of NSIS. Windows Registry, hotkey, autostart and installer behavior still require a real Windows smoke test.
@@ -150,7 +167,7 @@ refuses to build without an explicit `VERSION`/`VI_VERSION`. Release workflows
 inject `_RELEASE_VERSION`; never add another hard-coded version number.
 `tests/test_core_logic.py::test_version_is_synchronized` fails if they diverge.
 
-When changing the application name, version, desktop integration, or runtime resources, verify `pyproject.toml`, `data/`, `flatpak/`, PyInstaller specifications, and installer scripts remain synchronized.
+When changing the application name, version, desktop integration, or runtime resources, verify `pyproject.toml`, `data/`, and everything under `packaging/` remain synchronized.
 
 ## Change Workflow
 

@@ -11,11 +11,7 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
-from ..tokens import (
-    TOAST_MARGIN_ABOVE_STATUS,
-    TOAST_MARGIN_RIGHT,
-    TOAST_WIDTH_MAX,
-)
+from ..theme.tokens import TOAST_MARGIN_ABOVE_STATUS, TOAST_MARGIN_RIGHT, TOAST_WIDTH_MAX
 
 _TOAST_GLYPHS = {"success": "\u2713", "error": "!", "info": "i"}
 

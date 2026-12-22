@@ -16,10 +16,10 @@ from PySide6.QtWidgets import (
 )
 
 from ... import APP_NAME
-from .. import tokens
-from ..icons import icon as svg_icon
-from ..icons import pixmap as svg_pixmap
-from ..tokens import NAV_SIDEBAR_COMPACT_WIDTH, NAV_SIDEBAR_WIDTH
+from ..theme import tokens
+from ..theme.icons import icon as svg_icon
+from ..theme.icons import pixmap as svg_pixmap
+from ..theme.tokens import NAV_SIDEBAR_COMPACT_WIDTH, NAV_SIDEBAR_WIDTH
 
 PAGE_LIBRARY = 0
 PAGE_AUTOMATION = 1

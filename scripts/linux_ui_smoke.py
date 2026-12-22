@@ -72,7 +72,7 @@ def main() -> int:
     app = QApplication(["cursor-shuffle"])
 
     from cursor_shuffle import ui as ui_module
-    from cursor_shuffle.platform_factory import get_backend
+    from cursor_shuffle.platforms.factory import get_backend
 
     backend = get_backend()
     print("backend class :", type(backend).__name__)

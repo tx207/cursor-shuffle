@@ -15,11 +15,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .. import tokens
+from ..theme import tokens
 from ..deps import dep
-from ..icons import icon as svg_icon
-from ..tokens import AUTO_VIEW_MAX_WIDTH
-from ..widgets import SettingsComboBox, make_card
+from ..theme.icons import icon as svg_icon
+from ..theme.tokens import AUTO_VIEW_MAX_WIDTH
+from ..components.widgets import SettingsComboBox, make_card
 
 
 class SettingsView:

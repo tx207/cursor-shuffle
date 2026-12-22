@@ -7,12 +7,9 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 
-from ..update_checker import (
-    check_latest_release,
-    download_release_installer,
-)
-from ..windows_cursor import WindowsImportCancelled
-from ..xcursor import get_cached_xcursor_images, prime_thumbnail_cache
+from ..services.update_checker import check_latest_release, download_release_installer
+from ..cursors.windows_cursor import WindowsImportCancelled
+from ..cursors.xcursor import get_cached_xcursor_images, prime_thumbnail_cache
 
 
 class _BackgroundTask(QThread):

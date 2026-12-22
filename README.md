@@ -289,12 +289,12 @@ QT_QPA_PLATFORM=offscreen python3 -m pytest tests/ -q
 
 # Linux: build AppImage
 pip install pyinstaller
-./build-appimage.sh        # -> Cursor_Shuffle-<version>-x86_64.AppImage
+./packaging/linux/build-appimage.sh        # -> Cursor_Shuffle-<version>-x86_64.AppImage
 
 # Windows: build NSIS installer + Portable ZIP
 .venv\Scripts\pip.exe install pyinstaller pillow
-.venv\Scripts\python.exe -m PyInstaller cursor-shuffle-win.spec
-.\build-windows.ps1        # -> Setup exe + Portable ZIP
+.venv\Scripts\python.exe -m PyInstaller packaging\windows\cursor-shuffle-win.spec
+.\packaging\windows\build-windows.ps1        # -> Setup exe + Portable ZIP
 ```
 
 **CI/CD:** Pushing a `v*` tag triggers GitHub Actions to build:
@@ -308,33 +308,36 @@ pip install pyinstaller
 main.py                     thin entrypoint (--version needs no Qt)
 cursor_shuffle/
 ├── app.py                  CLI + GUI bootstrap (lazy Qt imports)
-├── platform_factory.py     runtime OS detection -> backend
-├── platform_backend.py     Linux: gsettings/dconf/GTK/KDE/Hyprland
-├── windows/
-│   └── platform_backend.py Windows: Registry/Win32/hotkeys
-├── ui/                     PySide6 UI package
-│   ├── main_window.py      MainWindow: state, shuffling, view glue
-│   ├── tokens.py           palettes, spacing, control sizes
-│   ├── icons.py            inline SVG icon set (cached)
-│   ├── stylesheet.py       generated QSS per appearance (dark/light/corporate/retro)
-│   ├── widgets.py          shared cards, pills, buttons, feedback
-│   ├── deps.py             patchable collaborator resolver
-│   ├── state.py            UiState snapshot + pure text builders
-│   ├── workers.py          background tasks + decode pools
-│   ├── library_list.py     theme list + item delegate
-│   ├── preview.py          cursor preview tiles
-│   ├── dialogs.py          BLZ guide, win2xcur, missing-import dialogs
-│   └── views/              header, toast, library, auto, about, statusbar
-├── randomizer.py           Shuffle Bag + triggers + pins + migration
-├── cur_image.py            CUR/ANI decoder + animated frames
-├── windows_cursor.py       pack import + install.inf + win2xcur
-├── xcursor.py              Xcursor parser (QImage), LRU cache, scanner
-├── cursor_customization.py theme remapping + per-role mixed themes
-├── backup.py               portable backup/restore (manifest + themes)
-├── distro_info.py          os-release based distribution detection
-├── gnome_cursor_theme.py   cursors_scalable generator for GNOME Shell
-├── archive_safe.py         safe ZIP/TAR extraction (path traversal protection)
-└── i18n.py                 translation (vi/en)
+├── core/
+│   ├── randomizer.py       Shuffle Bag + triggers + pins + migration
+│   ├── i18n.py             translation (vi/en)
+│   ├── ipc.py              single-instance local socket
+│   ├── host_env.py         clean environment for host programs
+│   └── archive_safe.py     safe ZIP/TAR extraction (path traversal protection)
+├── cursors/
+│   ├── xcursor.py          Xcursor parser (QImage), LRU cache, scanner
+│   ├── cur_image.py        CUR/ANI decoder + animated frames
+│   ├── windows_cursor.py   pack import + install.inf + win2xcur
+│   ├── cursor_customization.py  theme remapping + per-role mixed themes
+│   └── gnome_cursor_theme.py    cursors_scalable generator for GNOME Shell
+├── platforms/
+│   ├── factory.py          runtime OS detection -> backend
+│   ├── linux.py            gsettings/dconf/GTK/KDE/Hyprland
+│   ├── windows.py          Registry/Win32/hotkeys
+│   └── distro_info.py      os-release based distribution detection
+├── services/
+│   ├── backup.py           portable backup/restore (manifest + themes)
+│   └── update_checker.py   GitHub Releases check and installer download
+└── ui/                     PySide6 UI package
+    ├── main_window.py      MainWindow: state, shuffling, view glue
+    ├── deps.py             patchable collaborator resolver
+    ├── state.py            UiState snapshot + pure text builders
+    ├── workers.py          background tasks + decode pools
+    ├── theme/              tokens, stylesheet, icons, elevation
+    ├── components/         widgets, library_list, preview, dialogs
+    └── views/              header, sidebar, toast, library, auto, settings, about, statusbar
+tests/                      unit/ · integration/ · ui/
+packaging/                  linux/ · windows/ · flatpak/
 ```
 
 </details>
