@@ -5,20 +5,21 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QCursor,
     QEnterEvent,
+    QIcon,
     QImage,
     QPainter,
+    QPainterPath,
     QPen,
     QPixmap,
 )
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
-    QCheckBox,
     QComboBox,
     QFrame,
     QGridLayout,
@@ -37,7 +38,7 @@ from ..xcursor import (
 )
 from . import tokens
 from .deps import dep, is_windows
-from .icons import icon as svg_icon
+from .icons import pixmap as svg_pixmap
 from .widgets import ButtonFeedbackController, make_icon_button, make_pill, refresh_button_icon
 from .workers import _PreviewDecodeSignals, _PreviewDecodeTask
 
@@ -138,6 +139,50 @@ ESSENTIAL_CURSOR_NAMES: tuple[str, ...] = (
     "size_bdiag",
     "pencil",
 )
+
+
+# Height shared by every control in the preview header row.
+_HEADER_CONTROL_HEIGHT = 28
+
+
+def _background_colors(mode: str) -> tuple[QColor, QColor, QColor]:
+    """Square A, square B and outline colours of a preview background."""
+    if mode == "checker":
+        return QColor("#C9CED8"), QColor("#AEB6C4"), QColor("#8E97A8")
+    pal = tokens.palette("light" if mode == "light" else "dark")
+    return QColor(pal.checker_a), QColor(pal.checker_b), QColor(pal.checker_border)
+
+
+def _swatch_icon(mode: str, size: int = 14) -> QIcon:
+    """A miniature of one preview background, used by the background picker."""
+    pixmap = QPixmap(size * 2, size * 2)
+    pixmap.setDevicePixelRatio(2.0)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    first, second, _border = _background_colors(mode)
+    shape = QPainterPath()
+    shape.addRoundedRect(QRectF(0.5, 0.5, size - 1, size - 1), 3, 3)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setClipPath(shape)
+    half = size / 2
+    for row in range(2):
+        for col in range(2):
+            painter.fillRect(QRectF(col * half, row * half, half, half), first if row == col else second)
+    painter.setClipping(False)
+    painter.setPen(QPen(QColor(tokens.palette().text_muted), 1))
+    painter.drawPath(shape)
+    painter.end()
+    return QIcon(pixmap)
+
+
+def _toggle_icon(off: tuple[str, str], on: tuple[str, str], size: int = 12) -> QIcon:
+    """``(name, colour)`` per check state, so ``setChecked`` never desyncs it."""
+    result = QIcon()
+    for state, (name, color) in ((QIcon.State.Off, off), (QIcon.State.On, on)):
+        pixmap = QPixmap(svg_pixmap(name, color, size * 2, 2.5))
+        pixmap.setDevicePixelRatio(2.0)
+        result.addPixmap(pixmap, QIcon.Mode.Normal, state)
+    return result
 
 
 class CheckerboardCanvas(QLabel):
@@ -265,10 +310,7 @@ class CheckerboardCanvas(QLabel):
         super().leaveEvent(event)
 
     def _checker_colors(self) -> tuple[QColor, QColor, QColor]:
-        if self._bg_mode == "checker":
-            return QColor("#C9CED8"), QColor("#AEB6C4"), QColor("#8E97A8")
-        pal = tokens.palette("light" if self._bg_mode == "light" else "dark")
-        return QColor(pal.checker_a), QColor(pal.checker_b), QColor(pal.checker_border)
+        return _background_colors(self._bg_mode)
 
     def paintEvent(self, event) -> None:
         pal = tokens.palette()
@@ -373,85 +415,74 @@ class CursorPreviewWidget(QFrame):
         outer.setSpacing(12)
 
         header_row = QHBoxLayout()
-        header_row.setSpacing(10)
+        header_row.setSpacing(8)
         self.title_lbl = QLabel(i18n.tr("preview_title"))
         self.title_lbl.setObjectName("sectionTitle")
 
-        self.anim_badge = QLabel(i18n.tr("preview_anim_badge"))
-        self.anim_badge.setObjectName("animatedBadge")
-        self.anim_badge.setVisible(False)
+        # The "Animated" badge doubles as play/pause and is only shown for
+        # themes that actually animate.  Checked means paused.
+        self.btn_play = QPushButton(i18n.tr("preview_anim_badge"))
+        self.btn_play.setObjectName("animChip")
+        self.btn_play.setCheckable(True)
+        self.btn_play.setToolTip(i18n.tr("preview_pause_hint"))
+        self.btn_play.setFixedHeight(_HEADER_CONTROL_HEIGHT)
+        self.btn_play.clicked.connect(self._on_play_toggled)
+        self.btn_play.setVisible(False)
 
         bg_seg = QFrame()
         bg_seg.setObjectName("segmentedControl")
+        bg_seg.setFixedHeight(_HEADER_CONTROL_HEIGHT)
         seg_lay = QHBoxLayout(bg_seg)
-        seg_lay.setContentsMargins(3, 3, 3, 3)
+        seg_lay.setContentsMargins(2, 2, 2, 2)
         seg_lay.setSpacing(2)
         self._bg_group = QButtonGroup(self)
         self._bg_group.setExclusive(True)
 
-        self.btn_bg_dark = QPushButton(i18n.tr("dark"))
-        self.btn_bg_dark.setObjectName("segBtn")
-        self.btn_bg_dark.setCheckable(True)
+        # Swatches show each background itself; the name lives in the tooltip.
+        self.btn_bg_dark = QPushButton()
+        self.btn_bg_light = QPushButton()
+        self.btn_bg_checker = QPushButton()
+        for index, (button, _mode, name_key, hint_key) in enumerate(self._background_buttons()):
+            button.setObjectName("segBtn")
+            button.setProperty("swatch", True)
+            button.setCheckable(True)
+            button.setFixedSize(24, 20)
+            button.setIconSize(QSize(14, 14))
+            button.setToolTip(i18n.tr(hint_key))
+            button.setAccessibleName(i18n.tr(name_key))
+            self._bg_group.addButton(button, index)
+            seg_lay.addWidget(button)
         self.btn_bg_dark.setChecked(True)
-        self.btn_bg_dark.setToolTip(i18n.tr("preview_bg_dark_hint"))
-
-        self.btn_bg_light = QPushButton(i18n.tr("preview_light_bg"))
-        self.btn_bg_light.setObjectName("segBtn")
-        self.btn_bg_light.setCheckable(True)
-        self.btn_bg_light.setToolTip(i18n.tr("preview_bg_light_hint"))
-
-        self.btn_bg_checker = QPushButton(i18n.tr("preview_bg_checker"))
-        self.btn_bg_checker.setObjectName("segBtn")
-        self.btn_bg_checker.setCheckable(True)
-        self.btn_bg_checker.setToolTip(i18n.tr("preview_bg_checker_hint"))
-
-        self._bg_group.addButton(self.btn_bg_dark, 0)
-        self._bg_group.addButton(self.btn_bg_light, 1)
-        self._bg_group.addButton(self.btn_bg_checker, 2)
-        seg_lay.addWidget(self.btn_bg_dark)
-        seg_lay.addWidget(self.btn_bg_light)
-        seg_lay.addWidget(self.btn_bg_checker)
         self._bg_group.idClicked.connect(self._on_bg_mode_clicked)
 
-        self.btn_play = make_icon_button("pause", i18n.tr("preview_pause_hint"), size=28)
-        self.btn_play.setCheckable(True)
-        self.btn_play.setChecked(False)
-        self.btn_play.clicked.connect(self._on_play_toggled)
-
         self.btn_zoom = QPushButton(i18n.tr("preview_zoom_1x"))
-        self.btn_zoom.setObjectName("segBtn")
+        self.btn_zoom.setObjectName("toggleChip")
         self.btn_zoom.setCheckable(True)
         self.btn_zoom.setToolTip(i18n.tr("preview_zoom_hint"))
+        self.btn_zoom.setFixedHeight(_HEADER_CONTROL_HEIGHT)
+        self.btn_zoom.setMinimumWidth(34)  # "1x" and "2x" must not shift neighbours
         self.btn_zoom.clicked.connect(self._on_zoom_toggled)
 
-        self.inherit_toggle = QCheckBox(i18n.tr("preview_inherit_chk"))
+        self.inherit_toggle = QPushButton(i18n.tr("preview_inherit_chk"))
+        self.inherit_toggle.setObjectName("toggleChip")
+        self.inherit_toggle.setCheckable(True)
         self.inherit_toggle.setChecked(inherit_enabled)
         self.inherit_toggle.setToolTip(i18n.tr("preview_inherit_hint"))
+        self.inherit_toggle.setFixedHeight(_HEADER_CONTROL_HEIGHT)
         self.inherit_toggle.toggled.connect(self._on_inherit_toggled)
 
-        self.restore_btn = QPushButton(i18n.tr("preview_restore"))
-        self.restore_btn.setProperty("btnSize", "xs")
-        self.restore_btn.setToolTip(i18n.tr("preview_restore_hint"))
+        self.restore_btn = make_icon_button("rotate-ccw", self._restore_tooltip(), size=_HEADER_CONTROL_HEIGHT)
+        self.restore_btn.setAccessibleName(i18n.tr("preview_restore"))
         self.restore_btn.clicked.connect(self.restore_original)
 
         header_row.addWidget(self.title_lbl)
-        header_row.addWidget(self.anim_badge)
-        header_row.addStretch()
         header_row.addWidget(self.btn_play)
+        header_row.addStretch()
+        header_row.addWidget(self.restore_btn)
+        header_row.addWidget(bg_seg)
         header_row.addWidget(self.btn_zoom)
+        header_row.addWidget(self.inherit_toggle)
         outer.addLayout(header_row)
-
-        # Second toolbar row: restore, background mode and inherit toggle.  The
-        # row wraps so the whole toolbar never forces horizontal scrolling in
-        # a narrow details panel.
-        self._tools_row = QHBoxLayout()
-        self._tools_row.setContentsMargins(0, 0, 0, 0)
-        self._tools_row.setSpacing(10)
-        self._tools_row.addStretch()
-        self._tools_row.addWidget(self.restore_btn)
-        self._tools_row.addWidget(bg_seg)
-        self._tools_row.addWidget(self.inherit_toggle)
-        outer.addLayout(self._tools_row)
 
         well = QFrame()
         well.setObjectName("previewWell")
@@ -588,13 +619,25 @@ class CursorPreviewWidget(QFrame):
         self._feedback.attach(self)
         self._refresh_icon_buttons()
 
-    # --- Icon helpers -----------------------------------------------------
+    # --- Header helpers ----------------------------------------------------
+    def _background_buttons(self) -> tuple[tuple[QPushButton, str, str, str], ...]:
+        """``(button, mode, name key, tooltip key)`` in ``_bg_group`` id order."""
+        return (
+            (self.btn_bg_dark, "dark", "dark", "preview_bg_dark_hint"),
+            (self.btn_bg_light, "light", "preview_light_bg", "preview_bg_light_hint"),
+            (self.btn_bg_checker, "checker", "preview_bg_checker", "preview_bg_checker_hint"),
+        )
+
+    def _restore_tooltip(self) -> str:
+        return f"{self.i18n.tr('preview_restore')}: {self.i18n.tr('preview_restore_hint')}"
+
     def _refresh_icon_buttons(self) -> None:
         pal = tokens.palette()
-        name = "play" if self.btn_play.isChecked() else "pause"
-        self.btn_play.setIcon(svg_icon(name, pal.text_secondary, 16))
-        self.btn_play.setProperty("_iconName", name)
-        refresh_button_icon(self.btn_play)
+        self.btn_play.setIcon(_toggle_icon(("pause", pal.badge_anim_fg), ("play", pal.text_secondary)))
+        self.inherit_toggle.setIcon(_toggle_icon(("circle", pal.text_muted), ("check", pal.accent_fg)))
+        for button, mode, _name_key, _hint_key in self._background_buttons():
+            button.setIcon(_swatch_icon(mode))
+        refresh_button_icon(self.restore_btn)
 
     def refresh_theme_icons(self) -> None:
         """Legacy alias used by retranslation/tests."""
@@ -608,17 +651,14 @@ class CursorPreviewWidget(QFrame):
     def retranslate_ui(self) -> None:
         """Refresh preview controls and labels without rebuilding decoded frames."""
         self.title_lbl.setText(self.i18n.tr("preview_title"))
-        self.anim_badge.setText(self.i18n.tr("preview_anim_badge"))
-        self.btn_bg_dark.setText(self.i18n.tr("dark"))
-        self.btn_bg_dark.setToolTip(self.i18n.tr("preview_bg_dark_hint"))
-        self.btn_bg_light.setText(self.i18n.tr("preview_light_bg"))
-        self.btn_bg_light.setToolTip(self.i18n.tr("preview_bg_light_hint"))
-        self.btn_bg_checker.setText(self.i18n.tr("preview_bg_checker"))
-        self.btn_bg_checker.setToolTip(self.i18n.tr("preview_bg_checker_hint"))
+        self.btn_play.setText(self.i18n.tr("preview_anim_badge"))
+        for button, _mode, name_key, hint_key in self._background_buttons():
+            button.setToolTip(self.i18n.tr(hint_key))
+            button.setAccessibleName(self.i18n.tr(name_key))
         self.inherit_toggle.setText(self.i18n.tr("preview_inherit_chk"))
         self.inherit_toggle.setToolTip(self.i18n.tr("preview_inherit_hint"))
-        self.restore_btn.setText(self.i18n.tr("preview_restore"))
-        self.restore_btn.setToolTip(self.i18n.tr("preview_restore_hint"))
+        self.restore_btn.setAccessibleName(self.i18n.tr("preview_restore"))
+        self.restore_btn.setToolTip(self._restore_tooltip())
         self.target_label.setText(self.i18n.tr("preview_cursor_type"))
         self.source_label.setText(self.i18n.tr("preview_use_cursor"))
         self.btn_play.setToolTip(self.i18n.tr("preview_play_hint" if self.btn_play.isChecked() else "preview_pause_hint"))
@@ -694,8 +734,7 @@ class CursorPreviewWidget(QFrame):
         grid_margins = (2, 2, 2, 2) if compact else (8, 8, 8, 8)
         self._outer_layout.setContentsMargins(*outer_margins)
         self._outer_layout.setSpacing(8 if compact else 12)
-        self._header_row.setSpacing(8 if compact else 10)
-        self._tools_row.setSpacing(6 if compact else 10)
+        self._header_row.setSpacing(6 if compact else 8)
         self._well_layout.setContentsMargins(*well_margins)
         self._well_layout.setSpacing(4 if compact else 8)
         self._selection_row.setContentsMargins(*selection_margins)
@@ -725,7 +764,6 @@ class CursorPreviewWidget(QFrame):
         self.btn_play.setToolTip(
             self.i18n.tr("preview_play_hint" if paused else "preview_pause_hint")
         )
-        self._refresh_icon_buttons()
         self._restart_animation()
 
     def _on_mode_clicked(self, idx: int) -> None:
@@ -902,7 +940,7 @@ class CursorPreviewWidget(QFrame):
         self._loaded_key = None
         self._anim_timer.stop()
         self._animations.clear()
-        self.anim_badge.setVisible(False)
+        self.btn_play.setVisible(False)
         while self._preview_grid.count():
             item = self._preview_grid.takeAt(0)
             tile = item.widget()
@@ -1343,7 +1381,7 @@ class CursorPreviewWidget(QFrame):
         self._anim_timer.stop()
         self._animations = [item for item in self._animations if item[1]]
         has_animation = bool(self._animations)
-        self.anim_badge.setVisible(has_animation)
+        self.btn_play.setVisible(has_animation)
         if has_animation and self._playing:
             min_delay = min(frames[0][3] for _index, frames in self._animations)
             self._anim_timer.start(max(40, min_delay))

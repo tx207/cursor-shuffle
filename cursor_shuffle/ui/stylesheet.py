@@ -216,6 +216,56 @@ QPushButton#segBtn:checked:pressed {{
 QPushButton#segBtn:focus {{
     border-color: {p.border_focus};
 }}
+QPushButton#segBtn[swatch="true"], QPushButton#segBtn[swatch="true"]:pressed,
+QPushButton#segBtn[swatch="true"]:checked:pressed {{
+    padding: 0px;
+}}
+QPushButton#segBtn[swatch="true"]:checked {{
+    border-color: {p.accent};
+}}
+QPushButton#toggleChip, QPushButton#animChip {{
+    background-color: transparent;
+    border: 1px solid {p.border};
+    border-radius: 6px;
+    padding: 0px 8px;
+    color: {p.text_secondary};
+    font-size: 11px;
+    font-weight: 600;
+}}
+QPushButton#animChip {{
+    background-color: {p.badge_anim_bg};
+    border-color: {p.badge_anim_border};
+    color: {p.badge_anim_fg};
+}}
+QPushButton#toggleChip:hover, QPushButton#animChip:hover {{
+    background-color: {p.bg_hover};
+    border-color: {p.text_muted};
+}}
+QPushButton#toggleChip:checked {{
+    background-color: {p.accent_soft};
+    border-color: {p.accent_border};
+    color: {p.accent_fg};
+}}
+QPushButton#toggleChip:checked:hover {{
+    background-color: {p.accent_border};
+    border-color: {p.accent};
+}}
+QPushButton#animChip:checked {{
+    background-color: transparent;
+    border-color: {p.border};
+    color: {p.text_secondary};
+}}
+QPushButton#animChip:checked:hover {{
+    background-color: {p.bg_hover};
+    border-color: {p.text_muted};
+}}
+QPushButton#toggleChip:pressed, QPushButton#toggleChip:checked:pressed,
+QPushButton#animChip:pressed, QPushButton#animChip:checked:pressed {{
+    background-color: {p.bg_pressed};
+}}
+QPushButton#toggleChip:focus, QPushButton#animChip:focus {{
+    border-color: {p.border_focus};
+}}
 QLabel#activeBadge {{
     background-color: {p.badge_active_bg};
     border: 1px solid {p.badge_active_border};
@@ -289,7 +339,6 @@ QLabel#positionPill {{
     font-weight: 600;
 }}
 """)
-    add(_badge("animatedBadge", p.badge_anim_bg, p.badge_anim_border, p.badge_anim_fg))
     add(_badge("tagActive", p.badge_active_bg, p.badge_active_border, p.badge_active_fg))
     add(_badge("tagMixed", p.badge_mixed_bg, p.badge_mixed_border, p.badge_mixed_fg))
     add(_badge("tagPool", p.badge_pool_bg, p.badge_pool_border, p.badge_pool_fg))
@@ -878,7 +927,7 @@ QFrame#previewWell, QFrame#segmentedControl {
 }
 QPushButton, QPushButton#primaryBtn, QPushButton#accentGhostBtn,
 QPushButton#presetBtn, QPushButton#dangerBtn, QPushButton#iconBtn,
-QPushButton#segBtn, QToolButton, QMenu::item {
+QPushButton#segBtn, QPushButton#toggleChip, QPushButton#animChip, QToolButton, QMenu::item {
     border-radius: 8px;
 }
 QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit, QToolTip {
@@ -887,7 +936,7 @@ QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit, QToolTip {
 QPushButton#viewTabBtn, QPushButton#sidebarToggle {
     border-radius: 9px;
 }
-QLabel#animatedBadge, QLabel#tagActive, QLabel#tagMixed, QLabel#tagPool,
+QLabel#tagActive, QLabel#tagMixed, QLabel#tagPool,
 QLabel#tagMissing, QLabel#tagIncomplete, QLabel#tagNeutral,
 QLabel#warningPill, QLabel#infoPill, QLabel#positionPill,
 QLabel#versionPill, QLabel#activeBadge {
@@ -904,13 +953,14 @@ QFrame#previewWell, QFrame#segmentedControl {{
 }}
 QPushButton, QPushButton#primaryBtn, QPushButton#accentGhostBtn,
 QPushButton#presetBtn, QPushButton#dangerBtn, QPushButton#iconBtn,
-QPushButton#segBtn, QPushButton#viewTabBtn, QPushButton#sidebarToggle, QToolButton, QMenu::item {{
+QPushButton#segBtn, QPushButton#viewTabBtn, QPushButton#sidebarToggle, QToolButton, QMenu::item,
+QPushButton#toggleChip, QPushButton#animChip {{
     border-radius: 4px;
 }}
 QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit, QToolTip {{
     border-radius: 4px;
 }}
-QLabel#animatedBadge, QLabel#tagActive, QLabel#tagMixed, QLabel#tagPool,
+QLabel#tagActive, QLabel#tagMixed, QLabel#tagPool,
 QLabel#tagMissing, QLabel#tagIncomplete, QLabel#tagNeutral,
 QLabel#warningPill, QLabel#infoPill, QLabel#positionPill,
 QLabel#versionPill, QLabel#activeBadge {{
@@ -931,6 +981,12 @@ QPushButton#segBtn:checked {{
 }}
 QPushButton#segBtn:checked:hover {{
     border: 2px solid {p.accent};
+}}
+QPushButton#animChip:hover {{
+    background-color: {p.bg_selected};
+}}
+QPushButton#animChip:pressed {{
+    background-color: {p.bg_pressed};
 }}
 QLineEdit, QComboBox, QSpinBox {{
     border: 2px solid {p.border_strong};

@@ -86,6 +86,8 @@ _ICONS: dict[str, str] = {
         '<path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>'
     ),
     "rotate-ccw": '<path d="M3 4v6h6"/><path d="M3.5 10a9 9 0 1 1 2.4 8.3"/>',
+    "check": '<path d="M4 12.5l5 5L20 6.5"/>',
+    "circle": '<circle cx="12" cy="12" r="8"/>',
     "cursor": '<path d="M5 3l14 7-6 1.8L10.5 18z"/>',
     "dot": '<circle cx="12" cy="12" r="5"/>',
     "sun": (

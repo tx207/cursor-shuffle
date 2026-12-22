@@ -1460,6 +1460,34 @@ class UiRegressionTests(unittest.TestCase):
                 window.close()
                 window.deleteLater()
 
+    def test_preview_play_chip_only_shows_for_animated_themes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            static = Path(tmp) / "Static"
+            animated = Path(tmp) / "Animated"
+            for theme in (static, animated):
+                (theme / "cursors").mkdir(parents=True)
+                (theme / "index.theme").write_text("[Icon Theme]\nName=Demo\n", encoding="utf-8")
+            _write_solid_xcursor(static / "cursors" / "default", b"\x00\x00\xff\xff")
+            _write_animated_xcursor(
+                animated / "cursors" / "wait", (b"\x00\x00\xff\xff", b"\x00\xff\x00\xff")
+            )
+
+            preview = CursorPreviewWidget(Translator("en"), inherit_enabled=False)
+            try:
+                preview.load_theme(static, preferred_size=16, blocking=True)
+                self.assertTrue(preview.btn_play.isHidden())
+
+                preview.load_theme(animated, preferred_size=16, blocking=True)
+                self.assertFalse(preview.btn_play.isHidden())
+                self.assertTrue(preview._anim_timer.isActive())
+
+                preview.btn_play.click()
+                self.assertFalse(preview._anim_timer.isActive())
+                self.assertFalse(preview.btn_play.isHidden(), "paused themes keep the control")
+            finally:
+                preview.close()
+                preview.deleteLater()
+
     def test_preview_load_populates_tiles_and_clear_releases(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             theme = Path(tmp) / "Demo"
@@ -2025,6 +2053,8 @@ class ButtonFeedbackTests(unittest.TestCase):
             "generic",
             "viewTabBtn",
             "segBtn",
+            "toggleChip",
+            "animChip",
             "presetBtn",
             "primaryBtn",
             "accentGhostBtn",
@@ -2037,7 +2067,7 @@ class ButtonFeedbackTests(unittest.TestCase):
                 self.app.processEvents()
                 button = QPushButton("Test")
                 button.setObjectName(name)
-                button.setCheckable(name in {"viewTabBtn", "segBtn", "presetBtn"})
+                button.setCheckable(name in {"viewTabBtn", "segBtn", "toggleChip", "animChip", "presetBtn"})
                 button.move(20, 20)
                 button.resize(150, 45)
                 button.show()
