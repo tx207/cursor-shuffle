@@ -661,6 +661,35 @@ class TestWindowsCursorImport(unittest.TestCase):
             frames = wc_module.parse_windows_cursor(result.theme_path / "cursors" / "wait.ani", 16)
             self.assertEqual(len(frames), 2)
 
+    def test_preview_decodes_one_image_of_the_closest_size(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Arrow.cur"
+            path.write_bytes(
+                make_cur_blob_multi([(32, 1, 1, (255, 0, 0, 255)), (48, 2, 2, (0, 255, 0, 255))])
+            )
+            # A static cursor is one frame; the other sizes are not an animation.
+            for asked, expected in ((24, 32), (32, 32), (40, 48), (64, 48)):
+                frames = wc_module.parse_windows_cursor(path, asked)
+                self.assertEqual([frame[0].width() for frame in frames], [expected], asked)
+
+    def test_preview_prefers_the_deepest_colour_image_of_a_size(self):
+        def header(bpp):
+            return struct.pack("<IiiHHIIiiII", 40, 32, 64, 1, bpp, 0, 0, 0, 0, 0, 0)
+
+        and_mask = bytes(4 * 32)
+        mono = header(1) + bytes(8) + bytes(4 * 32) + and_mask  # all black
+        colour = header(32) + b"\x00\x00\xff\xff" * (32 * 32) + and_mask  # all red
+        first = 6 + 2 * 16
+        data = struct.pack("<HHH", 0, 2, 2)
+        data += struct.pack("<BBBBHHII", 32, 32, 2, 0, 1, 1, len(mono), first)
+        data += struct.pack("<BBBBHHII", 32, 32, 0, 0, 1, 1, len(colour), first + len(mono))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Arrow.cur"
+            path.write_bytes(data + mono + colour)
+            frames = wc_module.parse_windows_cursor(path, 32)
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0][0].pixelColor(0, 0).red(), 255)
+
     def test_import_silently_fills_a_missing_default_cursor(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -888,10 +917,25 @@ class TestWin2xcurDetection(unittest.TestCase):
             args = run_mock.call_args.args[0]
             self.assertIn("--filesystem=xdg-data/icons:ro", args)
             self.assertIn("--filesystem=~/.icons:ro", args)
-            ok, _msg = backend.set_flatpak_cursor_override(False)
-            self.assertTrue(ok)
-            args = run_mock.call_args.args[0]
-            self.assertIn("--nofilesystem=xdg-data/icons", args)
+            # Revoking edits the override file: ``--nofilesystem`` would deny
+            # these paths to applications that request them themselves.
+            run_mock.reset_mock()
+            with tempfile.TemporaryDirectory() as tmp:
+                override = Path(tmp) / "overrides" / "global"
+                override.parent.mkdir()
+                override.write_text(
+                    "[Context]\nfilesystems=~/.icons:ro;xdg-data/icons:ro;"
+                    "xdg-download;!host-etc;\nshared=network;\n",
+                    encoding="utf-8",
+                )
+                with patch.dict(os.environ, {"FLATPAK_USER_DIR": tmp}):
+                    ok, _msg = backend.set_flatpak_cursor_override(False)
+                self.assertTrue(ok)
+                run_mock.assert_not_called()
+                self.assertEqual(
+                    override.read_text(encoding="utf-8"),
+                    "[Context]\nfilesystems=xdg-download;!host-etc;\nshared=network;\n",
+                )
 
         with (
             patch.object(pb, "IS_FLATPAK", True),

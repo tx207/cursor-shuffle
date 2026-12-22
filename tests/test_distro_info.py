@@ -60,9 +60,11 @@ class DetectionTests(unittest.TestCase):
         self.assertEqual(commands, WIN2XCUR_SETUP_COMMANDS["debian"])
 
     def test_id_like_is_used_when_id_is_unknown(self) -> None:
-        info = self._detect(ID="some-spin", ID_LIKE="rhel fedora", NAME="Spin")
-        self.assertEqual(info.win2xcur_id, "fedora")
-        self.assertTrue(info.is_known)
+        # Enterprise Linux rebuilds need the EPEL steps, not Fedora's command.
+        for id_like, expected in (("rhel fedora", "el"), ("fedora", "fedora")):
+            info = self._detect(ID="some-spin", ID_LIKE=id_like, NAME="Spin")
+            self.assertEqual(info.win2xcur_id, expected, id_like)
+            self.assertTrue(info.is_known)
 
     def test_unknown_distro_falls_back_to_generic_commands(self) -> None:
         info = self._detect(ID="mysteryos", NAME="Mystery OS")

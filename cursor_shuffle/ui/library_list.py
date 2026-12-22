@@ -213,7 +213,6 @@ class ThemeLibraryList(QListWidget):
     """Library list with one explicit checkbox hit-area and drag-drop import."""
 
     filesDropped = Signal(list)  # list[Path]
-    folderDropped = Signal(object)  # Path
 
     def __init__(self, parent=None):
         super().__init__(parent)

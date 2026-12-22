@@ -62,10 +62,9 @@ def _dialog_header(title_text: str, *, icon_name: str, object_name: str) -> QHBo
     title = QLabel(title_text)
     title.setObjectName(object_name)
     title.setProperty("dialogTitle", True)
-    title.setStyleSheet("")  # all dialog titles share the base font via QSS
+    title.setStyleSheet("")  # all dialog titles share the base font
     title.setWordWrap(True)
     font = title.font()
-    font.setPointSize(14)
     font.setBold(True)
     title.setFont(font)
     row.addWidget(title, 1)
@@ -363,6 +362,8 @@ class Win2xcurSetupDialog(QDialog):
         for distro_id in WIN2XCUR_DISTRO_IDS:
             self.distro_combo.addItem(self.i18n.tr(f"distro_{distro_id}"), distro_id)
         detected = dep("distro_setup_key")()
+        if detected == "ubuntu":  # listed together with Debian
+            detected = "debian"
         detected_idx = self.distro_combo.findData(detected)
         if detected_idx >= 0:
             self.distro_combo.setCurrentIndex(detected_idx)
@@ -426,18 +427,20 @@ class Win2xcurSetupDialog(QDialog):
         self._feedback = ButtonFeedbackController(self)
         self._feedback.attach(self)
         self._update_commands(self.distro_combo.currentIndex())
+        # Without this a long, wrapped error is squeezed and loses lines.
+        self.setMinimumHeight(layout.totalHeightForWidth(self.minimumWidth()))
 
     @staticmethod
     def _make_command_edit() -> QPlainTextEdit:
         edit = QPlainTextEdit()
         edit.setObjectName("monoEdit")
         edit.setReadOnly(True)
-        edit.setMaximumHeight(52)
+        edit.setFixedHeight(96)
         return edit
 
     def _update_commands(self, _index: int = -1) -> None:
-        distro_id = self.distro_combo.currentData() or "debian"
-        step1, step2 = WIN2XCUR_SETUP_COMMANDS.get(distro_id, WIN2XCUR_SETUP_COMMANDS["debian"])
+        distro_id = self.distro_combo.currentData() or "other"
+        step1, step2 = WIN2XCUR_SETUP_COMMANDS[distro_id]
         self.step1_edit.setPlainText(step1)
         self.step2_edit.setPlainText(step2)
 

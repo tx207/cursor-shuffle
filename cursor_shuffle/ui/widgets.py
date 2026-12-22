@@ -12,15 +12,13 @@ from __future__ import annotations
 import sys
 
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QRectF, QSize, Qt, QVariantAnimation
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QStandardItemModel, QBrush
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFrame,
-    QHBoxLayout,
     QLabel,
     QPushButton,
-    QSizePolicy,
     QSlider,
     QSpinBox,
     QStyle,
@@ -125,7 +123,6 @@ class _ButtonFeedbackOverlay(QWidget):
         self._busy_anim.setLoopCount(-1)
         self._busy_anim.valueChanged.connect(self._on_busy_value)
 
-        self._hover_level = 0.0
         self._hover_active = False
         self._press_strength = 0.0
         self._press_anim = QVariantAnimation(self)
@@ -172,7 +169,6 @@ class _ButtonFeedbackOverlay(QWidget):
         # Hover visuals come from the stylesheet; the overlay only tracks the
         # state so a pending ring survives the pointer leaving the button.
         self._hover_active = bool(hovered)
-        self._hover_level = 1.0 if hovered else 0.0
         if hovered and self._button.isVisible():
             self._ensure_visible()
         elif not hovered:
@@ -213,7 +209,6 @@ class _ButtonFeedbackOverlay(QWidget):
 
     def stop_all(self) -> None:
         self._busy = False
-        self._hover_level = 0.0
         self._hover_active = False
         self._pulse_strength = 0.0
         self._press_strength = 0.0
@@ -277,7 +272,6 @@ class ButtonFeedbackController(QObject):
     def __init__(self, parent: QObject | None = None):
         super().__init__(parent)
         self._overlays: dict[int, _ButtonFeedbackOverlay] = {}
-        self._hovered: set[int] = set()
 
     def _overlay_for(self, button: QPushButton, *, create: bool = True):
         btn_id = id(button)
@@ -286,10 +280,7 @@ class ButtonFeedbackController(QObject):
             overlay = _ButtonFeedbackOverlay(button)
             self._overlays[btn_id] = overlay
             button.destroyed.connect(
-                lambda _obj=None, bid=btn_id: (
-                    self._overlays.pop(bid, None),
-                    self._hovered.discard(bid),
-                )
+                lambda _obj=None, bid=btn_id: self._overlays.pop(bid, None)
             )
         return overlay
 
@@ -359,19 +350,15 @@ class ButtonFeedbackController(QObject):
                 overlay.stop_all()
             except RuntimeError:
                 pass
-        self._hovered.clear()
 
     def eventFilter(self, obj, event) -> bool:
         etype = event.type()
         if isinstance(obj, QPushButton):
-            bid = id(obj)
             if etype in (QEvent.Type.HoverEnter, QEvent.Type.Enter):
-                self._hovered.add(bid)
                 overlay = self._overlay_for(obj, create=False)
                 if overlay is not None:
                     overlay.set_hovered(True)
             elif etype in (QEvent.Type.HoverLeave, QEvent.Type.Leave):
-                self._hovered.discard(bid)
                 overlay = self._overlay_for(obj, create=False)
                 if overlay is not None:
                     overlay.set_hovered(False)
@@ -384,14 +371,12 @@ class ButtonFeedbackController(QObject):
                 if overlay is not None:
                     overlay.setGeometry(obj.rect())
             elif etype == QEvent.Type.Hide:
-                self._hovered.discard(bid)
                 overlay = self._overlay_for(obj, create=False)
                 if overlay is not None:
                     overlay.stop_all()
             elif etype == QEvent.Type.EnabledChange:
                 self._sync_cursor(obj)
                 if not obj.isEnabled():
-                    self._hovered.discard(bid)
                     overlay = self._overlay_for(obj, create=False)
                     if overlay is not None:
                         overlay.stop_all()
@@ -532,8 +517,4 @@ __all__ = [
     "make_state_panel",
     "refresh_button_icon",
     "refresh_state_panel",
-    "QStandardItemModel",
-    "QBrush",
-    "QSizePolicy",
-    "QHBoxLayout",
 ]

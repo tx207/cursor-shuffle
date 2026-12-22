@@ -34,9 +34,6 @@ class UiState:
     display_proto: str
     autostart_enabled: bool
     hotkey: str
-    selected_missing: bool
-    selected_is_mixed: bool
-    selected_is_virtual: bool
 
     @property
     def library_kind(self) -> str:
@@ -45,10 +42,6 @@ class UiState:
         if self.visible_rows == 0 and self.filter_active:
             return LIBRARY_NO_RESULTS
         return LIBRARY_READY
-
-    @property
-    def can_shuffle(self) -> bool:
-        return not self.default_mode and self.total_themes > 0
 
     @property
     def pool_too_small(self) -> bool:
@@ -114,13 +107,7 @@ def apply_window_state(window, state: UiState) -> None:
     views.header.set_shuffle_enabled(not state.default_mode, shuffle_tooltip(tr, state))
     views.library.set_summary(library_summary_text(tr, state))
     views.library.set_shuffle_enabled(not state.default_mode, shuffle_tooltip(tr, state))
-    views.library.update_status_state(
-        all_label_count=state.total_themes,
-        scanning=state.scanning,
-        selected_missing=state.selected_missing,
-        selected_is_mixed=state.selected_is_mixed,
-        selected_is_virtual=state.selected_is_virtual,
-    )
+    views.library.set_theme_count(state.total_themes)
     views.library.set_state_card(state.library_kind)
     views.auto.set_bag_status(state.shuffle_status)
     views.statusbar.set_status(

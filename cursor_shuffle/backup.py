@@ -9,21 +9,23 @@ import shutil
 import stat
 import tempfile
 import zipfile
+import zlib
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterator
 
 from . import APP_VERSION
+from .archive_safe import check_theme_link
 from .i18n import tr
 from .randomizer import (
     canonical_role_assignments,
     default_settings,
     get_config_dir,
-    load_settings_file,
     sanitize_pinned_roles,
     sanitize_triggers,
-    save_settings_file,
+    store_triggers,
 )
-from .xcursor import get_user_theme_dirs, load_theme_info
+from .xcursor import load_theme_info
 
 MANIFEST_VERSION = 1
 BACKUP_MANIFEST_NAME = "manifest.json"
@@ -31,6 +33,9 @@ SETTINGS_NAME = "settings.json"
 THEMES_DIR_NAME = "themes"
 BACKUP_ROOT_NAME = "cursor-shuffle-backup"
 BACKUP_FORMAT = "cursor-shuffle-backup"
+
+# ``progress(percent, theme_id)``; raising from it cancels the operation.
+ProgressCallback = Callable[[int, str], None]
 
 # Backups are user-initiated and may legitimately be large, but restore must
 # never let a crafted archive fill the disk before validation finishes.
@@ -47,16 +52,6 @@ PORTABLE_SETTINGS_KEYS = {
     "per_role_avoid_last", "auto_cooldown_seconds", "pinned_roles",
     "active_role_assignments",
 }
-NON_PORTABLE_KEYS = {
-    "active_theme", "default_mode", "shuffle_bag", "role_bags", "last_random_at", "last_shuffle_theme_id",
-    "shuffle_click_counter", "per_role_last_assignments", "random_enabled",
-    "random_on_start", "random_included_initialized", "cursor_mappings",
-    "custom_cursor_base_id", "blz_guide_seen", "preview_click_hint_seen", "triggers_migrated",
-    "last_schedule_fired", "shuffle_mode", "shuffle_avoid_repeat",
-    "shuffle_recent_exclude", "shuffle_history", "shuffle_stats",
-}
-
-
 def sanitize_settings_for_backup(settings: dict) -> dict:
     portable = {key: settings[key] for key in PORTABLE_SETTINGS_KEYS if key in settings}
     if "pinned_roles" in portable:
@@ -73,7 +68,7 @@ def merge_restored_settings(current: dict, restored: dict) -> dict:
         if key in restored:
             current[key] = restored[key]
     current["pinned_roles"] = sanitize_pinned_roles(current.get("pinned_roles", {}))
-    current["shuffle_triggers"] = sanitize_triggers(current.get("shuffle_triggers", []))
+    store_triggers(current, current.get("shuffle_triggers", []))
     current["active_role_assignments"] = canonical_role_assignments(current.get("active_role_assignments", {}))
     return current
 
@@ -87,7 +82,7 @@ def _safe_member_name(name: str) -> str:
         or re.match(r"^[A-Za-z]:", normalized)
         or ".." in normalized.split("/")
     ):
-        raise ValueError(f"Unsafe path in archive: {name}")
+        raise ValueError(tr("err_backup_unsafe_path", name=name))
     return normalized.strip("/")
 
 
@@ -96,23 +91,27 @@ def _read_manifest(archive: zipfile.ZipFile) -> tuple[dict, str]:
         name for name in archive.namelist()
         if name.replace("\\", "/").strip("/").rsplit("/", 1)[-1] == BACKUP_MANIFEST_NAME
     ]
-    if len(manifests) != 1:
-        raise ValueError("Invalid backup: missing or ambiguous manifest")
+    if not manifests:
+        raise ValueError(tr("err_backup_no_manifest"))
+    if len(manifests) > 1:
+        raise ValueError(tr("err_backup_invalid"))
     manifest_name = _safe_member_name(manifests[0])
     try:
         manifest = json.loads(archive.read(manifests[0]).decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError("Invalid backup manifest") from exc
-    if not isinstance(manifest, dict) or manifest.get("format") != BACKUP_FORMAT or manifest.get("version") != MANIFEST_VERSION:
-        raise ValueError("Unsupported or invalid backup manifest")
+        raise ValueError(tr("err_backup_invalid")) from exc
+    if not isinstance(manifest, dict) or manifest.get("format") != BACKUP_FORMAT:
+        raise ValueError(tr("err_backup_invalid"))
+    if manifest.get("version") != MANIFEST_VERSION:
+        raise ValueError(tr("err_backup_unsupported", version=manifest.get("version")))
     root = manifest_name.rsplit("/", 1)[0] if "/" in manifest_name else ""
     if root not in ("", BACKUP_ROOT_NAME):
-        raise ValueError("Invalid backup root")
+        raise ValueError(tr("err_backup_invalid"))
     if not isinstance(manifest.get("settings", {}), dict) or not isinstance(manifest.get("links", []), list):
-        raise ValueError("Invalid backup settings or link metadata")
+        raise ValueError(tr("err_backup_invalid"))
     themes = manifest.get("themes")
     if not isinstance(themes, list) or not all(isinstance(item, str) and item and "/" not in item and item not in (".", "..") for item in themes):
-        raise ValueError("Invalid theme list in backup")
+        raise ValueError(tr("err_backup_invalid"))
     return manifest, root
 
 
@@ -151,18 +150,32 @@ def _validate_archive(archive: zipfile.ZipFile) -> tuple[dict, str]:
     for member in archive.infolist():
         name = _safe_member_name(member.filename)
         if expected_prefix and not name.startswith(expected_prefix):
-            raise ValueError("Backup member is outside its manifest root")
+            raise ValueError(tr("err_backup_invalid"))
         mode = member.external_attr >> 16
         if stat.S_ISLNK(mode):
             # Links are represented explicitly in the manifest, never as
             # platform-specific ZIP entries that extractors may follow.
-            raise ValueError("ZIP symlink entries are not accepted in backups")
+            raise ValueError(tr("err_backup_unsafe_symlink", name=name))
         if member.is_dir():
             continue
         relative = name[len(expected_prefix):] if expected_prefix else name
         if relative not in (BACKUP_MANIFEST_NAME, SETTINGS_NAME) and not relative.startswith(f"{THEMES_DIR_NAME}/"):
-            raise ValueError(f"Unexpected backup member: {name}")
+            raise ValueError(tr("err_backup_invalid"))
     return manifest, root
+
+
+@contextmanager
+def _open_backup(zip_path: Path) -> Iterator[zipfile.ZipFile]:
+    """Open a backup, reporting a damaged or non-ZIP file as an invalid one.
+
+    ``BadZipFile`` is neither OSError nor ValueError, so the window did not
+    catch it and showed nothing.
+    """
+    try:
+        with zipfile.ZipFile(zip_path) as archive:
+            yield archive
+    except (zipfile.BadZipFile, zlib.error) as exc:
+        raise ValueError(tr("err_backup_invalid")) from exc
 
 
 def _extract_regular_files(archive: zipfile.ZipFile, root_name: str, destination: Path) -> Path:
@@ -195,19 +208,16 @@ def _extract_regular_files(archive: zipfile.ZipFile, root_name: str, destination
 
 
 def _validate_theme_tree(theme_dir: Path) -> list[tuple[str, str]]:
-    if theme_dir.is_symlink() or not theme_dir.is_dir() or not (theme_dir / "index.theme").is_file():
-        raise ValueError(f"Invalid theme in backup: {theme_dir.name}")
-    if not load_theme_info(theme_dir):
-        raise ValueError(f"Invalid theme metadata: {theme_dir.name}")
+    if theme_dir.is_symlink() or not theme_dir.is_dir() or not load_theme_info(theme_dir):
+        raise ValueError(tr("err_theme_invalid", name=theme_dir.name))
     root = theme_dir.resolve()
     links: list[tuple[str, str]] = []
     for path in theme_dir.rglob("*"):
         if not path.is_symlink():
             continue
-        target = path.resolve(strict=True)
-        if not target.is_relative_to(root):
-            raise ValueError(f"Cursor symlink escapes theme: {path}")
-        links.append((path.relative_to(theme_dir).as_posix(), os.readlink(path)))
+        relative = path.relative_to(theme_dir).as_posix()
+        check_theme_link(path, root, f"{theme_dir.name}/{relative}")
+        links.append((relative, os.readlink(path)))
     return links
 
 
@@ -252,6 +262,7 @@ def create_backup(
     *,
     active_theme: str = "",
     app_version: str = APP_VERSION,
+    progress: ProgressCallback | None = None,
 ) -> dict:
     """Create a backup and return its manifest; raise on invalid input."""
     icons_root = Path(icons_root)
@@ -273,7 +284,10 @@ def create_backup(
     try:
         with zipfile.ZipFile(temporary_output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
             if icons_root.is_dir():
-                for theme_dir in sorted(icons_root.iterdir(), key=lambda path: path.name.lower()):
+                theme_dirs = sorted(icons_root.iterdir(), key=lambda path: path.name.lower())
+                for index, theme_dir in enumerate(theme_dirs):
+                    if progress is not None:
+                        progress(10 + 85 * index // len(theme_dirs), theme_dir.name)
                     if theme_dir.is_symlink() or not theme_dir.is_dir() or theme_dir.name.startswith("CursorShuffle-"):
                         continue
                     if not load_theme_info(theme_dir):
@@ -303,7 +317,7 @@ def create_backup(
 
 
 def inspect_backup(zip_path: Path) -> dict:
-    with zipfile.ZipFile(zip_path) as archive:
+    with _open_backup(zip_path) as archive:
         manifest, _root = _validate_archive(archive)
     return manifest
 
@@ -314,13 +328,14 @@ def restore_backup(
     *,
     settings: dict | None = None,
     safety_backup_dir: Path | None = None,
+    progress: ProgressCallback | None = None,
 ) -> dict:
     """Validate and restore all themes before merging portable settings."""
     icons_root = Path(icons_root)
     target_settings = default_settings() if settings is None else settings
     with tempfile.TemporaryDirectory(prefix="cursor-shuffle-restore-") as tmp:
         tmp_path = Path(tmp)
-        with zipfile.ZipFile(zip_path) as archive:
+        with _open_backup(zip_path) as archive:
             manifest, root_name = _validate_archive(archive)
             backup_root = _extract_regular_files(archive, root_name, tmp_path)
 
@@ -333,18 +348,18 @@ def restore_backup(
         # Materialise validated links after all regular files exist.
         for link in manifest.get("links", []):
             if not isinstance(link, dict) or set(link) != {"theme", "path", "target"}:
-                raise ValueError("Invalid symlink metadata")
+                raise ValueError(tr("err_backup_invalid"))
             theme_id, relative, target_name = link["theme"], link["path"], link["target"]
             if theme_id not in restored_themes or not all(isinstance(value, str) for value in link.values()):
-                raise ValueError("Invalid symlink metadata")
+                raise ValueError(tr("err_backup_invalid"))
             relative_path = Path(_safe_member_name(relative))
             theme_dir = themes_dir / theme_id
             link_path = theme_dir / relative_path
             target_path = (link_path.parent / target_name).resolve()
             if not link_path.parent.is_relative_to(theme_dir) or not target_path.is_relative_to(theme_dir.resolve()) or not target_path.exists():
-                raise ValueError("Unsafe symlink in backup")
+                raise ValueError(tr("err_backup_unsafe_symlink", name=relative))
             if link_path.exists() or link_path.is_symlink():
-                raise ValueError("Duplicate symlink in backup")
+                raise ValueError(tr("err_backup_invalid"))
             try:
                 os.symlink(target_name, link_path)
             except (OSError, NotImplementedError):
@@ -359,7 +374,10 @@ def restore_backup(
         moved: list[tuple[Path, Path]] = []
         installed: list[Path] = []
         try:
-            for theme_id in restored_themes:
+            for index, theme_id in enumerate(restored_themes):
+                # Inside the try block: a cancel here rolls back like any error.
+                if progress is not None:
+                    progress(100 * index // len(restored_themes), theme_id)
                 source = themes_dir / theme_id
                 target = icons_root / theme_id
                 if target.exists() or target.is_symlink():
@@ -390,46 +408,7 @@ def restore_backup(
         }
 
 
-def collect_user_themes() -> list[dict[str, Any]]:
-    themes: list[dict[str, Any]] = []
-    for base in get_user_theme_dirs():
-        if not base.is_dir():
-            continue
-        for theme_dir in base.iterdir():
-            if theme_dir.is_symlink() or not theme_dir.is_dir() or theme_dir.name.startswith("CursorShuffle-"):
-                continue
-            info = load_theme_info(theme_dir)
-            if info:
-                _validate_theme_tree(theme_dir)
-                themes.append(info)
-    return themes
-
-
-def create_backup_zip(output_path: Path) -> tuple[bool, str]:
-    """Compatibility wrapper using the current user's themes/settings."""
-    try:
-        settings = load_settings_file()
-        base = get_user_theme_dirs()[0]
-        manifest = create_backup(base, settings, Path(output_path), active_theme=settings.get("active_theme", ""))
-        return True, f"Backup created: {output_path} ({len(manifest['themes'])} themes)"
-    except Exception as exc:
-        return False, f"Backup failed: {exc}"
-
-
-def restore_from_backup(zip_path: Path) -> tuple[bool, str]:
-    """Compatibility wrapper restoring into the current user's theme dir."""
-    try:
-        settings = load_settings_file()
-        result = restore_backup(Path(zip_path), get_user_theme_dirs()[0], settings=settings)
-        save_settings_file(settings)
-        return True, f"Restored {len(result['restored_themes'])} themes and settings from backup"
-    except Exception as exc:
-        return False, f"Restore failed: {exc}"
-
-
-# Re-exported for callers that imported these helpers from backup.py.
 __all__ = [
-    "create_backup", "create_backup_zip", "inspect_backup", "restore_backup",
-    "restore_from_backup", "load_settings_file", "save_settings_file",
+    "create_backup", "inspect_backup", "restore_backup",
     "sanitize_settings_for_backup", "merge_restored_settings",
 ]

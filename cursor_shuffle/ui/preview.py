@@ -33,13 +33,12 @@ from PySide6.QtWidgets import (
 
 from ..i18n import Translator
 from ..xcursor import (
-    get_cached_xcursor_images,
     resolve_theme_inheritance_chain,
 )
 from . import tokens
-from .deps import dep, is_windows
+from .deps import dep
 from .icons import pixmap as svg_pixmap
-from .widgets import ButtonFeedbackController, make_icon_button, make_pill, refresh_button_icon
+from .widgets import ButtonFeedbackController, make_icon_button, refresh_button_icon
 from .workers import _PreviewDecodeSignals, _PreviewDecodeTask
 
 CURSOR_FRIENDLY_NAMES: dict[str, str] = {
@@ -199,7 +198,6 @@ class CheckerboardCanvas(QLabel):
         self._pixmap: QPixmap | None = None
         self._xhot = 0
         self._yhot = 0
-        self._light_bg = False
         self._bg_mode = "dark"
         self._hovering = False
         self._preview_active = False
@@ -207,15 +205,9 @@ class CheckerboardCanvas(QLabel):
         self._zoom = 1
 
     # --- State setters ----------------------------------------------------
-    def set_light_background(self, light: bool) -> None:
-        self._bg_mode = "light" if light else "dark"
-        self._light_bg = bool(light)
-        self.update()
-
     def set_background_mode(self, mode: str) -> None:
         """``"dark"``, ``"light"`` or ``"checker"`` (higher-contrast checker)."""
         self._bg_mode = mode if mode in ("dark", "light", "checker") else "dark"
-        self._light_bg = self._bg_mode == "light"
         self.update()
 
     def set_zoom(self, zoom: int) -> None:
@@ -643,11 +635,6 @@ class CursorPreviewWidget(QFrame):
         """Legacy alias used by retranslation/tests."""
         self._refresh_icon_buttons()
 
-    def _toggle_bg(self, light_checked: bool) -> None:
-        """Legacy entry point: flip every canvas to the light/dark background."""
-        for canvas, _label in self._tiles:
-            canvas.set_light_background(light_checked)
-
     def retranslate_ui(self) -> None:
         """Refresh preview controls and labels without rebuilding decoded frames."""
         self.title_lbl.setText(self.i18n.tr("preview_title"))
@@ -789,9 +776,7 @@ class CursorPreviewWidget(QFrame):
         preferred = [name for name in ESSENTIAL_CURSOR_NAMES if name in self._cursor_files]
         rest = [
             name for name in names
-            if name not in preferred
-            and CURSOR_FRIENDLY_NAMES.get(name)
-            and name in CURSOR_FRIENDLY_NAMES
+            if name not in preferred and name in CURSOR_FRIENDLY_NAMES
         ]
         return preferred + rest
 
@@ -1413,8 +1398,4 @@ __all__ = [
     "CheckerboardCanvas",
     "CursorPreviewWidget",
     "ESSENTIAL_CURSOR_NAMES",
-    "QSize",
-    "is_windows",
-    "make_pill",
-    "get_cached_xcursor_images",
 ]

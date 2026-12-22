@@ -17,21 +17,6 @@ MONO_FONT_STACK = '"JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Cons
 SERIF_FONT_STACK = '"Playfair Display", Georgia, "Songti SC", serif'
 
 
-def _badge(name: str, bg: str, border: str, fg: str) -> str:
-    return (
-        f"QLabel#{name} {{\n"
-        f"    background-color: {bg};\n"
-        f"    border: 1px solid {border};\n"
-        f"    border-radius: 6px;\n"
-        f"    padding: 1px 6px;\n"
-        f"    color: {fg};\n"
-        f"    font-size: 10px;\n"
-        f"    font-weight: 700;\n"
-        f"    letter-spacing: 0.4px;\n"
-        f"}}\n"
-    )
-
-
 def build_stylesheet(mode: object = "dark") -> str:
     """Return the complete stylesheet for the requested appearance."""
     p: Palette = palette(normalize_mode(mode))
@@ -47,8 +32,6 @@ def _BUILD(p: Palette) -> str:  # noqa: N802 - builder kept private-ish by conve
 QMainWindow, QWidget {{
     background-color: {p.bg_app};
     color: {p.text};
-    font-family: {SANS_FONT_STACK};
-    font-size: 13px;
 }}
 QDialog {{
     background-color: {p.bg_app};
@@ -101,7 +84,7 @@ QFrame#headerBar {{
 QFrame#headerBar QLabel {{
     background-color: transparent;
 }}
-QLabel#appTitle, QLabel#headerTitle {{
+QLabel#headerTitle {{
     font-size: 15px;
     font-weight: 700;
     color: {p.text};
@@ -339,12 +322,6 @@ QLabel#positionPill {{
     font-weight: 600;
 }}
 """)
-    add(_badge("tagActive", p.badge_active_bg, p.badge_active_border, p.badge_active_fg))
-    add(_badge("tagMixed", p.badge_mixed_bg, p.badge_mixed_border, p.badge_mixed_fg))
-    add(_badge("tagPool", p.badge_pool_bg, p.badge_pool_border, p.badge_pool_fg))
-    add(_badge("tagMissing", p.badge_missing_bg, p.badge_missing_border, p.badge_missing_fg))
-    add(_badge("tagIncomplete", p.badge_incomplete_bg, p.badge_incomplete_border, p.badge_incomplete_fg))
-    add(_badge("tagNeutral", p.badge_neutral_bg, p.badge_neutral_border, p.badge_neutral_fg))
 
     # --- Cards & panels ---------------------------------------------------
     add(f"""
@@ -1017,12 +994,21 @@ LIGHT_STYLESHEET = build_stylesheet("light")
 CORPORATE_STYLESHEET = build_stylesheet("corporate")
 RETRO_STYLESHEET = build_stylesheet("retro")
 CURSOR_SHUFFLE_STYLESHEET = DARK_STYLESHEET
-# Compatibility alias; compact spacing now comes from layout margins.
-COMPACT_CURSOR_SHUFFLE_STYLESHEET = DARK_STYLESHEET
 
 
-def stylesheet_for(mode: object) -> str:
-    return build_stylesheet(normalize_mode(mode))
+def _set_app_font(app) -> None:
+    """Set the UI font on the app instead of in a ``QWidget`` rule.
+
+    It is the same in every appearance, and a rule matching every widget
+    makes each restyle apply and propagate it widget by widget.
+    """
+    from PySide6.QtGui import QFont
+
+    font = QFont(app.font())
+    font.setFamilies([name.strip().strip('"') for name in SANS_FONT_STACK.split(",")])
+    font.setPixelSize(13)
+    if app.font() != font:
+        app.setFont(font)
 
 
 def _set_app_sheet(app, resolved: str) -> None:
@@ -1034,6 +1020,7 @@ def _set_app_sheet(app, resolved: str) -> None:
     """
     if app is None:
         return
+    _set_app_font(app)
     sheet = build_stylesheet(resolved)
     if app.styleSheet() != sheet:
         app.setStyleSheet(sheet)

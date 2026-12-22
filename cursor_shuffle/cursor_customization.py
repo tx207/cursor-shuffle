@@ -9,10 +9,11 @@ import shutil
 import tempfile
 import uuid
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from .archive_safe import validate_internal_symlinks
-from .randomizer import CANONICAL_ROLES, get_config_dir, is_mixed_theme
+from .i18n import tr
+from .randomizer import CANONICAL_ROLES, is_generated_theme, is_mixed_theme
 from .windows_cursor import SYMLINK_ALIASES
 from .xcursor import (
     PREVIEW_THEME_PREFIX,
@@ -21,28 +22,6 @@ from .xcursor import (
     resolve_theme_inheritance_chain,
     scan_themes,
 )
-
-
-def _get_originals_dir() -> Path:
-    return get_config_dir() / "cursor-originals"
-
-
-def _theme_hash(theme_id: str) -> str:
-    return hashlib.sha256(theme_id.encode("utf-8")).hexdigest()[:16]
-
-
-def _backup_original_cursor(theme_id: str, role: str, cursor_data: bytes) -> None:
-    backup_dir = _get_originals_dir() / _theme_hash(theme_id)
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    (backup_dir / role).write_bytes(cursor_data)
-
-
-def _get_backup_cursor(theme_id: str, role: str) -> bytes | None:
-    backup_file = _get_originals_dir() / _theme_hash(theme_id) / role
-    try:
-        return backup_file.read_bytes()
-    except OSError:
-        return None
 
 
 def _themes_by_id(themes: Mapping[str, Path] | Mapping[str, dict[str, Any]] | None = None) -> dict[str, Path]:
@@ -63,7 +42,8 @@ def _copy_cursor(source: Path, destination: Path) -> None:
         target = source.resolve(strict=True)
         source_root = source.parent.parent.resolve()
         if not target.is_relative_to(source_root):
-            raise ValueError(f"Cursor symlink escapes theme: {source}")
+            name = f"{source_root.name}/{source.name}"
+            raise ValueError(tr("err_symlink_escape", name=name, target=target))
         # Materialise the target so the generated theme never depends on an
         # absolute link or another source theme.
         shutil.copy2(target, destination)
@@ -78,6 +58,16 @@ def _link_or_copy(anchor: Path, link: Path) -> None:
         os.symlink(anchor.name, link)
     except (OSError, NotImplementedError):
         shutil.copy2(anchor, link)
+
+
+def mixed_theme_sources(themes: Iterable[dict], assignments: Mapping[str, str]) -> dict[str, Path]:
+    """Folders of the real packs ``assignments`` draws from (never generated ones)."""
+    wanted = set(assignments.values())
+    return {
+        theme["id"]: Path(theme["path"])
+        for theme in themes
+        if theme["id"] in wanted and theme.get("path") and not is_generated_theme(theme)
+    }
 
 
 def generate_mixed_cursor_theme(
@@ -108,12 +98,7 @@ def generate_mixed_cursor_theme(
             themes[base_id] = candidate
 
     if base_id not in themes:
-        # Explicit path mappings are also accepted for callers/tests that do
-        # not install themes in a system directory.
-        if isinstance(base_theme_id, Mapping):
-            themes = _themes_by_id(base_theme_id)
-        if base_id not in themes:
-            raise ValueError(f"Base theme not found: {base_id}")
+        raise ValueError(tr("err_theme_not_found", name=base_id))
 
     assignments = {role: source for role, source in role_assignments.items() if role in CANONICAL_ROLES}
     for source_id in assignments.values():
@@ -121,7 +106,7 @@ def generate_mixed_cursor_theme(
         if source_id not in themes and load_theme_info(candidate, include_missing=False):
             themes[source_id] = candidate
         if source_id not in themes:
-            raise ValueError(f"Source theme not found: {source_id}")
+            raise ValueError(tr("err_theme_not_found", name=source_id))
 
     canonical = {role: assignments.get(role, base_id) for role in CANONICAL_ROLES}
     payload = json.dumps({"base": base_id, "roles": canonical}, sort_keys=True, separators=(",", ":"))
@@ -132,7 +117,7 @@ def generate_mixed_cursor_theme(
     theme_path = output_root / theme_id
     if theme_path.exists():
         if not load_theme_info(theme_path, include_missing=False):
-            raise ValueError(f"Invalid existing generated theme: {theme_path}")
+            raise ValueError(tr("err_theme_invalid", name=theme_path))
         return theme_id, theme_path
 
     staging = Path(tempfile.mkdtemp(prefix=f".{theme_id}-", dir=output_root))
@@ -147,7 +132,7 @@ def generate_mixed_cursor_theme(
             if source is None:
                 source = find_cursor_file(themes[base_id], "default") or find_cursor_file(themes[source_id], "default")
             if source is None:
-                raise ValueError(f"No cursor available for role {role}")
+                raise ValueError(tr("err_theme_no_role", name=source_id, role=role))
             suffix = source.suffix.lower() if source.suffix.lower() in (".cur", ".ani") else ""
             _copy_cursor(source, cursors_dir / f"{role}{suffix}")
 
@@ -232,7 +217,7 @@ def create_preview_cursor_theme(
     """
     source_cursor = Path(source_cursor)
     if not source_cursor.is_file():
-        raise ValueError(f"Cursor file not found: {source_cursor}")
+        raise ValueError(tr("import_source_missing", path=source_cursor))
     output_root = Path(output_root)
     digest = hashlib.sha256(
         json.dumps(
@@ -366,69 +351,6 @@ def cleanup_stale_mixed_cursor_themes(output_root: Path, keep_path: Path) -> lis
     return removed
 
 
-def apply_cursor_mapping(theme_id: str, mappings: dict[str, str], base_theme_dir: Path) -> Path:
-    """Create a customized copy, remapping canonical roles from one theme."""
-    base_theme_dir = Path(base_theme_dir)
-    if not load_theme_info(base_theme_dir, include_missing=False):
-        raise ValueError(f"Invalid theme: {base_theme_dir}")
-    normalized = {role: source for role, source in mappings.items() if role in CANONICAL_ROLES and role != source}
-    digest = hashlib.sha256(
-        json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()[:12]
-    custom_dir = base_theme_dir.parent / f"CursorShuffle-{theme_id}-{digest}"
-    if custom_dir.exists():
-        return custom_dir
-    staging = Path(tempfile.mkdtemp(prefix=".cursor-shuffle-custom-", dir=base_theme_dir.parent))
-    try:
-        shutil.copytree(base_theme_dir, staging, symlinks=True, dirs_exist_ok=True)
-        cursors_dir = staging / "cursors"
-        for target_role, source_role in mappings.items():
-            if target_role not in CANONICAL_ROLES or target_role == source_role:
-                continue
-            source_file = find_cursor_file(base_theme_dir, source_role)
-            if source_file is None:
-                continue
-            source_suffix = source_file.suffix.lower() if source_file.suffix.lower() in (".cur", ".ani") else ""
-            target_file = next(
-                (cursors_dir / f"{target_role}{suffix}" for suffix in ("", ".cur", ".ani") if (cursors_dir / f"{target_role}{suffix}").exists() or (cursors_dir / f"{target_role}{suffix}").is_symlink()),
-                cursors_dir / f"{target_role}{source_suffix}",
-            )
-            if (target_file.exists() or target_file.is_symlink()) and _get_backup_cursor(theme_id, target_role) is None:
-                if not target_file.is_symlink():
-                    _backup_original_cursor(theme_id, target_role, target_file.read_bytes())
-            if target_file.is_symlink() or target_file.exists():
-                target_file.unlink()
-            _copy_cursor(source_file, target_file)
-        index_file = staging / "index.theme"
-        content = index_file.read_text(encoding="utf-8")
-        lines = [f"Name={theme_id} (Customized)" if line.lower().startswith("name=") else line for line in content.splitlines()]
-        if "X-CursorShuffle-Customized=true" not in lines:
-            lines.append("X-CursorShuffle-Customized=true")
-        index_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        os.replace(staging, custom_dir)
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
-    return custom_dir
-
-
-def restore_original_cursors(theme_id: str, theme_dir: Path) -> None:
-    """Restore saved role payloads and remove that theme's backup."""
-    cursors_dir = Path(theme_dir) / "cursors"
-    if not cursors_dir.is_dir():
-        return
-    for role in CANONICAL_ROLES:
-        backup = _get_backup_cursor(theme_id, role)
-        if backup is None:
-            continue
-        candidates = [cursors_dir / role, cursors_dir / f"{role}.cur", cursors_dir / f"{role}.ani"]
-        target = next((path for path in candidates if path.exists() or path.is_symlink()), candidates[0])
-        if target.is_symlink() or target.exists():
-            target.unlink()
-        target.write_bytes(backup)
-    shutil.rmtree(_get_originals_dir() / _theme_hash(theme_id), ignore_errors=True)
-
-
 # --- Release-UI compatibility: app-managed custom theme generation ---
 _MARKER_NAME = ".cursor-shuffle-custom-theme.json"
 _LEGACY_MARKER_NAME = ".cursorpack-manager-custom-theme.json"
@@ -451,7 +373,7 @@ def collect_cursor_files(theme_path: Path) -> dict[str, tuple[Path, str]]:
                 continue
             resolved = path.resolve(strict=True)
             if not resolved.is_relative_to(theme_dir.resolve()):
-                raise ValueError(f"Cursor file escapes its theme directory: {path}")
+                raise ValueError(tr("err_symlink_escape", name=f"{theme_dir.name}/{path.name}", target=resolved))
             cursor_files.setdefault(path.name, (resolved, theme_dir.name))
     return cursor_files
 
@@ -466,12 +388,12 @@ def _backup_original_default(
         None,
     )
     if source is None:
-        raise ValueError(f"No default cursor exists in theme {theme_id}.")
+        raise ValueError(tr("err_theme_no_role", name=theme_id, role="default"))
 
     backup_dir = backup_root / hashlib.sha256(theme_id.encode()).hexdigest()[:16]
     backup = backup_dir / "default"
     if backup.is_symlink():
-        raise ValueError(f"Refusing to overwrite symlink: {backup}")
+        raise ValueError(tr("err_overwrite_refused", path=backup))
     if backup.exists():
         return
 
@@ -503,11 +425,11 @@ def generate_custom_cursor_theme(
         or Path(theme_id).name != theme_id
         or any(char in theme_id for char in "\r\n;,[]")
     ):
-        raise ValueError(f"Invalid cursor theme ID: {theme_id!r}")
+        raise ValueError(tr("err_theme_invalid", name=repr(theme_id)))
 
     cursor_files = collect_cursor_files(theme_path)
     if not cursor_files:
-        raise ValueError(f"No cursor files found in theme {theme_id}.")
+        raise ValueError(tr("err_theme_invalid", name=theme_id))
     for target, source in mappings.items():
         if target not in cursor_files or source not in cursor_files:
             raise ValueError(f"Unknown cursor mapping: {target!r} -> {source!r}")
@@ -518,23 +440,23 @@ def generate_custom_cursor_theme(
     destination = themes_root / custom_id
     themes_root.mkdir(parents=True, exist_ok=True)
     if destination.is_symlink():
-        raise ValueError(f"Refusing to replace symlink: {destination}")
+        raise ValueError(tr("err_overwrite_refused", path=destination))
     marker = destination / _MARKER_NAME
     if not marker.is_file() and (destination / _LEGACY_MARKER_NAME).is_file():
         marker = destination / _LEGACY_MARKER_NAME
     if destination.exists() and not marker.is_file():
-        raise FileExistsError(f"Refusing to overwrite an unmanaged theme: {destination}")
+        raise FileExistsError(tr("err_overwrite_refused", path=destination))
     if marker.is_file():
         try:
             metadata = json.loads(marker.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
-            raise ValueError(f"Invalid custom theme marker: {marker}") from exc
+            raise ValueError(tr("err_theme_invalid", name=marker)) from exc
         if (
             not isinstance(metadata, dict)
             or metadata.get("version") not in (1, 2)
             or metadata.get("base_theme_id") != theme_id
         ):
-            raise ValueError(f"Custom theme ID collision: {destination}")
+            raise ValueError(tr("err_overwrite_refused", path=destination))
 
     staging = Path(tempfile.mkdtemp(prefix=f".{custom_id}-", dir=themes_root))
     backup_path: Path | None = None

@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import io
 import os
+import sys
 import tempfile
 import time
 import unittest
 from contextlib import redirect_stdout
 from threading import Event
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
@@ -136,6 +138,9 @@ class LinuxDefaultResetTests(unittest.TestCase):
 
 
 class _FakeRegistryKey:
+    def __init__(self, access: int) -> None:
+        self.access = access
+
     def __enter__(self):
         return self
 
@@ -145,15 +150,20 @@ class _FakeRegistryKey:
 
 class _FakeWinreg:
     HKEY_CURRENT_USER = object()
+    KEY_READ = 0x20019
+    KEY_SET_VALUE = 0x0002
 
     def __init__(self, values: set[str]) -> None:
         self.values = values
         self.deleted: list[str] = []
 
-    def OpenKey(self, _root, _path):
-        return _FakeRegistryKey()
+    def OpenKey(self, _root, _path, _reserved=0, access=KEY_READ):
+        return _FakeRegistryKey(access)
 
-    def DeleteValue(self, _key, name: str) -> None:
+    def DeleteValue(self, key, name: str) -> None:
+        # Windows refuses to delete through a handle without write access.
+        if not key.access & self.KEY_SET_VALUE:
+            raise PermissionError(5, "Access is denied")
         if name not in self.values:
             raise FileNotFoundError(name)
         self.values.remove(name)
@@ -178,6 +188,51 @@ class WindowsDefaultResetTests(unittest.TestCase):
         for value_name in CANONICAL_TO_WIN.values():
             self.assertIn(value_name, fake.deleted)
         refresh.assert_called_once_with()
+
+
+class WindowsIdleTimeTests(unittest.TestCase):
+    def test_idle_time_reads_the_kernel_tick_and_survives_wraparound(self) -> None:
+        def last_input(pointer) -> int:
+            pointer._obj.dwTime = 0xFFFFFFFF - 999  # 1 s before the counter wrapped
+            return 1
+
+        windll = SimpleNamespace(
+            user32=SimpleNamespace(GetLastInputInfo=Mock(side_effect=last_input)),
+            kernel32=SimpleNamespace(GetTickCount=Mock(return_value=4000)),
+        )
+        with patch.object(windows_platform.ctypes, "windll", windll, create=True):
+            seconds = WindowsBackend.__new__(WindowsBackend).idle_seconds()
+        self.assertEqual(seconds, 5.0)
+
+
+@unittest.skipUnless(sys.platform == "win32", "needs the real Win32 API")
+class RealWindowsTests(unittest.TestCase):
+    """The same calls against real Windows; the registry part uses a throwaway key."""
+
+    KEY = r"Software\cursor-shuffle-tests"
+
+    def test_reset_removes_the_scheme_values(self) -> None:
+        import winreg
+
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, self.KEY) as key:
+            for name in ("Arrow", "", "Unrelated"):
+                winreg.SetValueEx(key, name, 0, winreg.REG_SZ, "x")
+        self.addCleanup(winreg.DeleteKey, winreg.HKEY_CURRENT_USER, self.KEY)
+        with (
+            patch.object(windows_platform, "CURSOR_REGISTRY_KEY", self.KEY),
+            patch.object(WindowsBackend, "_refresh_cursors"),
+        ):
+            ok, errors = WindowsBackend.__new__(WindowsBackend).reset_to_default()
+        self.assertEqual(errors, [])
+        self.assertTrue(ok)
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.KEY) as key:
+            names = [winreg.EnumValue(key, i)[0] for i in range(winreg.QueryInfoKey(key)[1])]
+        self.assertEqual(names, ["Unrelated"])
+
+    def test_idle_time_is_available(self) -> None:
+        seconds = WindowsBackend.__new__(WindowsBackend).idle_seconds()
+        self.assertIsNotNone(seconds)
+        self.assertGreaterEqual(seconds, 0.0)
 
 
 class DefaultCursorUiTests(unittest.TestCase):

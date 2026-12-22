@@ -52,14 +52,11 @@ SPI_SETCURSORS = 0x0057
 SPIF_UPDATEINIFILE = 0x01
 SPIF_SENDCHANGE = 0x02
 
-# Global hotkey
-WM_HOTKEY = 0x0312
+# Hotkey modifiers
 MOD_CONTROL = 0x0002
 MOD_ALT = 0x0001
 MOD_SHIFT = 0x0004
 MOD_WIN = 0x0008
-
-VK_R = 0x52
 
 # Idle detection
 class LASTINPUTINFO(ctypes.Structure):
@@ -105,10 +102,6 @@ class WindowsBackend(PlatformBackend):
     IPC_SERVER_NAME = f"cursor-shuffle-{getpass.getuser()}"
 
     def __init__(self) -> None:
-        # Kept for API compatibility with the Linux backend; no hotkey is
-        # registered until a native WM_HOTKEY handler exists.
-        self._hotkey_id = 1
-        self._hotkey_registered = False
         self._theme_dir = self._get_theme_dir()
         self._theme_dir.mkdir(parents=True, exist_ok=True)
 
@@ -127,13 +120,6 @@ class WindowsBackend(PlatformBackend):
         """Get the path to a theme's cursor files."""
         return self._theme_dir / theme_id
 
-    def _get_settings_dir(self) -> Path:
-        """Return the settings directory (%APPDATA%)."""
-        appdata = os.environ.get("APPDATA")
-        if not appdata:
-            appdata = str(Path.home() / "AppData" / "Roaming")
-        return Path(appdata) / "cursor-shuffle"
-
     # -----------------------------------------------------------------------
     # Theme Application (Registry)
     # -----------------------------------------------------------------------
@@ -145,7 +131,7 @@ class WindowsBackend(PlatformBackend):
             return False, ["Windows Registry is unavailable on this platform"]
         theme_path = self._get_theme_path(theme_id)
         if theme_path.is_symlink() or not theme_path.is_dir():
-            return False, [f"Theme directory not found: {theme_path}"]
+            return False, [tr("err_theme_not_found", name=theme_path)]
 
         # Imported themes live in cursors/ and may mix .cur and .ani files.
         # Use the same inheritance/alias resolver as scan and preview.
@@ -158,7 +144,7 @@ class WindowsBackend(PlatformBackend):
                 resolved[role] = cursor.resolve()
         default_cursor = resolved.get("default") or next(iter(resolved.values()), None)
         if default_cursor is None:
-            return False, [f"No native cursor files found in theme: {theme_id}"]
+            return False, [tr("err_win_no_cursor_files", name=theme_id)]
 
         try:
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, CURSOR_REGISTRY_KEY) as key:
@@ -172,7 +158,7 @@ class WindowsBackend(PlatformBackend):
             self._refresh_cursors()
             return True, errors
         except OSError as exc:
-            return False, [f"Registry write failed: {exc}"]
+            return False, [tr("err_win_registry", error=exc)]
 
     def reset_to_default(self, size: int = 24) -> tuple[bool, list[str]]:
         """Remove the cursor scheme values written by ``apply_theme``."""
@@ -180,18 +166,21 @@ class WindowsBackend(PlatformBackend):
             return False, ["Windows Registry is unavailable on this platform"]
         errors: list[str] = []
         try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, CURSOR_REGISTRY_KEY) as key:
+            # OpenKey() grants read access only unless asked for more.
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER, CURSOR_REGISTRY_KEY, 0, winreg.KEY_SET_VALUE
+            ) as key:
                 for value_name in (*CANONICAL_TO_WIN.values(), "", "Scheme Source"):
                     try:
                         winreg.DeleteValue(key, value_name)
                     except FileNotFoundError:
                         pass
                     except OSError as exc:
-                        errors.append(f"Registry reset {value_name or '(default)'}: {exc}")
+                        errors.append(tr("err_win_registry", error=f"{value_name or '(default)'}: {exc}"))
         except FileNotFoundError:
             pass
         except OSError as exc:
-            errors.append(f"Registry reset failed: {exc}")
+            errors.append(tr("err_win_registry", error=exc))
         self._refresh_cursors()
         return not errors, errors
 
@@ -434,19 +423,12 @@ if (Test-Path $shortcutPath) {{ Remove-Item $shortcutPath }}
             user32 = ctypes.windll.user32
             user32.GetLastInputInfo.argtypes = [ctypes.POINTER(LASTINPUTINFO)]
             user32.GetLastInputInfo.restype = ctypes.wintypes.BOOL
-            get_tick_count64 = getattr(user32, "GetTickCount64", None)
-            if get_tick_count64:
-                get_tick_count64.restype = ctypes.c_uint64
-                tick_count = get_tick_count64()
-            else:
-                user32.GetTickCount.restype = ctypes.wintypes.DWORD
-                tick_count = user32.GetTickCount()
+            kernel32 = ctypes.windll.kernel32
+            kernel32.GetTickCount.restype = ctypes.wintypes.DWORD
             if user32.GetLastInputInfo(ctypes.byref(lii)):
-                idle_ms = tick_count - lii.dwTime
-                # Handle potential wraparound (shouldn't happen with GetTickCount64)
-                if idle_ms < 0:
-                    idle_ms = 0
-                return max(0.0, idle_ms / 1000.0)
+                # dwTime is a 32-bit tick that wraps every 49.7 days, so it is
+                # compared with the 32-bit counter, modulo 2**32.
+                return ((kernel32.GetTickCount() - lii.dwTime) & 0xFFFFFFFF) / 1000.0
         except Exception:
             pass
         return None

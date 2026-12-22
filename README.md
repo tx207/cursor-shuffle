@@ -99,13 +99,13 @@ Automation separates **when** a switch happens from **what** changes:
 | **On startup** | `startup` | Rotates once after launch | Delay (`0–60 s`) |
 | **Scheduled times** | `schedule` | Rotates at specific clock times | `HH:MM` list (e.g. `08:00,18:00`) |
 | **Per cursor function** | `per_role` | Mixes individual roles across enabled packs | Eligible share (`10–100%`), avoid previous source |
-| **When idle** | `idle` | Rotates after *N* minutes of inactivity | Idle threshold (`1–480 min`) |
+| **When idle** | `idle` | Rotates once after *N* minutes of inactivity (on Linux: GNOME, or X11 with `xprintidle`) | Idle threshold (`1–480 min`) |
 
 > **Wayland note:** Wayland blocks global mouse-click monitoring, so `clicks` counts *shuffle requests* (button, hotkey, or CLI) to keep behavior identical on Wayland and X11.
 
 ### Live Previews, Backups & Localization
 - **Async live previews** with animation playback, hotspot overlay, and LRU caching.
-- **Click-driven cursor preview:** a single click applies one application-wide override cursor (animated frames keep playing) and, on Linux, a temporary desktop theme so the pointer changes outside the window too. One more click, Esc, closing the window, or quitting puts the previous cursor theme back — the throwaway theme lives in `~/.local/share/icons/CursorShufflePreview-*`, never appears in the library, and is cleaned up on the next launch if a crash ever leaves it behind.
+- **Click-driven cursor preview:** a single click applies one application-wide override cursor (animated frames keep playing) and, on Linux (except niri and COSMIC), a temporary desktop theme so the pointer changes outside the window too. One more click, Esc, closing the window, or quitting puts the previous cursor theme back — the throwaway theme lives in `~/.local/share/icons/CursorShufflePreview-*`, never appears in the library, and is cleaned up on the next launch if a crash ever leaves it behind.
 - **Portable ZIP backup & restore** storing a manifest, imported themes, and settings. *(Backups preserve each OS's stored format and do not convert between Windows and Linux.)*
 - **Bilingual UI:** Full English (`en`) and Vietnamese (`vi`) translations.
 - **Dark / Light / Corporate / Retro appearance:** Switch between the dark, light, Corporate Clean and Retro Vintage interfaces with the icon group in the header or at the top of the **Automation** page. Corporate Clean is a restrained business look — corporate blue (`#1e40af`) on a pale slate ground (`#f8fafc`) with white cards, 12px card radii and an Action Blue (`#3b82f6`) focus border, plus emulated elevation: animated card/button shadows, a 2px hover lift (active press scales primary buttons to 98%) and an offset focus ring. Retro Vintage is sepia (`#8b4513`) on cream paper (`#f5e6d3`) with 2px brown borders, 4px radii, serif headings and no motion at all — nothing lifts, scales or transitions quickly. Choose **System default** to follow the OS colour scheme; the choice is saved with your settings and included in backups.
@@ -128,13 +128,15 @@ chmod +x /path/to/Cursor_Shuffle-<version>-x86_64.AppImage
 
 The first launch registers a `.desktop` entry under `~/.local/share/applications` so it appears in your app launcher.
 
+Releases after v1.1.1 need glibc 2.35 or newer (Debian 12, Ubuntu 22.04, Linux Mint 21, Fedora 36 and later). On Enterprise Linux 9, run from source.
+
 ### Run from Source
 
 ```bash
 # Linux
 git clone [https://github.com/tx207/cursor-shuffle.git](https://github.com/tx207/cursor-shuffle.git)
 cd cursor-shuffle
-./run.sh    # creates .venv, installs PySide6, and launches the app
+./run.sh    # creates .venv, installs PySide6, and launches the app (Python 3.10+)
 ```
 
 ```powershell
@@ -169,12 +171,26 @@ Cursor Shuffle does **not** include any cursor themes. Bring your own compatible
 
 | Capability | Linux | Windows |
 |---|---|---|
-| **Desktop integration** | GNOME (incl. `cursors_scalable` for GNOME Shell), KDE, XFCE, Hyprland via `gsettings`/`dconf`/GTK/KDE/Hyprland | Registry (`HKCU\Control Panel\Cursors`) + Win32 integration |
+| **Desktop integration** | See [Linux desktops](#linux-desktops) | Registry (`HKCU\Control Panel\Cursors`) + Win32 integration |
 | **Display server** | X11 & Wayland (request-based `clicks` trigger on both) | Native desktop |
 | **Pack formats** | Xcursor natively; `.cur`/`.ani` converted via `win2xcur` | `.cur`/`.ani` natively (no conversion needed) |
 | **Packaging** | AppImage (`zstd`, FUSE 3 runtime) · Source (`./run.sh`) · Flatpak-aware paths | NSIS installer (per-user) · Portable ZIP (no admin) · Source |
-| **Global hotkey** | GNOME (enable in Automation tab) + `Ctrl+Alt+R` | Win32 hotkeys + `Ctrl+Alt+R` |
+| **Global hotkey** | GNOME, Budgie, Pantheon (enable in Settings tab) + `Ctrl+Alt+R` | Win32 hotkeys + `Ctrl+Alt+R` |
 | **CLI & tray** | Full CLI + JSON `--status` + tray | Full CLI + JSON `--status` + tray |
+
+### Linux desktops
+
+| Desktop | How the cursor is applied |
+|---|---|
+| GNOME, Budgie, Pantheon | `gsettings` (`org.gnome.desktop.interface`), plus `cursors_scalable` for GNOME Shell |
+| Cinnamon, MATE | The desktop's own `gsettings` schema, plus GNOME's for GTK apps |
+| KDE Plasma | `plasma-apply-cursortheme`, `kcminputrc` and a KDE change notification |
+| XFCE | `xfconf-query` |
+| Hyprland, Sway | `hyprctl setcursor`, `swaymsg seat '*' xcursor_theme` |
+| niri, COSMIC | Apps only: the compositor's own pointer must be set in its settings |
+
+Every desktop also gets the standard fallbacks (GTK `settings.ini`, the `default`
+icon theme and `~/.Xresources`). Running apps may need a restart.
 
 ---
 
@@ -199,10 +215,12 @@ Cursor Shuffle is **single-instance**: launching it again focuses the existing w
 `--help` only touch settings and the local IPC socket, so they work over SSH and
 on machines without a display (no Qt GUI libraries needed). `--random` and
 `--apply` also load the platform backend so they work with or without the window
-running.
+running. A command that could not apply a cursor exits with status `1`.
 
-> On GNOME, enable the system-wide hotkey inside the **Automation** tab (it is
-> registered through `gsettings`). Windows currently has no native
+> On GNOME, enable the system-wide hotkey inside the **Settings** tab (it is
+> registered through `gsettings`). On other Linux desktops, bind
+> `cursor-shuffle --random` in the desktop's keyboard settings; the app shows the
+> exact command. Windows currently has no native
 > `WM_HOTKEY` handler, so the panel is hidden there and only the in-app
 > `Ctrl+Alt+R` shortcut is available.
 >
@@ -280,7 +298,7 @@ pip install pyinstaller
 ```
 
 **CI/CD:** Pushing a `v*` tag triggers GitHub Actions to build:
-- `ubuntu-latest` → AppImage (`zstd` compressed, FUSE 3 runtime)
+- Ubuntu 22.04 container → AppImage (`zstd` compressed, FUSE 3 runtime)
 - `windows-latest` → NSIS installer + Portable ZIP
 
 <details>

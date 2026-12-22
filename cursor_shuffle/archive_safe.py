@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import lzma
 import os
 import re
 import shutil
@@ -9,6 +10,7 @@ import stat
 import tarfile
 import tempfile
 import zipfile
+import zlib
 from pathlib import Path, PurePosixPath
 
 from .i18n import tr
@@ -45,7 +47,7 @@ def _check_declared_sizes(entries: list[tuple[str, int]]) -> None:
     total = 0
     for name, size in entries:
         if size < 0:
-            raise ValueError(f"Invalid archive member size: {name}")
+            raise ValueError(tr("err_archive_bad_entry", name=name))
         if size > MAX_ARCHIVE_ENTRY_BYTES:
             raise ValueError(tr("err_archive_entry_too_large", name=name, limit=limit))
         total += size
@@ -88,7 +90,7 @@ def _member_path(name: str) -> PurePosixPath:
         or re.match(r"^[A-Za-z]:", normalized)
         or ".." in path.parts
     ):
-        raise ValueError(f"Unsafe path in archive: {name}")
+        raise ValueError(tr("err_archive_traversal", name=name))
     return path
 
 
@@ -98,20 +100,33 @@ def _target(dest: Path, dest_resolved: Path, name: str) -> Path:
     # Resolve existing parents so a pre-existing symlink cannot redirect a write.
     parent = target.parent.resolve()
     if not parent.is_relative_to(dest_resolved) or target.is_symlink():
-        raise ValueError(f"Unsafe path in archive: {name}")
+        raise ValueError(tr("err_archive_traversal", name=name))
     return target
 
 
 def extract_themes_safely(archive_path: Path, dest: Path) -> list[Path]:
-    """Extract ZIP/TAR into ``dest`` and return directories with index.theme."""
+    """Extract ZIP/TAR into ``dest`` and return the cursor theme directories.
+
+    Raises ValueError with a translated message, also when there is no theme.
+    """
     archive_path, dest = Path(archive_path), Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     dest_resolved = dest.resolve()
-    if zipfile.is_zipfile(archive_path):
-        return _extract_zip_safely(archive_path, dest, dest_resolved)
-    if tarfile.is_tarfile(archive_path):
-        return _extract_tar_safely(archive_path, dest, dest_resolved)
-    raise ValueError("Unsupported archive format")
+    try:
+        if zipfile.is_zipfile(archive_path):
+            found = _extract_zip_safely(archive_path, dest, dest_resolved)
+        elif tarfile.is_tarfile(archive_path):
+            found = _extract_tar_safely(archive_path, dest, dest_resolved)
+        else:
+            raise ValueError(tr("err_archive_unsupported"))
+    except (zipfile.BadZipFile, tarfile.TarError, zlib.error, lzma.LZMAError, EOFError) as exc:
+        raise ValueError(tr("err_archive_corrupt")) from exc
+    # The library only lists folders that have cursors/, so installing anything
+    # else would report an import that never shows up.
+    themes = [path for path in found if (path / "cursors").is_dir()]
+    if not themes:
+        raise ValueError(tr("err_no_xcursor_theme"))
+    return themes
 
 
 def _extract_zip_safely(archive_path: Path, dest: Path, dest_resolved: Path) -> list[Path]:
@@ -124,7 +139,7 @@ def _extract_zip_safely(archive_path: Path, dest: Path, dest_resolved: Path) -> 
             _target(dest, dest_resolved, member.filename)
             mode = member.external_attr >> 16
             if stat.S_ISLNK(mode):
-                raise ValueError(f"ZIP symlinks are not accepted: {member.filename}")
+                raise ValueError(tr("err_archive_symlink", name=member.filename))
         _check_declared_sizes(
             [(member.filename, member.file_size) for member in members if not member.is_dir()]
         )
@@ -155,12 +170,14 @@ def _extract_tar_safely(archive_path: Path, dest: Path, dest_resolved: Path) -> 
         # when tarfile.data_filter is unavailable or mocked out.
         for member in members:
             target = _target(dest, dest_resolved, member.name)
+            if member.isdev():
+                raise ValueError(tr("err_archive_device"))
             if not (member.isfile() or member.isdir() or member.issym()):
-                raise ValueError(f"Unsupported TAR member: {member.name}")
+                raise ValueError(tr("err_archive_bad_entry", name=member.name))
             if member.issym():
                 link = PurePosixPath(member.linkname.replace("\\", "/"))
                 if link.is_absolute() or re.match(r"^[A-Za-z]:", member.linkname):
-                    raise ValueError(f"Unsafe symlink in archive: {member.name}")
+                    raise ValueError(tr("err_archive_symlink", name=member.name))
                 combined = PurePosixPath(member.name).parent / link
                 if ".." in combined.parts:
                     # Normalise lexically without allowing escape above root.
@@ -168,14 +185,14 @@ def _extract_tar_safely(archive_path: Path, dest: Path, dest_resolved: Path) -> 
                     for part in combined.parts:
                         if part == "..":
                             if not parts:
-                                raise ValueError(f"Unsafe symlink in archive: {member.name}")
+                                raise ValueError(tr("err_archive_symlink", name=member.name))
                             parts.pop()
                         elif part not in ("", "."):
                             parts.append(part)
                     combined = PurePosixPath(*parts)
                 resolved_target = dest.joinpath(*combined.parts).resolve()
                 if not resolved_target.is_relative_to(dest_resolved):
-                    raise ValueError(f"Unsafe symlink in archive: {member.name}")
+                    raise ValueError(tr("err_archive_symlink", name=member.name))
                 links.append((target, member.linkname))
 
         # Files first, links last: archive order cannot make a later file write
@@ -191,33 +208,41 @@ def _extract_tar_safely(archive_path: Path, dest: Path, dest_resolved: Path) -> 
             target.parent.mkdir(parents=True, exist_ok=True)
             source = archive.extractfile(member)
             if source is None:
-                raise ValueError(f"Unreadable TAR member: {member.name}")
+                raise ValueError(tr("err_archive_bad_entry", name=member.name))
             with source, target.open("wb") as output:
                 _copy_member(source, output, budget)
         for target, linkname in links:
             target.parent.mkdir(parents=True, exist_ok=True)
             if target.exists() or target.is_symlink():
-                raise ValueError(f"Duplicate archive member: {target}")
+                raise ValueError(tr("err_archive_bad_entry", name=target.name))
             os.symlink(linkname, target)
 
     return sorted(path.parent for path in dest.rglob("index.theme") if path.is_file())
 
 
+def check_theme_link(link: Path, root: Path, name: str) -> None:
+    """Raise unless ``link`` leads to something inside the resolved ``root``."""
+    if not link.exists():
+        raise ValueError(tr("err_symlink_broken", name=name, target=os.readlink(link)))
+    if not link.resolve().is_relative_to(root):
+        raise ValueError(tr("err_symlink_escape", name=name, target=os.readlink(link)))
+
+
 def export_theme_zip(theme_dir: Path, output_path: Path) -> None:
     """Export regular files, rejecting every external/broken symlink."""
     theme_dir, output_path = Path(theme_dir), Path(output_path)
+    if theme_dir.is_symlink():
+        raise ValueError(tr("err_export_theme_symlink"))
+    if not theme_dir.is_dir():
+        raise ValueError(tr("import_source_missing", path=theme_dir))
     theme_resolved = theme_dir.resolve()
-    if theme_dir.is_symlink() or not theme_dir.is_dir():
-        raise ValueError("Theme root must be a real directory")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = Path(tempfile.mkdtemp(prefix=".cursor-export-", dir=output_path.parent)) / "theme.zip"
     try:
         # Validate all links before creating the final archive.
         for path in theme_dir.rglob("*"):
             if path.is_symlink():
-                target = path.resolve(strict=True)
-                if not target.is_relative_to(theme_resolved):
-                    raise ValueError(f"Symlink points outside theme: {path}")
+                check_theme_link(path, theme_resolved, path.name)
         with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
             for path in sorted(theme_dir.rglob("*")):
                 if path.is_symlink():
@@ -225,7 +250,7 @@ def export_theme_zip(theme_dir: Path, output_path: Path) -> None:
                     # remain complete on Windows and in ZIP-only workflows.
                     target = path.resolve(strict=True)
                     if not target.is_relative_to(theme_resolved) or not target.is_file():
-                        raise ValueError(f"Invalid symlink: {path}")
+                        raise ValueError(tr("err_export_contains_symlink", name=path.name))
                     archive.write(target, path.relative_to(theme_dir.parent).as_posix())
                 elif path.is_file():
                     archive.write(path, path.relative_to(theme_dir.parent).as_posix())

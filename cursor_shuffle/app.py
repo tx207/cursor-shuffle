@@ -8,10 +8,12 @@ a Qt-backed headless operation) is actually required.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 
 from . import APP_ID, APP_NAME, APP_SLUG, APP_VERSION
+from .host_env import restore_host_environment
 from .ipc import IPC_SERVER_NAME, send_ipc_command
 from .randomizer import (
     LEGACY_MODE_TO_TRIGGERS,
@@ -23,6 +25,7 @@ from .randomizer import (
     sanitize_pinned_roles,
     sanitize_triggers,
     save_settings_file,
+    store_triggers,
 )
 
 
@@ -88,6 +91,32 @@ def unknown_arguments(args: list[str]) -> list[str]:
             unknown.append(arg)
         index += 1
     return unknown
+
+
+def _print_reply(resp: str) -> int:
+    """Print the running window's answer; a failed apply exits non-zero."""
+    if resp.startswith(("APPLY_ERROR", "NOT_APPLIED")):
+        print(resp, file=sys.stderr)
+        return 1
+    print(resp)
+    return 0
+
+
+def _apply_from_cli(theme_id: str, size: int) -> bool:
+    """Apply through the backend and report problems on stderr.
+
+    ``ok`` with messages means the theme is in use but one integration failed,
+    which the window also treats as applied.
+    """
+    try:
+        ok, errors = get_backend().apply_theme(theme_id, size)
+    except Exception as exc:
+        ok, errors = False, [str(exc)]
+    if not ok:
+        print(f"APPLY_ERROR:{'; '.join(errors) or 'unknown error'}", file=sys.stderr)
+    elif errors:
+        print(f"APPLY_WARNING:{'; '.join(errors)}", file=sys.stderr)
+    return ok
 
 
 def run_headless_cli(args: list[str]) -> int:
@@ -186,9 +215,7 @@ def run_headless_cli(args: list[str]) -> int:
             print(resp)
             return 0
         settings = load_settings_file()
-        settings["shuffle_triggers"] = wanted
-        settings["random_enabled"] = "timer" in wanted
-        settings["random_on_start"] = "startup" in wanted
+        store_triggers(settings, wanted)
         save_settings_file(settings)
         print("TRIGGERS:" + ",".join(wanted))
         return 0
@@ -212,8 +239,7 @@ def run_headless_cli(args: list[str]) -> int:
             print(resp)
             return 0
         settings = load_settings_file()
-        settings["shuffle_triggers"] = list(mapped)
-        settings["random_enabled"] = "timer" in mapped
+        store_triggers(settings, list(mapped))
         settings["shuffle_click_counter"] = 0
         settings["shuffle_bag"] = []
         save_settings_file(settings)
@@ -229,12 +255,12 @@ def run_headless_cli(args: list[str]) -> int:
 
         sent, resp = send_ipc_command(f"SIZE:{size_val}")
         if sent:
-            print(resp)
-            return 0
+            return _print_reply(resp)
         settings = load_settings_file()
         tid = settings.get("active_theme", "")
         if tid and not settings.get("default_mode", False):
-            get_backend().apply_theme(tid, size_val)
+            if not _apply_from_cli(tid, size_val):
+                return 1
         settings["size"] = size_val
         save_settings_file(settings)
         print(f"SIZE:{size_val}")
@@ -244,8 +270,7 @@ def run_headless_cli(args: list[str]) -> int:
     if "--random" in args or force:
         sent, resp = send_ipc_command("RANDOM_FORCE" if force else "RANDOM")
         if sent:
-            print(resp)
-            return 0
+            return _print_reply(resp)
         from .xcursor import scan_themes
 
         settings = load_settings_file()
@@ -272,25 +297,14 @@ def run_headless_cli(args: list[str]) -> int:
         custom_base_id = ""
         mixed_path = None
         if assignments:
-            from pathlib import Path
-
             from .cursor_customization import (
                 cleanup_stale_mixed_cursor_themes,
                 generate_mixed_cursor_theme,
+                mixed_theme_sources,
             )
-            from .randomizer import is_generated_theme
             from .xcursor import USER_THEMES
 
-            by_id = {
-                theme["id"]: Path(theme["path"])
-                for theme in themes
-                if not is_generated_theme(theme) and theme.get("path")
-            }
-            sources = {
-                theme_id: by_id[theme_id]
-                for theme_id in set(assignments.values())
-                if theme_id in by_id
-            }
+            sources = mixed_theme_sources(themes, assignments)
             try:
                 applied_id, mixed_path = generate_mixed_cursor_theme(
                     sources, assignments, USER_THEMES, display_label="Mixed"
@@ -300,13 +314,8 @@ def run_headless_cli(args: list[str]) -> int:
                 return 1
             custom_base_id = choice["id"]
 
-        apply_result = get_backend().apply_theme(applied_id, size)
-        if isinstance(apply_result, tuple) and len(apply_result) == 2:
-            ok, errors = apply_result
-            if not ok or errors:
-                detail = "; ".join(errors) or "unknown error"
-                print(f"APPLY_ERROR:{detail}", file=sys.stderr)
-                return 1
+        if not _apply_from_cli(applied_id, size):
+            return 1
         if mixed_path is not None:
             cleanup_stale_mixed_cursor_themes(USER_THEMES, mixed_path)
         settings["active_theme"] = applied_id
@@ -332,11 +341,11 @@ def run_headless_cli(args: list[str]) -> int:
 
         sent, resp = send_ipc_command(f"APPLY:{tid}")
         if sent:
-            print(resp)
-            return 0
+            return _print_reply(resp)
         settings = load_settings_file()
         size = int(settings.get("size", 24))
-        get_backend().apply_theme(tid, size)
+        if not _apply_from_cli(tid, size):
+            return 1
         settings["active_theme"] = tid
         settings["active_role_assignments"] = {}
         settings["custom_cursor_base_id"] = ""
@@ -385,6 +394,9 @@ def main() -> None:
             sys.exit(0)
 
     app = QApplication(sys.argv)
+    # Qt has read its search paths by now; programs started from here on
+    # (desktop tools, the file manager) must not inherit the bundle's.
+    restore_host_environment(os.environ)
     app.setStyle("Fusion")
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("tx207")

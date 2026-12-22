@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import re
 import unittest
 from pathlib import Path
@@ -98,6 +99,21 @@ class TranslationParityTests(unittest.TestCase):
             if reserved.search(path.read_text(encoding="utf-8"))
         ]
         self.assertEqual(offenders, [])
+
+    def test_archive_and_backup_errors_are_translated(self) -> None:
+        """A rewrite once swapped these ``tr()`` calls for English literals."""
+        literals = [
+            f"{name}.py:{node.lineno}"
+            for name in ("archive_safe", "backup")
+            for node in ast.walk(
+                ast.parse((ROOT / "cursor_shuffle" / f"{name}.py").read_text(encoding="utf-8"))
+            )
+            if isinstance(node, ast.Raise)
+            and isinstance(node.exc, ast.Call)
+            and node.exc.args
+            and isinstance(node.exc.args[0], (ast.Constant, ast.JoinedStr))
+        ]
+        self.assertEqual(literals, [])
 
     def test_format_arguments_match_placeholders(self) -> None:
         """Catch ``tr_key("x", name=…)`` where the string has no ``{name}``."""

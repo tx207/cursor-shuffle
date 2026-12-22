@@ -22,7 +22,6 @@ STATUS_BAR_HEIGHT = 28
 TOAST_WIDTH_MAX = 340
 TOAST_MARGIN_RIGHT = 16
 TOAST_MARGIN_ABOVE_STATUS = 12
-TOAST_STACK_MAX = 3
 SIDEBAR_MIN_WIDTH = 340
 SIDEBAR_MAX_WIDTH = 420
 SIDEBAR_DEFAULT_WIDTH = 372
@@ -82,8 +81,6 @@ class Palette:
     text_on_accent: str
 
     success: str
-    success_bg: str
-    success_border: str
     danger: str
     danger_bg: str
     danger_border: str
@@ -94,8 +91,6 @@ class Palette:
     info_bg: str
     info_border: str
     purple: str
-    purple_bg: str
-    purple_border: str
 
     badge_active_bg: str
     badge_active_border: str
@@ -112,18 +107,11 @@ class Palette:
     badge_missing_bg: str
     badge_missing_border: str
     badge_missing_fg: str
-    badge_neutral_bg: str
-    badge_neutral_border: str
-    badge_neutral_fg: str
-    badge_incomplete_bg: str
-    badge_incomplete_border: str
-    badge_incomplete_fg: str
 
     checker_a: str
     checker_b: str
     checker_border: str
 
-    overlay_scrim: str
     toast_success_bg: str
     toast_success_border: str
     toast_success_fg: str
@@ -170,8 +158,6 @@ DARK = Palette(
     text_disabled="#4E5561",
     text_on_accent="#FFFFFF",
     success="#4CB782",
-    success_bg="#14261F",
-    success_border="#255341",
     danger="#F0737F",
     danger_bg="#2B171B",
     danger_border="#6B2C36",
@@ -182,8 +168,6 @@ DARK = Palette(
     info_bg="#152238",
     info_border="#2A4A7A",
     purple="#A98BF0",
-    purple_bg="#211A36",
-    purple_border="#4A3B7A",
     badge_active_bg="#17243F",
     badge_active_border="#2E4F8F",
     badge_active_fg="#BCD2FF",
@@ -199,16 +183,9 @@ DARK = Palette(
     badge_missing_bg="#2B171B",
     badge_missing_border="#6B2C36",
     badge_missing_fg="#FFC4CA",
-    badge_neutral_bg="#1F232C",
-    badge_neutral_border="#343B48",
-    badge_neutral_fg="#A6AEBB",
-    badge_incomplete_bg="#2A2112",
-    badge_incomplete_border="#5C4720",
-    badge_incomplete_fg="#F0CC85",
     checker_a="#191C22",
     checker_b="#20242C",
     checker_border="#2E3440",
-    overlay_scrim="#0A0C10",
     toast_success_bg="#14261F",
     toast_success_border="#255341",
     toast_success_fg="#D6F3E6",
@@ -250,8 +227,6 @@ LIGHT = Palette(
     text_disabled="#A7AEBA",
     text_on_accent="#FFFFFF",
     success="#1F8A5B",
-    success_bg="#E8F6EF",
-    success_border="#B4DEC9",
     danger="#C93545",
     danger_bg="#FCECEE",
     danger_border="#F0B8BF",
@@ -262,8 +237,6 @@ LIGHT = Palette(
     info_bg="#EAF1FE",
     info_border="#BFD2FA",
     purple="#6A43C6",
-    purple_bg="#F1EBFC",
-    purple_border="#D3C2F2",
     badge_active_bg="#E8EFFD",
     badge_active_border="#B7CBF8",
     badge_active_fg="#1A46B8",
@@ -279,16 +252,9 @@ LIGHT = Palette(
     badge_missing_bg="#FCECEE",
     badge_missing_border="#F0B8BF",
     badge_missing_fg="#A32431",
-    badge_neutral_bg="#F1F3F6",
-    badge_neutral_border="#D8DCE3",
-    badge_neutral_fg="#4C5563",
-    badge_incomplete_bg="#FCF4E3",
-    badge_incomplete_border="#EBD49D",
-    badge_incomplete_fg="#7E560B",
     checker_a="#E5E7EB",
     checker_b="#D9DDE4",
     checker_border="#C2C8D2",
-    overlay_scrim="#FFFFFF",
     toast_success_bg="#E8F6EF",
     toast_success_border="#B4DEC9",
     toast_success_fg="#124A32",
@@ -331,8 +297,6 @@ CORPORATE = Palette(
     text_disabled="#94a3b8",
     text_on_accent="#ffffff",
     success="#10b981",
-    success_bg="#ecfdf5",
-    success_border="#a7f3d0",
     danger="#dc2626",
     danger_bg="#fef2f2",
     danger_border="#fecaca",
@@ -343,8 +307,6 @@ CORPORATE = Palette(
     info_bg="#eff6ff",
     info_border="#bfdbfe",
     purple="#c559f0",
-    purple_bg="#fdf4ff",
-    purple_border="#f5d0fe",
     badge_active_bg="#eff6ff",
     badge_active_border="#bfdbfe",
     badge_active_fg="#1e40af",
@@ -360,16 +322,9 @@ CORPORATE = Palette(
     badge_missing_bg="#fef2f2",
     badge_missing_border="#fecaca",
     badge_missing_fg="#991b1b",
-    badge_neutral_bg="#f1f5f9",
-    badge_neutral_border="#e2e8f0",
-    badge_neutral_fg="#475569",
-    badge_incomplete_bg="#fffbeb",
-    badge_incomplete_border="#fde68a",
-    badge_incomplete_fg="#92400e",
     checker_a="#e5e7eb",
     checker_b="#f1f5f9",
     checker_border="#cbd5e1",
-    overlay_scrim="#ffffff",
     toast_success_bg="#ecfdf5",
     toast_success_border="#a7f3d0",
     toast_success_fg="#065f46",
@@ -412,8 +367,6 @@ RETRO = Palette(
     text_disabled="#deb790",
     text_on_accent="#f5e6d3",
     success="#2e4a3f",
-    success_bg="#e6dfd2",
-    success_border="#b3b6a9",
     danger="#c94c4c",
     danger_bg="#f5e0d3",
     danger_border="#e9b7ae",
@@ -424,8 +377,6 @@ RETRO = Palette(
     info_bg="#f1e2d1",
     info_border="#dec5ae",
     purple="#6d5a06",
-    purple_bg="#ebe0c7",
-    purple_border="#caba89",
     badge_active_bg="#edd5bb",
     badge_active_border="#c59e7d",
     badge_active_fg="#8b4513",
@@ -441,16 +392,9 @@ RETRO = Palette(
     badge_missing_bg="#f5e0d3",
     badge_missing_border="#e9b7ae",
     badge_missing_fg="#913737",
-    badge_neutral_bg="#f3e2ce",
-    badge_neutral_border="#dec5ae",
-    badge_neutral_fg="#985928",
-    badge_incomplete_bg="#ebe0c7",
-    badge_incomplete_border="#caba89",
-    badge_incomplete_fg="#816904",
     checker_a="#f2e1cc",
     checker_b="#f7ead9",
     checker_border="#c59e7d",
-    overlay_scrim="#f5e6d3",
     toast_success_bg="#e6dfd2",
     toast_success_border="#b3b6a9",
     toast_success_fg="#253b32",

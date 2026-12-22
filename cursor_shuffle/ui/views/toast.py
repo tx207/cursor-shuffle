@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEasingCurve, QEvent, QParallelAnimationGroup, QTimer, QVariantAnimation, Qt
+from PySide6.QtCore import QEasingCurve, QParallelAnimationGroup, QTimer, QVariantAnimation, Qt
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
@@ -14,7 +14,6 @@ from PySide6.QtWidgets import (
 from ..tokens import (
     TOAST_MARGIN_ABOVE_STATUS,
     TOAST_MARGIN_RIGHT,
-    TOAST_STACK_MAX,
     TOAST_WIDTH_MAX,
 )
 
@@ -32,7 +31,6 @@ class ToastOverlay:
     def __init__(self, window):
         self._window = window
         self._host = window.centralWidget()
-        self._installed = False
 
         bar = QFrame(self._host)
         bar.setObjectName("toastBar")
@@ -73,13 +71,10 @@ class ToastOverlay:
         window.toast_close_btn = self.close_btn
         window._toast_opacity = self.opacity
         window._toast_timer = self.timer
+        # MainWindow.eventFilter re-pins the toast when this area is resized.
+        self._host.installEventFilter(window)
 
     # --- Positioning --------------------------------------------------------
-    def install_event_filter(self) -> None:
-        if not self._installed and self._host is not None:
-            self._host.installEventFilter(self._window)
-            self._installed = True
-
     def reposition(self) -> None:
         if self._host is None:
             return
@@ -198,12 +193,5 @@ class ToastOverlay:
         window._toast_anim_group = group
         group.start()
 
-    # --- MainWindow eventFilter hook ---------------------------------------
-    def handle_host_event(self, event) -> bool:
-        if event.type() == QEvent.Type.Resize:
-            if self.bar.isVisible():
-                self.reposition()
-        return False
 
-
-__all__ = ["ToastOverlay", "TOAST_STACK_MAX"]
+__all__ = ["ToastOverlay"]

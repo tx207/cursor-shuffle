@@ -45,10 +45,11 @@ _DISTROS: dict[str, _DistroEntry] = {
     "zorin": _DistroEntry("ubuntu", "apt", "Zorin OS"),
     "neon": _DistroEntry("ubuntu", "apt", "KDE neon"),
     "fedora": _DistroEntry("fedora", "dnf", "Fedora"),
-    "rhel": _DistroEntry("fedora", "dnf", "Red Hat Enterprise Linux"),
-    "rocky": _DistroEntry("fedora", "dnf", "Rocky Linux"),
-    "almalinux": _DistroEntry("fedora", "dnf", "AlmaLinux"),
-    "centos": _DistroEntry("fedora", "dnf", "CentOS"),
+    "rhel": _DistroEntry("el", "dnf", "Red Hat Enterprise Linux"),
+    "rocky": _DistroEntry("el", "dnf", "Rocky Linux"),
+    "almalinux": _DistroEntry("el", "dnf", "AlmaLinux"),
+    "centos": _DistroEntry("el", "dnf", "CentOS"),
+    "ol": _DistroEntry("el", "dnf", "Oracle Linux"),
     "arch": _DistroEntry("arch", "pacman", "Arch Linux"),
     "manjaro": _DistroEntry("arch", "pacman", "Manjaro"),
     "endeavouros": _DistroEntry("arch", "pacman", "EndeavourOS"),
@@ -59,17 +60,19 @@ _DISTROS: dict[str, _DistroEntry] = {
     "opensuse": _DistroEntry("opensuse", "zypper", "openSUSE"),
     "sles": _DistroEntry("opensuse", "zypper", "SUSE Linux Enterprise"),
     "alpine": _DistroEntry("alpine", "apk", "Alpine Linux"),
+    "nixos": _DistroEntry("nixos", "nix", "NixOS"),
+    "gentoo": _DistroEntry("gentoo", "emerge", "Gentoo"),
     # Known distributions without a dedicated win2xcur block reuse "generic".
     "void": _DistroEntry("generic", "xbps", "Void Linux"),
-    "nixos": _DistroEntry("generic", "nix", "NixOS"),
-    "gentoo": _DistroEntry("generic", "emerge", "Gentoo"),
 }
 
 # Dedicated setup blocks; "generic"/"other" cover everything else.
-_SETUP_KEYS = frozenset({"ubuntu", "debian", "fedora", "arch", "opensuse", "alpine"})
+_SETUP_KEYS = frozenset(
+    {"ubuntu", "debian", "fedora", "el", "arch", "opensuse", "alpine", "gentoo", "nixos"}
+)
 
 # ``ID_LIKE`` tokens that are not distro IDs of their own.
-_ID_LIKE_ALIASES = {"suse": "opensuse", "sles": "opensuse", "rhel": "fedora", "centos": "fedora"}
+_ID_LIKE_ALIASES = {"suse": "opensuse", "sles": "opensuse"}
 
 
 def read_os_release() -> dict[str, str]:

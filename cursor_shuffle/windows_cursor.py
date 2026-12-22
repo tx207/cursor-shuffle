@@ -42,9 +42,6 @@ __all__ = [
     "win2xcur_search_paths",
 ]
 
-ProgressCallback = object  # callable(int, str) | None — kept loose for typing ease
-
-
 def parse_windows_cursor(filepath: Path, preferred_size: int = 24):
     """Lazy re-export of the native CUR/ANI preview decoder."""
     from .cur_image import parse_windows_cursor as decoder
@@ -89,7 +86,7 @@ SYMLINK_ALIASES: dict[str, list[str]] = {
         "640fb0e74195791501fd1ed57b41487f a2a266d0498c3104214a47bd64ab0fc8 "
         "b66166c04f8c3109214a4fbd64a50fc8"
     ).split(),
-    "pointer": "hand hand1 hand2 pointing_hand 9d800788f1b08800ae810202380a0822 e29285e634086352946a0e7090d73106".split(),
+    "pointer": "hand hand2 pointing_hand hand1 9d800788f1b08800ae810202380a0822 e29285e634086352946a0e7090d73106".split(),
     "wait": ["watch"],
     "progress": "left_ptr_watch half-busy 00000000000000020006000e7e9ffc3f 08e8e1c95fe2fc01f976f1e063a24ccd 3ecb610c1bf2410f44200f48c40d3599".split(),
     "help": "question_arrow whats_this left_ptr_help 5c6cd98b3f3ebcb1f9c7f1c204630408 d9ce0ab605698f320427677b458ad60b".split(),
@@ -320,30 +317,10 @@ def parse_install_inf(inf_path: Path) -> tuple[str | None, dict[str, str]]:
 # win2xcur location & conversion
 # ---------------------------------------------------------------------------
 
-WIN2XCUR_DISTRO_IDS: dict[str, str] = {
-    "ubuntu": "ubuntu",
-    "debian": "debian",
-    "kali": "debian",
-    "mint": "ubuntu",
-    "pop": "ubuntu",
-    "elementary": "ubuntu",
-    "zorin": "ubuntu",
-    "fedora": "fedora",
-    "rhel": "fedora",
-    "rocky": "fedora",
-    "almalinux": "fedora",
-    "centos": "fedora",
-    "arch": "arch",
-    "manjaro": "arch",
-    "endeavouros": "arch",
-    "opensuse": "opensuse",
-    "opensuse-tumbleweed": "opensuse",
-    "opensuse-leap": "opensuse",
-    "alpine": "alpine",
-    "void": "void",
-    "nixos": "nixos",
-    "gentoo": "gentoo",
-}
+# Choices offered by the setup guide, one per distinct set of commands.
+WIN2XCUR_DISTRO_IDS: tuple[str, ...] = (
+    "debian", "fedora", "el", "arch", "opensuse", "alpine", "gentoo", "nixos", "other",
+)
 
 WIN2XCUR_SETUP_COMMANDS: dict[str, tuple[str, ...]] = {
     "ubuntu": (
@@ -358,17 +335,35 @@ WIN2XCUR_SETUP_COMMANDS: dict[str, tuple[str, ...]] = {
         "sudo dnf install -y pipx ImageMagick ImageMagick-libs",
         "pipx install win2xcur",
     ),
+    # RHEL and its rebuilds: ImageMagick comes from EPEL, which needs CRB, and
+    # pipx is not packaged for EL9, so it is installed with pip.
+    "el": (
+        "sudo dnf install -y dnf-plugins-core https://dl.fedoraproject.org/pub/epel/epel-release-latest-$(rpm -E %rhel).noarch.rpm"
+        " && sudo crb enable && sudo dnf install -y ImageMagick ImageMagick-libs python3-pip"
+        " && python3 -m pip install --user pipx",
+        "python3 -m pipx install win2xcur",
+    ),
     "arch": (
-        "sudo pacman -S --needed pipx imagemagick",
+        "sudo pacman -S --needed python-pipx imagemagick",
         "pipx install win2xcur",
     ),
     "opensuse": (
-        "sudo zypper install -y pipx ImageMagick",
+        "sudo zypper install -y python3-pipx ImageMagick",
         "pipx install win2xcur",
     ),
     "alpine": (
         "sudo apk add pipx imagemagick imagemagick-jpeg",
         "pipx install win2xcur",
+    ),
+    # Gentoo dropped dev-python/pipx; uv provides the same isolated install.
+    "gentoo": (
+        "sudo emerge --ask media-gfx/imagemagick dev-python/uv",
+        "uv tool install win2xcur",
+    ),
+    # Wheels from PyPI do not run on NixOS; nixpkgs packages win2xcur itself.
+    "nixos": (
+        "nix-env -iA nixos.win2xcur",
+        "# Nothing else to do: this package already includes ImageMagick.",
     ),
     "generic": (
         "# Install ImageMagick and pipx, then run: pipx install win2xcur",
@@ -406,16 +401,24 @@ def find_win2xcur() -> Path | None:
 class Win2xcurNotFoundError(Exception):
     def __init__(self, searched: list[str]) -> None:
         self.searched = searched
-        super().__init__("win2xcur not found in: " + ", ".join(searched))
+        super().__init__("\n".join([tr("win2xcur_not_found"), *(f"  - {path}" for path in searched)]))
 
 
 class Win2xcurConversionError(Exception):
-    def __init__(self, file: Path, message: str) -> None:
+    def __init__(self, file: Path, message: str, returncode: int | None = None) -> None:
         self.file = file
         self.message = message
-        if "magickwand" in message.lower() and "imagemagick" not in message.lower():
-            message = f"ImageMagick/libMagickWand is unavailable: {message}"
-        super().__init__(f"win2xcur failed for {file}: {message}")
+        lines = [tr("win2xcur_convert_failed", name=file.name)]
+        lowered = message.lower()
+        if "magickwand" in lowered or "libmagick" in lowered:
+            lines.append(tr("win2xcur_magick_missing"))
+        elif "permission denied" in lowered:
+            lines.append(tr("win2xcur_permission_denied"))
+        if returncode:
+            lines.append(tr("win2xcur_exit_code", code=returncode))
+        # The tool's own output, for whatever the lines above do not explain.
+        lines.append("\n".join(message.splitlines()[-4:]) or tr("win2xcur_no_output"))
+        super().__init__("\n".join(lines))
 
 
 def validate_xcursor_header(path: Path) -> bool:
@@ -440,17 +443,17 @@ def convert_with_win2xcur(src: Path, dest: Path, win2xcur_path: Path | None = No
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         except subprocess.TimeoutExpired:
-            raise Win2xcurConversionError(src, "timeout")
+            raise Win2xcurConversionError(src, tr("win2xcur_timeout", seconds=60, name=src.name))
         except OSError as e:
-            raise Win2xcurConversionError(src, f"failed to execute: {e}")
+            raise Win2xcurConversionError(src, tr("win2xcur_launch_failed", exe=exe, error=e))
 
         if result.returncode != 0:
-            raise Win2xcurConversionError(src, result.stderr.strip() or result.stdout.strip())
+            raise Win2xcurConversionError(src, result.stderr.strip() or result.stdout.strip(), result.returncode)
 
         generated = sorted(path for path in tmp_path.rglob("*") if path.is_file())
         if not generated:
             detail = result.stderr.strip() or result.stdout.strip()
-            raise Win2xcurConversionError(src, detail or "no output file produced")
+            raise Win2xcurConversionError(src, detail)
 
         for generated_file in generated:
             if validate_xcursor_header(generated_file):
@@ -459,7 +462,7 @@ def convert_with_win2xcur(src: Path, dest: Path, win2xcur_path: Path | None = No
                 return
 
         detail = result.stderr.strip() or result.stdout.strip()
-        raise Win2xcurConversionError(src, detail or "no valid Xcursor output")
+        raise Win2xcurConversionError(src, detail)
 
 
 def _safe_extract_zip(zip_path: Path, dest: Path) -> None:

@@ -445,21 +445,12 @@ class LibraryView:
         if tooltip:
             window.random_btn.setToolTip(tooltip)
 
-    def update_status_state(
-        self,
-        *,
-        all_label_count: int,
-        scanning: bool,
-        selected_missing: bool,
-        selected_is_mixed: bool,
-        selected_is_virtual: bool,
-    ) -> None:
+    def set_theme_count(self, count: int) -> None:
         window = self._window
-        base_all = window.tr_key("filter_all")
-        label = f"{base_all} ({all_label_count})"
+        label = f"{window.tr_key('filter_all')} ({count})"
         if window.source_filter.count() > 0 and window.source_filter.itemText(0) != label:
             window.source_filter.setItemText(0, label)
-        self.count_lbl.setText(str(all_label_count) if all_label_count else "")
+        self.count_lbl.setText(str(count) if count else "")
 
     def set_state_card(self, kind: str) -> None:
         """Show the empty-library or no-results card over the list area."""

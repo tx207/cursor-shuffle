@@ -44,7 +44,6 @@ from .deps import (  # noqa: F401 - re-exported for patching
     is_flatpak_cursor_override_enabled,
     is_flatpak_override_supported,
     is_gnome_shortcut_registered,
-    is_linux,
     is_windows,
     launch_windows_installer,
     load_settings_file,
@@ -98,7 +97,6 @@ from .preview import (  # noqa: F401 - patched by tests / used by dialogs
 )
 from .elevation import ElevationController, elevation_controller, sync_elevation  # noqa: F401
 from .stylesheet import (  # noqa: F401
-    COMPACT_CURSOR_SHUFFLE_STYLESHEET,
     CORPORATE_STYLESHEET,
     CURSOR_SHUFFLE_STYLESHEET,
     DARK_STYLESHEET,
@@ -107,7 +105,6 @@ from .stylesheet import (  # noqa: F401
     apply_appearance,
     apply_stylesheet,
     build_stylesheet,
-    stylesheet_for,
 )
 from .widgets import (  # noqa: F401
     ButtonFeedbackController,
@@ -126,17 +123,15 @@ from ..platform_backend import (  # noqa: F401
 # ``patch.object(ui_module, "sys", SimpleNamespace(platform="win32"))``.
 import sys  # noqa: E402,F401
 
-GLOBAL_SHORTCUT_SUPPORTED = sys.platform != "win32"
-
 
 # Keep deps in sync with every patchable attribute defined on the package:
 # ``deps.dep()`` reads ``vars(cursor_shuffle.ui)`` first, so the names above
 # are the single source of truth.
 __all__ = [
     "BLZ_DOWNLOAD_LINKS", "BLZ_KOFI_LINK_KEYS", "BLZ_KOFI_SHOP_URL", "BLZ_OFFICIAL_LINK_KEYS",
-    "BLZ_VSTHEMES_LINK_KEYS", "BlzGuideDialog", "ButtonFeedbackController", "COMPACT_CURSOR_SHUFFLE_STYLESHEET",
+    "BLZ_VSTHEMES_LINK_KEYS", "BlzGuideDialog", "ButtonFeedbackController",
     "CURSOR_FRIENDLY_NAMES", "CURSOR_FRIENDLY_TRANSLATION_KEYS", "CURSOR_SHUFFLE_STYLESHEET", "CheckerboardCanvas",
-    "CORPORATE_STYLESHEET", "CursorPreviewWidget", "DARK_STYLESHEET", "GLOBAL_SHORTCUT_SUPPORTED", "GlobalMouseClickListener",
+    "CORPORATE_STYLESHEET", "CursorPreviewWidget", "DARK_STYLESHEET", "GlobalMouseClickListener",
     "IPC_SERVER_NAME", "LIGHT_STYLESHEET", "MainWindow", "MissingCursorImportDialog", "RETRO_STYLESHEET",
     "QFileDialog", "QMessageBox", "SettingsComboBox", "SettingsSpinBox",
     "ThemeItemDelegate", "ThemeLibraryList", "USER_THEMES", "VS_THEMES_VIVIAN_URL",
@@ -147,11 +142,11 @@ __all__ = [
     "elevation_controller", "export_theme_zip", "extract_themes_safely", "find_win2xcur", "generate_custom_cursor_theme",
     "generate_mixed_cursor_theme", "get_system_theme_dirs", "get_user_theme_dirs", "is_autostart_enabled",
     "is_desktop_launcher_installed", "is_flatpak_cursor_override_enabled", "is_flatpak_override_supported", "is_gnome_shortcut_registered",
-    "is_linux", "is_windows", "launch_windows_installer", "load_settings_file",
+    "is_windows", "launch_windows_installer", "load_settings_file",
     "parse_xcursor", "plan_shuffle", "register_gnome_custom_shortcut", "remove_preview_cursor_themes",
     "reset_to_default", "restore_cursor_theme", "sanitize_appearance", "sanitize_triggers", "save_settings_file",
     "scan_themes", "session_display_info", "set_autostart_enabled", "set_desktop_launcher_installed",
-    "set_flatpak_cursor_override", "stylesheet_for", "supports_desktop_cursor_preview", "supports_global_shortcut", "sync_elevation",
+    "set_flatpak_cursor_override", "supports_desktop_cursor_preview", "supports_global_shortcut", "sync_elevation",
     "sys", "unregister_gnome_custom_shortcut", "update_ini_section", "validate_internal_symlinks",
 ]
 

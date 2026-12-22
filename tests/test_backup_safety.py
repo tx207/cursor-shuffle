@@ -12,7 +12,8 @@ from unittest.mock import patch
 
 from cursor_shuffle import backup
 from cursor_shuffle.backup import create_backup
-from cursor_shuffle.randomizer import default_settings
+from cursor_shuffle.i18n import tr
+from cursor_shuffle.randomizer import default_settings, migrate_triggers
 
 
 def _theme(root: Path, name: str, files: dict[str, bytes] | None = None) -> Path:
@@ -110,6 +111,79 @@ class BackupCreationTests(unittest.TestCase):
             _theme(icons, "CursorShuffle-Mixed")
             manifest = create_backup(icons, default_settings(), root / "backup.zip")
             self.assertEqual(manifest["themes"], ["Pack"])
+
+    def test_cancelling_a_backup_leaves_no_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            icons = root / "icons"
+            icons.mkdir()
+            _theme(icons, "A")
+            _theme(icons, "B")
+            seen: list[str] = []
+
+            def cancel_at_second_theme(_percent: int, theme_id: str) -> None:
+                seen.append(theme_id)
+                if theme_id == "B":
+                    raise KeyboardInterrupt
+
+            output = root / "out"
+            with self.assertRaises(KeyboardInterrupt):
+                create_backup(
+                    icons, default_settings(), output / "backup.zip",
+                    progress=cancel_at_second_theme,
+                )
+            self.assertEqual(seen, ["A", "B"])
+            self.assertEqual(list(output.iterdir()), [])
+
+    def test_cancelling_a_restore_keeps_the_installed_themes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.mkdir()
+            _theme(source, "A")
+            _theme(source, "B")
+            archive = root / "backup.zip"
+            create_backup(source, default_settings(), archive)
+
+            target = root / "target"
+            target.mkdir()
+            _theme(target, "A", {"mine.txt": b"keep"})
+
+            def cancel_at_second_theme(_percent: int, theme_id: str) -> None:
+                if theme_id == "B":
+                    raise KeyboardInterrupt
+
+            with self.assertRaises(KeyboardInterrupt):
+                backup.restore_backup(
+                    archive, target, safety_backup_dir=root / "safety",
+                    progress=cancel_at_second_theme,
+                )
+            self.assertEqual([path.name for path in target.iterdir()], ["A"])
+            self.assertEqual((target / "A" / "mine.txt").read_bytes(), b"keep")
+
+
+class DamagedBackupTests(unittest.TestCase):
+    def test_a_file_that_is_not_a_zip_is_an_invalid_backup(self) -> None:
+        # BadZipFile escaped the window's except clause, which showed nothing.
+        with tempfile.TemporaryDirectory() as tmp:
+            bogus = Path(tmp) / "backup.zip"
+            bogus.write_text("not a zip", encoding="utf-8")
+            for action in (
+                lambda: backup.inspect_backup(bogus),
+                lambda: backup.restore_backup(bogus, Path(tmp) / "icons"),
+            ):
+                with self.assertRaises(ValueError) as caught:
+                    action()
+                self.assertEqual(str(caught.exception), tr("err_backup_invalid"))
+
+
+class RestoredTriggerTests(unittest.TestCase):
+    def test_restored_triggers_survive_the_next_load(self) -> None:
+        current = default_settings()
+        current.update(shuffle_triggers=["startup"], random_on_start=True)
+        merged = backup.merge_restored_settings(current, {"shuffle_triggers": ["timer"]})
+        migrate_triggers(merged)  # runs on every load
+        self.assertEqual(merged["shuffle_triggers"], ["timer"])
 
 
 if __name__ == "__main__":

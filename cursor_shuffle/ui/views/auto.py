@@ -21,9 +21,6 @@ from ..deps import dep
 from ..tokens import AUTO_VIEW_MAX_WIDTH
 from ..widgets import SettingsComboBox, SettingsSpinBox, make_card
 
-GLOBAL_SHORTCUT_SUPPORTED = dep("sys").platform != "win32"
-
-
 class AutoView:
     """Builds the Automation page. All behaviour lives on ``MainWindow``."""
 
@@ -32,15 +29,10 @@ class AutoView:
         self.public_shortcuts = None
         self.btn_update_gnome = None
         self.cli_hint = None
-        self._apply_platform_gating()
         self.page, self.column = self._make_scroll()
         self._build_scheduler_card()
         self._build_pin_card()
         self._build_save_row()
-
-    def _apply_platform_gating(self) -> None:
-        global GLOBAL_SHORTCUT_SUPPORTED
-        GLOBAL_SHORTCUT_SUPPORTED = dep("sys").platform != "win32"
 
     @staticmethod
     def _make_scroll() -> tuple[QScrollArea, QVBoxLayout]:
@@ -309,9 +301,6 @@ class AutoView:
         save_row.addWidget(window.automation_save_btn)
         self.column.addLayout(save_row)
         self.column.addStretch()
-
-    def refresh_appearance_icons(self) -> None:
-        self._window.views.settings.refresh_appearance_icons()
 
     def set_bag_status(self, text: str) -> None:
         window = self._window

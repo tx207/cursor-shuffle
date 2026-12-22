@@ -37,9 +37,6 @@ class _BackgroundTask(QThread):
     def request_cancel(self) -> None:
         self._cancel_requested = True
 
-    def is_cancel_requested(self) -> bool:
-        return self._cancel_requested
-
     def _progress(self, percent: int, message: str) -> None:
         if self._cancel_requested:
             raise WindowsImportCancelled(message)

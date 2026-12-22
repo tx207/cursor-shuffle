@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -56,7 +57,8 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_ID, APP_NAME, APP_VERSION
-from ..backup import create_backup, inspect_backup, restore_backup
+from ..backup import create_backup, inspect_backup, merge_restored_settings, restore_backup
+from ..cursor_customization import mixed_theme_sources
 from ..i18n import Translator, set_default_language
 from ..platform_backend import IPC_SERVER_NAME, update_ini_section
 from ..randomizer import (
@@ -77,6 +79,7 @@ from ..randomizer import (
     record_shuffle_outcome,
     sanitize_pinned_roles,
     sanitize_triggers,
+    store_triggers,
 )
 from ..xcursor import (
     evict_theme_cache,
@@ -211,6 +214,9 @@ class MainWindow(QMainWindow):
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self._on_scheduled_shuffle)
         self._schedule_fired_key = ""
+        self._idle_fired = False
+        self._shuffle_failed = False
+        self._last_apply_warning = ""
         self._schedule_ticker = QTimer(self)
         self._schedule_ticker.setInterval(15000)
         self._schedule_ticker.timeout.connect(self._check_schedule_and_idle)
@@ -307,7 +313,8 @@ class MainWindow(QMainWindow):
         try:
             from .stylesheet import apply_appearance
 
-            resolved = apply_appearance(app, requested)
+            with self._input_filters_detached(app):
+                resolved = apply_appearance(app, requested)
         except Exception:
             try:
                 resolved = tokens.set_active_mode(tokens.resolve_appearance(requested))
@@ -328,6 +335,28 @@ class MainWindow(QMainWindow):
                 overlay.raise_()
                 self._animate_page_enter(overlay, outgoing=True)
         return resolved
+
+    @contextmanager
+    def _input_filters_detached(self, app):
+        """Take the app-wide input filters off ``app`` while it restyles.
+
+        The preview and elevation filters act on mouse, key, hover and layout
+        events, but receive every event. A restyle sends some 25,000 style,
+        font and palette events, and running both filters in Python for each
+        one nearly doubled the time of a theme switch.
+        """
+        from .elevation import elevation_controller
+
+        filters = [elevation_controller(app)]
+        if getattr(getattr(self, "preview", None), "_event_filter_installed", False):
+            filters.append(self.preview)  # installed last, so it still runs first
+        for event_filter in filters:
+            app.removeEventFilter(event_filter)
+        try:
+            yield
+        finally:
+            for event_filter in filters:
+                app.installEventFilter(event_filter)
 
     def _refresh_appearance(self) -> None:
         """Repaint widgets that draw palette colours themselves (not via QSS).
@@ -401,12 +430,6 @@ class MainWindow(QMainWindow):
     # --- Translation helpers ---------------------------------------------
     def tr_key(self, key: str, **kwargs) -> str:
         return self.i18n.tr(key, **kwargs)
-
-    def _t(self, key: str, fallback: str, **kwargs) -> str:
-        res = self.tr_key(key, **kwargs)
-        if res == key:
-            return fallback.format(**kwargs) if kwargs else fallback
-        return res
 
     def _bind_translation(self, target, key: str, *, setter: str = "setText", formatter=None):
         """Remember an explicit translation key for an already-created widget."""
@@ -673,7 +696,11 @@ class MainWindow(QMainWindow):
         if "idle" in triggers:
             secs = idle_seconds()
             idle_needed = max(1, int(self.settings.get("idle_minutes", 5) or 5)) * 60
-            if secs is not None and secs >= idle_needed:
+            if secs is None or secs < idle_needed:
+                self._idle_fired = False
+            elif not self._idle_fired:
+                # Rotate once per idle period, not on every tick while away.
+                self._idle_fired = True
                 self.randomize(trigger="idle")
 
     # --- Background task plumbing (scan / import / convert) ---
@@ -913,39 +940,42 @@ class MainWindow(QMainWindow):
                     reply = "DEFAULT_PAUSED"
                 elif triggered:
                     reply = f"APPLIED:{self.current_id}"
+                elif self._shuffle_failed:
+                    reply = "APPLY_ERROR:shuffle"
                 else:
                     reply = (
                         f"COUNTED:{int(self.settings.get('shuffle_click_counter', 0) or 0)}"
                         f"/{int(self.settings.get('clicks_per_shuffle', 5) or 5)}"
                     )
             elif cmd == "RANDOM_FORCE":
-                self.randomize(trigger="timer")
-                reply = (
-                    "DEFAULT_PAUSED" if self._default_mode else f"APPLIED:{self.current_id}"
-                )
+                triggered = self.randomize(trigger="force")
+                if self._default_mode:
+                    reply = "DEFAULT_PAUSED"
+                else:
+                    reply = f"APPLIED:{self.current_id}" if triggered else "NOT_APPLIED"
             elif cmd.startswith("APPLY:"):
                 tid = cmd.split(":", 1)[1].strip()
                 if tid:
-                    self._apply_by_id(tid, show_dialog=False)
-                    reply = f"APPLIED:{tid}"
+                    applied = self._apply_by_id(tid, show_dialog=False)
+                    reply = f"APPLIED:{tid}" if applied else f"APPLY_ERROR:{tid}"
             elif cmd.startswith("SIZE:"):
                 raw_sz = cmd.split(":", 1)[1].strip()
                 if raw_sz.isdigit():
                     clamped = max(16, min(64, int(raw_sz)))
                     self.size.setValue(clamped)
+                    applied = True
                     if self._default_mode:
                         self.settings["size"] = clamped
                         self.save_settings()
                     elif self.current_id:
-                        self._apply_by_id(self.current_id, show_dialog=False)
-                    reply = f"SIZE:{clamped}"
+                        applied = self._apply_by_id(self.current_id, show_dialog=False)
+                    reply = f"SIZE:{clamped}" if applied else f"APPLY_ERROR:{self.current_id}"
             elif cmd.startswith("SETMODE:"):
                 # Legacy 2.0 compat: an old mode id maps onto trigger situations.
                 mode_id = cmd.split(":", 1)[1].strip()
                 mapped = LEGACY_MODE_TO_TRIGGERS.get(mode_id)
                 if mapped is not None:
-                    self.settings["shuffle_triggers"] = list(mapped)
-                    self.settings["random_enabled"] = "timer" in mapped
+                    store_triggers(self.settings, list(mapped))
                     self.settings["shuffle_click_counter"] = 0
                     self.settings["shuffle_bag"] = []
                     self.save_settings()
@@ -960,9 +990,7 @@ class MainWindow(QMainWindow):
                 wanted = sanitize_triggers(
                     [part.strip() for part in raw.split(",") if part.strip()]
                 )
-                self.settings["shuffle_triggers"] = wanted
-                self.settings["random_enabled"] = "timer" in wanted
-                self.settings["random_on_start"] = "startup" in wanted
+                store_triggers(self.settings, wanted)
                 self.save_settings()
                 self._arm_timer()
                 self._on_triggers_changed()
@@ -973,23 +1001,12 @@ class MainWindow(QMainWindow):
                 spec = cmd.split(":", 1)[1].strip()
                 role, _, pin_theme = spec.partition("=")
                 role, pin_theme = role.strip(), pin_theme.strip()
-                pins = sanitize_pinned_roles(self.settings.get("pinned_roles"))
                 if role not in CANONICAL_ROLES:
                     reply = "ERROR:unknown-role"
-                elif pin_theme:
-                    pins[role] = pin_theme
-                    self.settings["pinned_roles"] = pins
-                    self.save_settings()
-                    self._rebuild_pin_combos()
-                    self._on_triggers_changed()
-                    reply = f"PIN:{role}={pin_theme}"
                 else:
-                    pins.pop(role, None)
-                    self.settings["pinned_roles"] = pins
-                    self.save_settings()
+                    self._set_pin(role, pin_theme)
                     self._rebuild_pin_combos()
-                    self._on_triggers_changed()
-                    reply = f"UNPIN:{role}"
+                    reply = f"PIN:{role}={pin_theme}" if pin_theme else f"UNPIN:{role}"
             elif cmd == "STATUS":
                 bag_len = len(self.settings.get("shuffle_bag", []))
                 trig_str = ",".join(sanitize_triggers(self.settings.get("shuffle_triggers"))) or "-"
@@ -1127,8 +1144,8 @@ class MainWindow(QMainWindow):
         # Crossfades ease in and out; incoming panels accelerate sooner so
         # navigation still feels immediate. The Bézier endpoints stay flat
         # to avoid a sudden opacity change at either end of the transition.
-        duration, acceleration, braking = (220, 0.38, 0.22) if outgoing else (160, 0.18, 0.30)
-        if tokens.active_mode() == "retro":
+        duration, acceleration, braking = (120, 0.38, 0.22) if outgoing else (160, 0.18, 0.30)
+        if tokens.active_mode() == "retro" and not outgoing:
             duration = 300
         curve = QEasingCurve(QEasingCurve.Type.BezierSpline)
         curve.addCubicBezierSegment(
@@ -1209,15 +1226,22 @@ class MainWindow(QMainWindow):
 
     def _sync_system_toggles(self) -> None:
         self._toggle_sync_revision += 1
+        self._apply_local_toggles()
+        self._show_probed_toggles(*self._probe_system_toggles())
+
+    def _probe_system_toggles(self, _progress=None) -> tuple[bool, bool | None]:
+        """Toggle states that take a subprocess to read; ``None`` = not supported."""
+        flatpak_on = None
+        if dep("is_flatpak_override_supported")():
+            flatpak_on = dep("is_flatpak_cursor_override_enabled")()
+        return dep("is_gnome_shortcut_registered")(), flatpak_on
+
+    def _show_probed_toggles(self, shortcut_on: bool, flatpak_on: bool | None) -> None:
         self._syncing_toggles = True
         try:
-            self.autostart_toggle.setChecked(dep("is_autostart_enabled")())
-            self.gnome_shortcut_toggle.setChecked(dep("is_gnome_shortcut_registered")())
-            if dep("is_flatpak_override_supported")():
-                self.flatpak_override_toggle.setChecked(
-                    dep("is_flatpak_cursor_override_enabled")()
-                )
-            self._refresh_desktop_launcher_button()
+            self.gnome_shortcut_toggle.setChecked(bool(shortcut_on))
+            if flatpak_on is not None:
+                self.flatpak_override_toggle.setChecked(bool(flatpak_on))
         finally:
             self._syncing_toggles = False
         self._update_status_indicator()
@@ -1228,15 +1252,7 @@ class MainWindow(QMainWindow):
             return
         self._toggle_sync_running = True
         revision = self._toggle_sync_revision
-        check_flatpak = dep("is_flatpak_override_supported")()
-
-        def _probe(_progress):
-            return (
-                dep("is_gnome_shortcut_registered")(),
-                dep("is_flatpak_cursor_override_enabled")() if check_flatpak else None,
-            )
-
-        task = _BackgroundTask(_probe, self)
+        task = _BackgroundTask(self._probe_system_toggles, self)
         self._background_tasks.append(task)
 
         def _finish(result=None) -> None:
@@ -1249,15 +1265,7 @@ class MainWindow(QMainWindow):
                 or revision != self._toggle_sync_revision
             ):
                 return
-            shortcut_on, flatpak_on = result
-            self._syncing_toggles = True
-            try:
-                self.gnome_shortcut_toggle.setChecked(bool(shortcut_on))
-                if flatpak_on is not None:
-                    self.flatpak_override_toggle.setChecked(bool(flatpak_on))
-            finally:
-                self._syncing_toggles = False
-            self._update_status_indicator()
+            self._show_probed_toggles(*result)
 
         task.succeeded.connect(_finish)
         task.failed.connect(lambda _msg: _finish(None))
@@ -1283,7 +1291,7 @@ class MainWindow(QMainWindow):
             self._syncing_toggles = True
             self.gnome_shortcut_toggle.setChecked(False)
             self._syncing_toggles = False
-            dep("QMessageBox").warning(self, APP_NAME, self.tr_key("gnome_gsettings_missing"))
+            self._warn_shortcut_unsupported()
             return
         if checked:
             accel = self.gnome_accel.text().strip() or "<Primary><Alt>r"
@@ -1299,7 +1307,16 @@ class MainWindow(QMainWindow):
             self._syncing_toggles = False
             dep("QMessageBox").warning(self, APP_NAME, msg)
 
+    def _warn_shortcut_unsupported(self) -> None:
+        command = dep("build_cli_command")("--random")
+        dep("QMessageBox").warning(
+            self, APP_NAME, self.tr_key("gnome_shortcut_unsupported", cmd=command)
+        )
+
     def _on_update_gnome_accel(self) -> None:
+        if not dep("supports_global_shortcut")():
+            self._warn_shortcut_unsupported()
+            return
         accel = self.gnome_accel.text().strip() or "<Primary><Alt>r"
         self.settings["gnome_shortcut"] = accel
         self.save_settings()
@@ -1640,12 +1657,6 @@ class MainWindow(QMainWindow):
 
     def _current_ui_state(self) -> UiState:
         """Snapshot of everything the presentation layer derives from."""
-        selected = self.selected() if hasattr(self, "list") else None
-        selected_missing = bool(
-            selected and (selected.get("missing") or selected.get("missing_roles"))
-        )
-        selected_is_mixed = bool(selected and (selected.get("is_mixed") or is_mixed_theme(selected)))
-        selected_is_virtual = bool(selected and selected.get("virtual"))
         if self.themes:
             pool_size = len(get_shuffle_pool(self.themes, self.settings))
         else:
@@ -1675,9 +1686,6 @@ class MainWindow(QMainWindow):
             display_proto=self.display_proto,
             autostart_enabled=bool(dep("is_autostart_enabled")()),
             hotkey=self.settings.get("hotkey", "Ctrl+Alt+R"),
-            selected_missing=selected_missing,
-            selected_is_mixed=selected_is_mixed,
-            selected_is_virtual=selected_is_virtual,
         )
 
     def _update_status_indicator(self) -> None:
@@ -1758,13 +1766,8 @@ class MainWindow(QMainWindow):
             combo.blockSignals(False)
         self._populating_pins = False
 
-    def _on_pin_changed(self, role: str) -> None:
-        if getattr(self, "_populating_pins", False) or not hasattr(self, "pin_combos"):
-            return
-        combo = self.pin_combos.get(role)
-        if combo is None:
-            return
-        theme_id = combo.currentData() or ""
+    def _set_pin(self, role: str, theme_id: str) -> dict[str, str]:
+        """Pin ``role`` to ``theme_id`` (empty unpins), save, and return all pins."""
         pins = sanitize_pinned_roles(self.settings.get("pinned_roles"))
         if theme_id:
             pins[role] = theme_id
@@ -1773,6 +1776,16 @@ class MainWindow(QMainWindow):
         self.settings["pinned_roles"] = pins
         self.save_settings()
         self._on_triggers_changed()
+        return pins
+
+    def _on_pin_changed(self, role: str) -> None:
+        if getattr(self, "_populating_pins", False) or not hasattr(self, "pin_combos"):
+            return
+        combo = self.pin_combos.get(role)
+        if combo is None:
+            return
+        theme_id = combo.currentData() or ""
+        pins = self._set_pin(role, theme_id)
         if self._default_mode:
             self.show_toast(self.tr_key("toast_default_mode_active"), kind="info")
         elif theme_id:
@@ -1808,16 +1821,8 @@ class MainWindow(QMainWindow):
         base_id = self.current_id if self.current_id in by_id_all else pool[0]["id"]
         assignments = {role: base_id for role in CANONICAL_ROLES}
         assignments.update(pins)
-        sources = {base_id: by_id_all[base_id]}
-        for tid in pins.values():
-            sources[tid] = by_id_all[tid]
         try:
-            mixed_id, _mixed_path = dep("generate_mixed_cursor_theme")(
-                sources,
-                assignments,
-                dep("USER_THEMES"),
-                display_label="Pinned",
-            )
+            mixed_id, _mixed_path = self._generate_mixed(assignments, "Pinned")
         except (OSError, ValueError) as exc:
             self.show_toast(str(exc), kind="error")
             return False
@@ -2046,8 +2051,6 @@ class MainWindow(QMainWindow):
         self._pending_refresh_after = after
         self._pending_refresh_preview_force = preview_force
         self._set_button_busy(getattr(self.views.library, "btn_refresh", None), True)
-        if hasattr(self, "user_is_scanning_label"):
-            pass
         self._update_status_indicator()
         scan_revision = self._library_revision
         task = _BackgroundTask(lambda _progress: dep("scan_themes")(), self)
@@ -2254,7 +2257,7 @@ class MainWindow(QMainWindow):
         self._prime_thumbnails_async(self.themes)
 
     def _fill_library_item(self, item, t: dict, included_set: set) -> None:
-        is_mixed = bool(t.get("is_mixed") or is_mixed_theme(t))
+        is_mixed = is_mixed_theme(t)
         is_virtual = bool(t.get("virtual"))
         missing_roles = [str(role) for role in (t.get("missing_roles") or [])]
         has_missing = bool(t.get("missing") or missing_roles)
@@ -2345,20 +2348,16 @@ class MainWindow(QMainWindow):
         if self.source_filter.currentIndex() == 3:
             self.filter_themes(self.search.text())
 
-    def _select_all_user_in_pool(self) -> None:
+    def _set_pool(self, wanted) -> None:
+        """Tick exactly the rows ``wanted`` accepts and start a new shuffle bag."""
         self._populating_list = True
         included: list[str] = []
         for i in range(self.list.count()):
             it = self.list.item(i)
-            theme_id = it.data(ROLE_ID)
-            is_user = (
-                bool(it.data(ROLE_USER))
-                and not bool(it.data(ROLE_GENERATED))
-                and not is_generated_theme_id(theme_id)
-            )
-            it.setCheckState(Qt.CheckState.Checked if is_user else Qt.CheckState.Unchecked)
-            if is_user:
-                included.append(theme_id)
+            checked = wanted(it)
+            it.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+            if checked:
+                included.append(it.data(ROLE_ID))
         self._populating_list = False
         self.settings["random_included"] = included
         self.settings["shuffle_bag"] = []
@@ -2367,17 +2366,23 @@ class MainWindow(QMainWindow):
         self._update_status_indicator()
         self.filter_themes(self.search.text())
 
+    def _select_all_user_in_pool(self) -> None:
+        self._set_pool(
+            lambda it: bool(it.data(ROLE_USER))
+            and not bool(it.data(ROLE_GENERATED))
+            and not is_generated_theme_id(it.data(ROLE_ID))
+        )
+
     def _clear_all_in_pool(self) -> None:
-        self._populating_list = True
-        for i in range(self.list.count()):
-            self.list.item(i).setCheckState(Qt.CheckState.Unchecked)
-        self._populating_list = False
-        self.settings["random_included"] = []
-        self.settings["shuffle_bag"] = []
-        self.save_settings()
-        self.list.viewport().update()
-        self._update_status_indicator()
-        self.filter_themes(self.search.text())
+        self._set_pool(lambda _it: False)
+
+    def _add_to_pool(self, theme_ids) -> bool:
+        """Append ids not yet in the shuffle pool; True if any were new."""
+        included = list(self.settings.get("random_included") or [])
+        new = [tid for tid in dict.fromkeys(theme_ids) if tid not in included]
+        if new:
+            self.settings["random_included"] = included + new
+        return bool(new)
 
     def filter_themes(self, text: str) -> None:
         q = text.lower().strip()
@@ -2461,7 +2466,7 @@ class MainWindow(QMainWindow):
             self.btn_mixed_random.setVisible(False)
             self.btn_mixed_random.setEnabled(False)
             return
-        is_mixed = bool(t.get("is_mixed") or is_mixed_theme(t))
+        is_mixed = is_mixed_theme(t)
         is_virtual = bool(t.get("virtual"))
         self._set_virtual_details(is_virtual)
         self.btn_pack_info.setVisible(not is_virtual)
@@ -2501,7 +2506,7 @@ class MainWindow(QMainWindow):
         t = self.selected()
         if not t:
             return
-        is_mixed = bool(t.get("is_mixed") or is_mixed_theme(t))
+        is_mixed = is_mixed_theme(t)
         kind = (
             self.tr_key("tag_mixed")
             if is_mixed
@@ -2585,7 +2590,7 @@ class MainWindow(QMainWindow):
         theme = self.selected()
         if not theme:
             return
-        separate = bool(theme.get("is_mixed") or is_mixed_theme(theme))
+        separate = is_mixed_theme(theme)
         check = self.trigger_checks["per_role"]
         triggers = sanitize_triggers(self.settings.get("shuffle_triggers"))
         if ("per_role" in triggers) != separate:
@@ -2623,7 +2628,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "shortcut"):
             self.shortcut.setEnabled(not enabled)
         selected = self.selected() if hasattr(self, "list") else None
-        mixed_selected = bool(selected and (selected.get("is_mixed") or is_mixed_theme(selected)))
+        mixed_selected = is_mixed_theme(selected)
         for button in (
             getattr(self, "header_random_btn", None),
             getattr(self, "random_btn", None),
@@ -2760,15 +2765,20 @@ class MainWindow(QMainWindow):
         )
         if errors:
             detail = "\n".join(errors[:5])
-            self.show_toast(f"{self.tr_key('msg_applied_title')}: {detail}", kind="error")
+            # Automatic rotations would repeat the same warning every time.
+            if show_dialog or detail != self._last_apply_warning:
+                self.show_toast(f"{self.tr_key('msg_applied_title')}: {detail}", kind="error")
+            self._last_apply_warning = detail
             if show_dialog:
                 dep("QMessageBox").warning(
                     self,
                     self.tr_key("msg_applied_title"),
                     self.tr_key("msg_applied_body") + "\n\n" + detail,
                 )
-        elif show_dialog:
-            self.show_toast(self.tr_key("toast_applied", name=theme_id), kind="success")
+        else:
+            self._last_apply_warning = ""
+            if show_dialog:
+                self.show_toast(self.tr_key("toast_applied", name=theme_id), kind="success")
         return True
 
     def apply_selected(self, *_args) -> None:
@@ -2904,21 +2914,37 @@ class MainWindow(QMainWindow):
             if is_mixed_theme(theme) and theme.get("path")
         ]
 
-    def _generate_mixed(self, assignments: dict[str, str]) -> tuple[str, Path]:
-        """Build the generated Mixed pack for ``assignments`` (may raise OSError/ValueError)."""
-        by_id = {
-            theme["id"]: Path(theme["path"])
-            for theme in self.themes
-            if not is_generated_theme(theme) and theme.get("path")
-        }
-        sources = {
-            theme_id: by_id[theme_id]
-            for theme_id in set(assignments.values())
-            if theme_id in by_id
-        }
+    def _generate_mixed(
+        self, assignments: dict[str, str], label: str = "Mixed"
+    ) -> tuple[str, Path]:
+        """Build a generated pack for ``assignments`` (may raise OSError/ValueError)."""
         return dep("generate_mixed_cursor_theme")(
-            sources, assignments, dep("USER_THEMES"), display_label="Mixed"
+            mixed_theme_sources(self.themes, assignments),
+            assignments,
+            dep("USER_THEMES"),
+            display_label=label,
         )
+
+    def _apply_mixed_plan(self, plan: dict) -> str | None:
+        """Generate and apply the Mixed pack for ``plan``; its id, or None on failure."""
+        assignments = plan["role_assignments"]
+        old_mixed_paths = self._mixed_theme_paths()
+        try:
+            mixed_id, mixed_path = self._generate_mixed(assignments)
+        except (OSError, ValueError) as exc:
+            self.save_settings()
+            self.show_toast(str(exc), kind="error")
+            return None
+        self.settings["mixed_theme_id"] = mixed_id
+        self.settings["per_role_last_assignments"] = dict(assignments)
+        record_shuffle_outcome(self.settings, mixed_id)
+        base_id = plan["choice"]["id"] if plan.get("choice") else ""
+        if not self._apply_by_id(
+            mixed_id, show_dialog=False, custom_base_id=base_id, defer_preview=True
+        ):
+            return None
+        self._refresh_mixed_after_rotation(mixed_id, mixed_path, old_mixed_paths)
+        return mixed_id
 
     def randomize_mixed(self, *_args, allow_default_exit: bool = False) -> bool:
         """Re-roll every eligible component of the pinned Mixed pack.
@@ -2937,7 +2963,6 @@ class MainWindow(QMainWindow):
             self._pulse_button(getattr(self, "btn_mixed_random", None), "info")
             self.show_toast(self.tr_key("shuffle_pool_empty"), kind="info")
             return False
-        old_mixed_paths = self._mixed_theme_paths()
         plan = plan_mixed_shuffle(self.themes, self.settings)
         self.settings["shuffle_bag"] = plan["shuffle_bag"]
         self.settings["role_bags"] = plan["role_bags"]
@@ -2947,31 +2972,15 @@ class MainWindow(QMainWindow):
             self._update_status_indicator()
             self.show_toast(self.tr_key("shuffle_pool_empty"), kind="info")
             return False
-        assignments = plan.get("role_assignments")
-        if not plan.get("triggered") or not assignments:
+        if not plan.get("triggered") or not plan.get("role_assignments"):
             self.save_settings()
             self._update_status_indicator()
             return False
 
-        try:
-            mixed_id, _mixed_path = self._generate_mixed(assignments)
-        except (OSError, ValueError) as exc:
-            self.save_settings()
-            self._pulse_button(getattr(self, "btn_mixed_random", None), "error")
-            self.show_toast(str(exc), kind="error")
-            return False
-
-        self.settings["mixed_theme_id"] = mixed_id
-        self.settings["per_role_last_assignments"] = dict(assignments)
-        record_shuffle_outcome(self.settings, mixed_id)
-        base_id = plan["choice"]["id"] if plan.get("choice") else ""
-        if not self._apply_by_id(
-            mixed_id, show_dialog=False, custom_base_id=base_id, defer_preview=True
-        ):
+        if self._apply_mixed_plan(plan) is None:
             self._pulse_button(getattr(self, "btn_mixed_random", None), "error")
             return False
         self.save_settings()
-        self._refresh_mixed_after_rotation(mixed_id, _mixed_path, old_mixed_paths)
         self._update_status_indicator()
         self._pulse_button(getattr(self, "btn_mixed_random", None), "success")
         self.show_toast(self.tr_key("toast_mixed_shuffled"), kind="success", timeout_ms=3500)
@@ -2993,6 +3002,7 @@ class MainWindow(QMainWindow):
         args (Qt ``clicked`` checked-state) are accepted and ignored.
         Returns True when a rotation actually happened.
         """
+        self._shuffle_failed = False
         if self._apply_in_progress:
             return False
         if trigger is None:
@@ -3051,28 +3061,13 @@ class MainWindow(QMainWindow):
             return False
 
         self.settings["last_random_at"] = time.time()
-        old_mixed_paths = self._mixed_theme_paths()
 
         if plan.get("role_assignments"):
-            assignments = plan["role_assignments"]
-            try:
-                mixed_id, _mixed_path = self._generate_mixed(assignments)
-            except (OSError, ValueError) as exc:
-                self.save_settings()
+            choice_name = self._apply_mixed_plan(plan)
+            if choice_name is None:
                 self._pulse_button(feedback_btn, "error")
-                self.show_toast(str(exc), kind="error")
+                self._shuffle_failed = True
                 return False
-            self.settings["per_role_last_assignments"] = dict(assignments)
-            self.settings["mixed_theme_id"] = mixed_id
-            base_id = plan["choice"]["id"] if plan.get("choice") else ""
-            record_shuffle_outcome(self.settings, mixed_id)
-            if not self._apply_by_id(
-                mixed_id, show_dialog=False, custom_base_id=base_id, defer_preview=True
-            ):
-                self._pulse_button(feedback_btn, "error")
-                return False
-            self._refresh_mixed_after_rotation(mixed_id, _mixed_path, old_mixed_paths)
-            choice_name = mixed_id
         else:
             choice = plan.get("choice")
             if not choice:
@@ -3084,13 +3079,14 @@ class MainWindow(QMainWindow):
             record_shuffle_outcome(self.settings, choice["id"])
             if not self._apply_by_id(choice["id"], show_dialog=False, defer_preview=True):
                 self._pulse_button(feedback_btn, "error")
+                self._shuffle_failed = True
                 return False
             # The row signal was deferred; reload even if the selection did not move.
             self.show_details(self.list.currentItem(), force_preview=True)
             choice_name = choice.get("name", choice["id"])
 
         remaining = len(plan["shuffle_bag"])
-        if trigger == "timer" or (
+        if trigger in ("timer", "force") or (
             is_manual and self.settings.get("reset_timer_on_manual", True)
         ):
             self._arm_timer()
@@ -3280,16 +3276,7 @@ class MainWindow(QMainWindow):
 
     def _register_imported_themes(self, installed_ids: list[str]) -> None:
         """Add freshly imported packs to the shuffle pool (GUI thread only)."""
-        if not installed_ids:
-            return
-        included = list(self.settings.get("random_included", []))
-        changed = False
-        for theme_id in installed_ids:
-            if theme_id not in included:
-                included.append(theme_id)
-                changed = True
-        if changed:
-            self.settings["random_included"] = included
+        if self._add_to_pool(installed_ids):
             self.save_settings()
 
     def _after_import_done(self, installed_ids: list[str]) -> None:
@@ -3491,10 +3478,7 @@ class MainWindow(QMainWindow):
             )
 
         def _done(result) -> None:
-            included = list(self.settings.get("random_included", []))
-            if result.theme_id not in included:
-                included.append(result.theme_id)
-                self.settings["random_included"] = included
+            if self._add_to_pool([result.theme_id]):
                 self.save_settings()
             if self._default_mode:
                 self._default_saved_theme_id = result.theme_id
@@ -3651,7 +3635,7 @@ class MainWindow(QMainWindow):
                 dest_path,
                 active_theme=active_theme,
                 app_version=APP_VERSION,
-                progress=progress,
+                progress=lambda percent, _theme: progress(percent, backup_label),
             )
 
         def _done(manifest) -> None:
@@ -3669,7 +3653,11 @@ class MainWindow(QMainWindow):
             dep("QMessageBox").critical(self, self.tr_key("backup_error_title"), message)
 
         self._run_background_with_progress(
-            self.tr_key("act_backup_create"), _work, _done, on_failed=_failed
+            self.tr_key("act_backup_create"),
+            _work,
+            _done,
+            on_cancelled=lambda: self.show_toast(self.tr_key("backup_cancelled"), kind="info"),
+            on_failed=_failed,
         )
 
     def _apply_restored_settings_to_ui(self) -> None:
@@ -3790,7 +3778,11 @@ class MainWindow(QMainWindow):
         restoring_label = self.tr_key("import_progress_restoring")
 
         def _work(progress):
+            def step(percent: int, _theme: str = "") -> None:
+                progress(percent, restoring_label)
+
             # Safety copy of the current setup, taken off the GUI thread.
+            step(5)
             try:
                 safety_zip = (
                     CONFIG_DIR
@@ -3803,32 +3795,23 @@ class MainWindow(QMainWindow):
                     safety_zip,
                     active_theme=active_theme,
                     app_version=APP_VERSION,
+                    progress=lambda percent, _theme: step(percent // 2),
                 )
             except (OSError, ValueError):
                 pass
-            progress(5, restoring_label)
-            return restore_backup(archive_path, dep("USER_THEMES"), progress=progress)
+            step(50)
+            return restore_backup(
+                archive_path,
+                dep("USER_THEMES"),
+                progress=lambda percent, _theme: step(50 + percent // 2),
+            )
 
         def _done(result) -> None:
             restored = result.get("restored_themes") or []
-            restored_settings = result.get("settings") or {}
-            for key, value in restored_settings.items():
-                if key in (
-                    "active_theme",
-                    "default_mode",
-                    "shuffle_bag",
-                    "role_bags",
-                    "shuffle_click_counter",
-                    "last_random_at",
-                    "per_role_last_assignments",
-                ):
-                    continue
-                self.settings[key] = value
-            pool = list(self.settings.get("random_included") or [])
-            for tid in restored:
-                if tid not in pool:
-                    pool.append(tid)
-            self.settings["random_included"] = pool
+            # Only the portable preferences in the archive are taken over.
+            # History, cursor mappings and first-run flags belong to this machine.
+            merge_restored_settings(self.settings, manifest.get("settings") or {})
+            self._add_to_pool(restored)
             self.save_settings()
             if restored:
                 body = self.tr_key("backup_restored", themes=len(restored))
@@ -3845,11 +3828,14 @@ class MainWindow(QMainWindow):
             dep("QMessageBox").critical(self, self.tr_key("backup_error_title"), message)
 
         self._run_background_with_progress(
-            self.tr_key("act_backup_restore"), _work, _done, on_failed=_failed
+            self.tr_key("act_backup_restore"),
+            _work,
+            _done,
+            on_cancelled=lambda: self.show_toast(self.tr_key("backup_cancelled"), kind="info"),
+            on_failed=_failed,
         )
 
-        # --- Update checker (Windows) ------------------------------------------
-
+    # --- Update checker (Windows) ------------------------------------------
     def check_for_updates(self, *, manual: bool = True) -> None:
         """Check GitHub Releases on Windows without blocking the interface."""
         if dep("sys").platform != "win32":

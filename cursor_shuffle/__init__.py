@@ -18,9 +18,8 @@ def _resolve_app_version() -> str:
 APP_VERSION = _resolve_app_version()
 
 LEGACY_CONFIG_DIRS = ("cursorpack-manager", "cursor-manager")
-LEGACY_APP_ID = "io.github.tx207.cursor-manager"
 
 __all__ = [
     "APP_ID", "APP_NAME", "APP_SLUG", "APP_VERSION",
-    "LEGACY_CONFIG_DIRS", "LEGACY_APP_ID",
+    "LEGACY_CONFIG_DIRS",
 ]

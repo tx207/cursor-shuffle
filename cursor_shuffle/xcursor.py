@@ -23,6 +23,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 from . import APP_ID
 from .randomizer import CANONICAL_ROLES
+from .windows_cursor import SYMLINK_ALIASES, map_windows_filename
 
 IS_FLATPAK = bool(os.environ.get("FLATPAK_ID")) or Path("/.flatpak-info").is_file()
 SYSTEM_THEME_DIRS = (Path("/usr/share/icons"), Path("/usr/local/share/icons"))
@@ -58,52 +59,29 @@ CUSTOM_THEME_MARKERS = (
 )
 
 CursorFrame = tuple["QImage", int, int, int]
-_ROLE_ALIASES = {
-    "default": ("left_ptr", "arrow"),
-    "pointer": ("hand", "hand2", "pointing_hand"),
-    "wait": ("watch",),
-    "text": ("xterm", "ibeam"),
-    "fleur": ("move", "size_all"),
+
+# Both lookups are built once: scanning a library asks for a role for every
+# file of every theme.  Names are listed in order of preference.
+_ROLE_NAMES: dict[str, tuple[str, ...]] = {
+    role: (role, *SYMLINK_ALIASES.get(role, ())) for role in CANONICAL_ROLES
 }
-
-
-def _role_alias_names(role: str) -> tuple[str, ...]:
-    """Return canonical names plus the aliases used by Xcursor/Windows packs."""
-    names = [role, *_ROLE_ALIASES.get(role, ())]
-    # Import lazily: windows_cursor imports CANONICAL_ROLES from randomizer,
-    # while this module is imported by several theme-generation paths.
-    try:
-        from .windows_cursor import SYMLINK_ALIASES
-
-        names.extend(SYMLINK_ALIASES.get(role, ()))
-    except ImportError:  # pragma: no cover - only for unusual partial imports
-        pass
-    return tuple(dict.fromkeys(names))
+# Earlier roles win a shared alias; a canonical name always means itself.
+_ROLE_BY_NAME: dict[str, str] = {
+    name: role for role in reversed(CANONICAL_ROLES) for name in _ROLE_NAMES[role]
+}
+_ROLE_BY_NAME.update((role, role) for role in CANONICAL_ROLES)
 
 
 def _cursor_role_for_filename(filename: str) -> str | None:
     """Map a cursor file name to a canonical role, including common aliases."""
     path = Path(filename)
-    stem = path.stem
-    map_windows_filename: Callable[[str], str | None] | None
-    try:
-        from .windows_cursor import map_windows_filename
-    except ImportError:  # pragma: no cover - only for unusual partial imports
-        map_windows_filename = None
-
     # Native Windows packs use names such as link.cur for the pointer role;
     # their mapping must take precedence over Xcursor's default-link alias.
-    windows_role = None
-    if map_windows_filename is not None and path.suffix.lower() in (".cur", ".ani"):
-        windows_role = map_windows_filename(filename)
-        if windows_role is not None:
-            return windows_role
-    if stem in CANONICAL_ROLES:
-        return stem
-    for role in CANONICAL_ROLES:
-        if stem in _role_alias_names(role):
+    if path.suffix.lower() in (".cur", ".ani"):
+        role = map_windows_filename(filename)
+        if role is not None:
             return role
-    return windows_role or (map_windows_filename(filename) if map_windows_filename else None)
+    return _ROLE_BY_NAME.get(path.stem) or map_windows_filename(filename)
 
 
 def get_system_theme_dirs() -> tuple[Path, ...]:
@@ -113,7 +91,13 @@ def get_system_theme_dirs() -> tuple[Path, ...]:
         return FLATPAK_HOST_THEME_DIRS
     if sys.platform == "win32":
         return ()
-    return SYSTEM_THEME_DIRS
+    # NixOS, Guix and custom prefixes announce their icons in XDG_DATA_DIRS.
+    extra = (
+        Path(entry) / "icons"
+        for entry in os.environ.get("XDG_DATA_DIRS", "").split(os.pathsep)
+        if os.path.isabs(entry)
+    )
+    return tuple(dict.fromkeys([*SYSTEM_THEME_DIRS, *(path for path in extra if path.is_dir())]))
 
 
 def get_user_theme_dirs() -> tuple[Path, ...]:
@@ -125,21 +109,6 @@ def get_user_theme_dirs() -> tuple[Path, ...]:
     if LEGACY_USER_THEMES.is_dir():
         dirs.append(LEGACY_USER_THEMES)
     return tuple(dirs)
-
-
-def image_to_png_bytes(image: "QImage") -> bytes:
-    """Encode a QImage as PNG for Qt/SVG consumers."""
-    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
-
-    data = QByteArray()
-    buffer = QBuffer(data)
-    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-    try:
-        if not image.save(buffer, "PNG"):
-            return b""
-        return bytes(data)
-    finally:
-        buffer.close()
 
 
 def parse_xcursor(
@@ -346,17 +315,25 @@ def _iter_theme_dirs(base: Path):
         yield theme_dir
 
 
-def scan_themes(include_custom: bool = True) -> list[dict[str, Any]]:
-    """Scan platform-appropriate system and user theme directories."""
+def scan_themes(
+    include_custom: bool = True, *, theme_id: str | None = None
+) -> list[dict[str, Any]]:
+    """Scan platform-appropriate system and user theme directories.
+
+    ``theme_id`` limits the work to that one theme (same override rules) and
+    leaves out the missing-role report, for callers that only need its path.
+    """
     themes: dict[str, dict[str, Any]] = {}
     sources = [(path, False) for path in get_system_theme_dirs()]
     sources.extend((path, True) for path in get_user_theme_dirs())
     for base, user in sources:
         for theme_dir in _iter_theme_dirs(base):
+            if theme_id is not None and theme_dir.name != theme_id:
+                continue
             if is_preview_theme_id(theme_dir.name):
                 # Transient desktop-preview artifact, never a library entry.
                 continue
-            info = load_theme_info(theme_dir)
+            info = load_theme_info(theme_dir, include_missing=theme_id is None)
             if not info:
                 continue
             if not include_custom and info.get("customized"):
@@ -423,22 +400,20 @@ def missing_cursor_roles(theme_dir: Path) -> list[str]:
     """
     found: set[str] = set()
     for theme_dir in resolve_theme_inheritance_chain(Path(theme_dir)):
-        cursors_dir = theme_dir / "cursors"
-        if not cursors_dir.is_dir():
-            continue
         try:
-            entries = sorted(cursors_dir.iterdir(), key=lambda path: path.name.lower())
+            with os.scandir(theme_dir / "cursors") as entries:
+                for entry in entries:
+                    role = _cursor_role_for_filename(entry.name)
+                    # Only touch the disk for a role that is still missing.
+                    if role is None or role in found:
+                        continue
+                    try:
+                        if entry.is_file():
+                            found.add(role)
+                    except OSError:
+                        continue
         except OSError:
             continue
-        for entry in entries:
-            try:
-                if not entry.is_file():
-                    continue
-            except OSError:
-                continue
-            role = _cursor_role_for_filename(entry.name)
-            if role is not None:
-                found.add(role)
     return [role for role in CANONICAL_ROLES if role not in found]
 
 
@@ -459,8 +434,7 @@ def find_cursor_file(theme_dir: Path, role: str, _visited: set[Path] | None = No
     if not cursors_dir.is_dir():
         return None
 
-    names = _role_alias_names(role)
-    candidates = [cursors_dir / name for name in names]
+    candidates = [cursors_dir / name for name in _ROLE_NAMES.get(role, (role,))]
     candidates.extend(cursors_dir / f"{role}{suffix}" for suffix in (".cur", ".ani"))
     for candidate in candidates:
         if not candidate.is_file():
@@ -479,8 +453,6 @@ def find_cursor_file(theme_dir: Path, role: str, _visited: set[Path] | None = No
     except OSError:
         entries = []
     if entries and any(entry.suffix.lower() in (".cur", ".ani") for entry in entries):
-        from .windows_cursor import map_windows_filename
-
         for entry in entries:
             if entry.is_file() and map_windows_filename(entry.name) == role:
                 return entry

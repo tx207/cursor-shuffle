@@ -16,16 +16,12 @@ from . import LEGACY_CONFIG_DIRS
 
 HOME = Path.home()
 XDG_CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config"))
-XDG_CACHE_HOME = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache"))
 CONFIG_DIR = XDG_CONFIG_HOME / "cursor-shuffle"
 CONFIG_FILE = CONFIG_DIR / "settings.json"
-CACHE_DIR = XDG_CACHE_HOME / "cursor-shuffle"
 
 # Windows paths
 APPDATA = Path(os.environ.get("APPDATA", HOME / "AppData" / "Roaming"))
-LOCALAPPDATA = Path(os.environ.get("LOCALAPPDATA", HOME / "AppData" / "Local"))
 WIN_CONFIG_DIR = APPDATA / "cursor-shuffle"
-WIN_CONFIG_FILE = WIN_CONFIG_DIR / "settings.json"
 
 # Canonical Xcursor roles, in the order used by the classic 15-role schemes.
 CANONICAL_ROLES: tuple[str, ...] = (
@@ -55,7 +51,6 @@ TRIGGER_IDS: tuple[str, ...] = (
     "per_role",
     "idle",
 )
-AUTO_TRIGGER_IDS: tuple[str, ...] = tuple(t for t in TRIGGER_IDS if t not in ("clicks", "manual"))
 DEFAULT_TRIGGERS: tuple[str, ...] = ("timer", "per_role")
 
 # Manual presses bypass the cooldown between automatic rotations.
@@ -142,15 +137,6 @@ def get_config_dir() -> Path:
     config_dir = WIN_CONFIG_DIR if sys.platform == "win32" else CONFIG_DIR
     config_dir.mkdir(parents=True, exist_ok=True)
     return config_dir
-
-
-def get_cache_dir() -> Path:
-    """Return the per-user cache directory for the current OS."""
-    import sys
-
-    cache_dir = LOCALAPPDATA / "cursor-shuffle" / "cache" if sys.platform == "win32" else CACHE_DIR
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    return cache_dir
 
 
 def _get_config_file() -> Path:
@@ -424,6 +410,17 @@ def sanitize_triggers(triggers: object) -> list[str]:
     return [t for t in triggers if isinstance(t, str) and t in TRIGGER_IDS]
 
 
+def store_triggers(cfg: dict, triggers: object) -> None:
+    """Set the triggers together with the two 2.0 flags that mirror them.
+
+    ``migrate_triggers`` adds "startup" back while ``random_on_start`` is set,
+    so writing the list on its own cannot turn that trigger off.
+    """
+    cfg["shuffle_triggers"] = sanitize_triggers(triggers)
+    cfg["random_enabled"] = "timer" in cfg["shuffle_triggers"]
+    cfg["random_on_start"] = "startup" in cfg["shuffle_triggers"]
+
+
 def sanitize_pinned_roles(pinned: object) -> dict[str, str]:
     if not isinstance(pinned, dict):
         return {}
@@ -548,18 +545,6 @@ def _plan_per_role(
         assignments[role] = choice
 
     return assignments, bags
-
-
-def plan_per_role_assignments(
-    pool: list[dict],
-    settings: dict,
-    rng: Any = None,
-) -> dict[str, str]:
-    rng = rng or random
-    assignments, _bags = _plan_per_role(
-        [t["id"] for t in pool], {t["id"] for t in pool}, settings, rng,
-    )
-    return assignments
 
 
 def plan_mixed_shuffle(

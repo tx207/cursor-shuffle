@@ -100,6 +100,10 @@ if [ -d "$QT_DIR" ]; then
     rm -rf "$APPDIR/usr/bin/_internal/PySide6/QtWebEngineProcess.app" 2>/dev/null || true
 fi
 
+# The C++ runtime must come from the host: graphics drivers are loaded into this
+# process and may need a newer one than the (deliberately old) build system has.
+rm -f "$APPDIR/usr/bin/_internal/libstdc++.so.6" "$APPDIR/usr/bin/_internal/libgcc_s.so.1"
+
 echo "==> Stripping binaries…"
 find "$APPDIR/usr/bin" -type f -name '*.so*' -exec strip --strip-unneeded {} + 2>/dev/null || true
 strip --strip-unneeded "$APPDIR/usr/bin/cursor-shuffle" 2>/dev/null || true
@@ -114,6 +118,11 @@ set -e
 
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 export APPDIR="$HERE"
+# Tell the app when xcb is our choice, so host programs do not inherit it.
+unset CURSOR_SHUFFLE_FORCED_QPA
+if [ -z "${QT_QPA_PLATFORM:-}" ]; then
+    export CURSOR_SHUFFLE_FORCED_QPA=1
+fi
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-xcb}"
 
 APP_ID="io.github.tx207.cursor-shuffle"

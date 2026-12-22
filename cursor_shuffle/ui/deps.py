@@ -100,7 +100,6 @@ __all__ = [
     "is_flatpak_cursor_override_enabled",
     "is_flatpak_override_supported",
     "is_gnome_shortcut_registered",
-    "is_linux",
     "is_windows",
     "launch_windows_installer",
     "load_settings_file",
@@ -156,8 +155,3 @@ def sys_module() -> Any:
 def is_windows() -> bool:
     platform = getattr(sys_module(), "platform", _sys.platform)
     return platform == "win32"
-
-
-def is_linux() -> bool:
-    platform = getattr(sys_module(), "platform", _sys.platform)
-    return platform.startswith("linux")

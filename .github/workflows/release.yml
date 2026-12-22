@@ -12,11 +12,35 @@ permissions:
 jobs:
   build-appimage:
     runs-on: ubuntu-24.04
+    # An AppImage needs at least the glibc it was built with, so build in the
+    # oldest supported userland. Built on 24.04 it cannot start on Debian 12,
+    # Ubuntu 22.04 or Linux Mint 21.
+    container: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
     env:
       APPIMAGE_EXTRACT_AND_RUN: "1"
       APPIMAGE_COMP: "zstd"
+      DEBIAN_FRONTEND: noninteractive
+      # The runner mounts its own Python cache (built for 24.04) into the
+      # container; a private one makes setup-python fetch a 22.04 build.
+      AGENT_TOOLSDIRECTORY: /opt/toolcache
+      # HOME belongs to the runner user, not to the container's root.
+      PIP_CACHE_DIR: /tmp/pip-cache
 
     steps:
+      # Also installs what PyInstaller bundles; a library missing here is
+      # silently left for the user's system to provide.
+      - name: Install system dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            binutils ca-certificates file git lsb-release wget \
+            libgl1 libegl1 libdbus-1-3 libxkbcommon0 libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libgtk-3-0 \
+            libglib2.0-0 libsm6 libxext6 libxrender1 libfontconfig1 xvfb
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -24,14 +48,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-          cache: 'pip'
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgl1 libegl1 libdbus-1-3 libxkbcommon0 libxkbcommon-x11-0 \
-            libxcb-cursor0 libglib2.0-0t64 libsm6 libxext6 libxrender1 libfontconfig1 xvfb
 
       - name: Create virtual environment and install dependencies
         run: |
@@ -70,10 +86,19 @@ jobs:
           chmod +x build-appimage.sh
           ./build-appimage.sh
 
-      - name: Smoke test (--version, no display needed)
+      - name: Check the glibc requirement
+        run: |
+          floor=$( (find AppDir -type f -exec objdump -T {} + 2>/dev/null || true) \
+            | grep -o 'GLIBC_2\.[0-9]*' | sort -Vu | tail -n 1)
+          echo "AppImage needs $floor"
+          test "$(printf '%s\n' "$floor" GLIBC_2.35 | sort -V | tail -n 1)" = GLIBC_2.35
+
+      - name: Smoke test (no display needed)
         run: |
           ls -lh ./*.AppImage
           "./Cursor_Shuffle-"*"-x86_64.AppImage" --version
+          # --version never imports Qt; --status does.
+          "./Cursor_Shuffle-"*"-x86_64.AppImage" --status
 
       - name: Upload AppImage as workflow artifact
         uses: actions/upload-artifact@v4

@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
+from cursor_shuffle import randomizer
 from cursor_shuffle.app import _USAGE, run_headless_cli, unknown_arguments
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -59,6 +62,19 @@ class HelpAndVersionTests(unittest.TestCase):
         with redirect_stdout(buffer):
             self.assertEqual(run_headless_cli(["--list-triggers"]), 0)
         self.assertIn("timer", buffer.getvalue().split(","))
+
+
+class SetModeTests(unittest.TestCase):
+    def test_set_mode_can_turn_startup_off_for_good(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(randomizer, "CONFIG_DIR", Path(tmp)), \
+                patch.object(randomizer, "WIN_CONFIG_DIR", Path(tmp)), \
+                patch("cursor_shuffle.app.send_ipc_command", return_value=(False, "")):
+            with redirect_stdout(StringIO()):
+                self.assertEqual(run_headless_cli(["--set-triggers", "timer,startup"]), 0)
+                self.assertEqual(run_headless_cli(["--set-mode", "theme_bag"]), 0)
+            # What the next launch sees, after migration has run again.
+            self.assertEqual(randomizer.load_settings_file()["shuffle_triggers"], ["timer"])
 
 
 class ProcessLevelTests(unittest.TestCase):

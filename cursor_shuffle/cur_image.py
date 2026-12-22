@@ -9,6 +9,7 @@ files when a theme is applied.
 from __future__ import annotations
 
 import struct
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -23,6 +24,12 @@ MAX_IMAGE_PIXELS = 16_000_000
 # original file is still what Windows applies).
 MAX_PREVIEW_DIMENSION = 1024
 
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+# AND-mask byte -> the eight alpha gates it stands for (a set bit is transparent).
+_MASK_ALPHA = tuple(
+    bytes(0 if byte & (0x80 >> bit) else 255 for bit in range(8)) for byte in range(256)
+)
+
 
 def _u16(data: bytes, offset: int) -> int:
     return struct.unpack_from("<H", data, offset)[0]
@@ -34,26 +41,6 @@ def _u32(data: bytes, offset: int) -> int:
 
 def _i32(data: bytes, offset: int) -> int:
     return struct.unpack_from("<i", data, offset)[0]
-
-
-def _select_size(frames: list[CursorFrame], preferred_size: int) -> list[CursorFrame]:
-    if preferred_size > 0:
-        matching = [
-            frame for frame in frames
-            if frame[0].width() == preferred_size and frame[0].height() == preferred_size
-        ]
-        if matching:
-            return matching
-    return frames
-
-
-def _closest_frame(frames: list[CursorFrame], preferred_size: int) -> CursorFrame | None:
-    if not frames:
-        return None
-    selected = _select_size(frames, preferred_size)
-    if len(selected) != len(frames) or not frames:
-        return selected[0]
-    return min(frames, key=lambda frame: abs(frame[0].width() - preferred_size) + abs(frame[0].height() - preferred_size))
 
 
 def _decode_dib(payload: bytes, xhot: int, yhot: int, *, cursor: bool) -> CursorFrame | None:
@@ -86,7 +73,7 @@ def _decode_dib(payload: bytes, xhot: int, yhot: int, *, cursor: bool) -> Cursor
     top_down = stored_height < 0
     colors_used = _u32(payload, 32) if header_size >= 40 else 0
     pixel_offset = header_size
-    palette: list[tuple[int, int, int]] = []
+    palette = b""  # BGRX quads
     if bpp <= 8:
         color_count = colors_used or (1 << bpp)
         if color_count <= 0 or color_count > 256:
@@ -94,10 +81,7 @@ def _decode_dib(payload: bytes, xhot: int, yhot: int, *, cursor: bool) -> Cursor
         palette_end = pixel_offset + color_count * 4
         if palette_end > len(payload):
             return None
-        for index in range(color_count):
-            offset = pixel_offset + index * 4
-            blue, green, red, _reserved = payload[offset:offset + 4]
-            palette.append((red, green, blue))
+        palette = payload[pixel_offset:palette_end]
         pixel_offset = palette_end
 
     row_stride = ((width * bpp + 31) // 32) * 4
@@ -105,90 +89,119 @@ def _decode_dib(payload: bytes, xhot: int, yhot: int, *, cursor: bool) -> Cursor
     if pixel_offset < 0 or pixels_end > len(payload):
         return None
     mask_stride = ((width + 31) // 32) * 4
-    mask_offset = pixels_end
-    has_mask = mask_offset + mask_stride * height <= len(payload)
-    has_alpha = False
-    if bpp == 32:
-        # 32 bpp rows have no padding, so every fourth byte is the alpha
-        # channel.  A strided slice runs in C instead of a Python double loop.
-        alpha_bytes = payload[pixel_offset + 3 : pixel_offset + row_stride * height : 4]
-        has_alpha = bool(alpha_bytes.strip(b"\x00"))
+    has_mask = pixels_end + mask_stride * height <= len(payload)
+    # 32 bpp rows have no padding, so every fourth byte is the alpha channel.
+    # A file that leaves it all zero relies on the AND mask alone.
+    has_alpha = bpp == 32 and bool(payload[pixel_offset + 3 : pixels_end : 4].strip(b"\x00"))
 
-    image = QImage(width, height, QImage.Format.Format_ARGB32)
-    image.fill(0)
+    pixels = bytearray()
     for y in range(height):
         source_y = y if top_down else height - 1 - y
-        row_offset = pixel_offset + source_y * row_stride
-        mask_row = mask_offset + source_y * mask_stride
-        for x in range(width):
-            alpha = 255
-            if bpp == 32:
-                offset = row_offset + x * 4
-                blue, green, red, source_alpha = payload[offset:offset + 4]
-                alpha = source_alpha if has_alpha else 255
-            elif bpp == 24:
-                offset = row_offset + x * 3
-                blue, green, red = payload[offset:offset + 3]
-            elif bpp == 16:
-                value = _u16(payload, row_offset + x * 2)
-                red = ((value >> 10) & 0x1F) * 255 // 31
-                green = ((value >> 5) & 0x1F) * 255 // 31
-                blue = (value & 0x1F) * 255 // 31
-            else:
-                if bpp == 8:
-                    palette_index = payload[row_offset + x]
-                elif bpp == 4:
-                    value = payload[row_offset + x // 2]
-                    palette_index = (value >> 4) if x % 2 == 0 else (value & 0x0F)
-                else:
-                    value = payload[row_offset + x // 8]
-                    palette_index = (value >> (7 - x % 8)) & 1
-                if palette_index >= len(palette):
-                    return None
-                red, green, blue = palette[palette_index]
+        start = pixel_offset + source_y * row_stride
+        line = _bgra_row(payload[start : start + row_stride], width, bpp, palette)
+        if line is None:
+            return None
+        if bpp == 32 and not has_alpha:
+            line[3::4] = b"\xff" * width
+        if has_mask:
+            start = pixels_end + source_y * mask_stride
+            gate = b"".join(map(_MASK_ALPHA.__getitem__, payload[start : start + mask_stride]))
+            alpha = int.from_bytes(line[3::4], "big") & int.from_bytes(gate[:width], "big")
+            line[3::4] = alpha.to_bytes(width, "big")
+        pixels += line
 
-            if has_mask:
-                mask_byte = payload[mask_row + x // 8]
-                transparent = bool(mask_byte & (1 << (7 - x % 8)))
-                if transparent:
-                    alpha = 0
-                elif bpp != 32 or not has_alpha:
-                    alpha = 255
-            # setPixel() takes a QRgb int: no per-pixel QColor allocation.
-            image.setPixel(x, y, (alpha << 24) | (red << 16) | (green << 8) | blue)
+    if sys.byteorder != "little":  # ARGB32 is B, G, R, A only on little-endian
+        pixels[0::4], pixels[1::4], pixels[2::4], pixels[3::4] = (
+            pixels[3::4], pixels[2::4], pixels[1::4], pixels[0::4],
+        )
+    image = QImage(bytes(pixels), width, height, width * 4, QImage.Format.Format_ARGB32).copy()
     return image, xhot, yhot, 0
 
 
-def _parse_cur_blob(data: bytes) -> list[CursorFrame]:
+def _bgra_row(row: bytes, width: int, bpp: int, palette: bytes) -> bytearray | None:
+    """One DIB row as B, G, R, A bytes; ``None`` for an out-of-range palette index."""
+    if bpp == 32:
+        return bytearray(row[: width * 4])
+    line = bytearray(b"\xff") * (width * 4)
+    if bpp == 24:
+        for channel in range(3):
+            line[channel::4] = row[channel : width * 3 : 3]
+    elif bpp == 16:
+        for x, value in enumerate(struct.unpack_from(f"<{width}H", row)):
+            line[x * 4 : x * 4 + 3] = (
+                (value & 0x1F) * 255 // 31,
+                ((value >> 5) & 0x1F) * 255 // 31,
+                ((value >> 10) & 0x1F) * 255 // 31,
+            )
+    else:
+        if bpp == 8:
+            indices = row[:width]
+        elif bpp == 4:
+            indices = bytes(n for byte in row for n in (byte >> 4, byte & 0x0F))[:width]
+        else:
+            indices = bytes((byte >> shift) & 1 for byte in row for shift in range(7, -1, -1))[:width]
+        if max(indices) >= len(palette) // 4:
+            return None
+        for channel in range(3):
+            line[channel::4] = indices.translate(palette[channel::4].ljust(256, b"\x00"))
+    return line
+
+
+def _decode_image(payload: bytes, xhot: int, yhot: int, *, cursor: bool) -> CursorFrame | None:
+    if not payload.startswith(_PNG_MAGIC):
+        return _decode_dib(payload, xhot, yhot, cursor=cursor)
+    from PySide6.QtGui import QImage
+
+    image = QImage.fromData(payload)
+    if (
+        image.isNull()
+        or image.width() > MAX_PREVIEW_DIMENSION
+        or image.height() > MAX_PREVIEW_DIMENSION
+        or image.width() * image.height() > MAX_IMAGE_PIXELS
+    ):
+        return None
+    return image, xhot, yhot, 0
+
+
+def _image_rank(payload: bytes, preferred_size: int, *, cursor: bool) -> tuple[int, int, int]:
+    """Sort key read from the image header: nearest size, then deepest colour."""
+    width = height = bpp = 0
+    if payload.startswith(_PNG_MAGIC) and len(payload) >= 24:
+        width, height = struct.unpack_from(">II", payload, 16)
+        bpp = 32
+    elif len(payload) >= 16:
+        width = _i32(payload, 4)
+        height = abs(_i32(payload, 8)) // (2 if cursor else 1)
+        bpp = _u16(payload, 14)
+    return abs(width - preferred_size) + abs(height - preferred_size), -width, -bpp
+
+
+def _best_frame(data: bytes, preferred_size: int) -> CursorFrame | None:
+    """Decode the image of a CUR/ICO directory closest to ``preferred_size``.
+
+    The entries are one cursor at several sizes and colour depths, so only one
+    is needed; an unsupported one falls back to the next best.
+    """
     if len(data) < 6:
-        return []
+        return None
     reserved, kind, count = struct.unpack_from("<HHH", data, 0)
     if reserved != 0 or kind not in (1, 2) or not 0 < count <= 256:
-        return []
+        return None
     if 6 + count * 16 > len(data):
-        return []
-    frames: list[CursorFrame] = []
+        return None
+    images = []
     for index in range(count):
-        offset = 6 + index * 16
-        xhot, yhot, size, image_offset = struct.unpack_from("<HHII", data, offset + 4)
+        xhot, yhot, size, image_offset = struct.unpack_from("<HHII", data, 6 + index * 16 + 4)
         if size == 0 or image_offset + size > len(data):
             continue
-        payload = data[image_offset:image_offset + size]
-        if payload.startswith(b"\x89PNG\r\n\x1a\n"):
-            from PySide6.QtGui import QImage
-
-            image = QImage.fromData(payload)
-            oversized = (
-                image.width() > MAX_PREVIEW_DIMENSION
-                or image.height() > MAX_PREVIEW_DIMENSION
-                or image.width() * image.height() > MAX_IMAGE_PIXELS
-            )
-            frame = (image, xhot, yhot, 0) if not image.isNull() and not oversized else None
-        else:
-            frame = _decode_dib(payload, xhot, yhot, cursor=(kind == 2))
+        payload = data[image_offset : image_offset + size]
+        rank = _image_rank(payload, preferred_size, cursor=kind == 2)
+        images.append((rank, index, xhot, yhot, payload))
+    for _rank, _index, xhot, yhot, payload in sorted(images):
+        frame = _decode_image(payload, xhot, yhot, cursor=kind == 2)
         if frame is not None:
-            frames.append(frame)
-    return frames
+            return frame
+    return None
 
 
 def _parse_ani_blob(data: bytes, preferred_size: int) -> list[CursorFrame]:
@@ -230,9 +243,7 @@ def _parse_ani_blob(data: bytes, preferred_size: int) -> list[CursorFrame]:
     walk_exact(12, riff_end)
     if not icons:
         return []
-    decoded: list[CursorFrame | None] = [
-        _closest_frame(_parse_cur_blob(icon), preferred_size) for icon in icons
-    ]
+    decoded = [_best_frame(icon, preferred_size) for icon in icons]
     if not any(frame is not None for frame in decoded):
         return []
     order = sequence or list(range(len(decoded)))
@@ -248,7 +259,7 @@ def _parse_ani_blob(data: bytes, preferred_size: int) -> list[CursorFrame]:
         image, xhot, yhot, _delay = frame
         rate = rates[index] if index < len(rates) else default_rate
         delay = max(1, round(rate * 1000 / 60))
-        frames.append((image.copy(), xhot, yhot, delay))
+        frames.append((image, xhot, yhot, delay))
     return frames
 
 
@@ -317,4 +328,5 @@ def parse_windows_cursor(filepath: Path, preferred_size: int = 24) -> list[Curso
         return []
     if filepath.suffix.lower() == ".ani" or (len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"ACON"):
         return _parse_ani_blob(data, preferred_size)
-    return _select_size(_parse_cur_blob(data), preferred_size)
+    frame = _best_frame(data, preferred_size)
+    return [] if frame is None else [frame]

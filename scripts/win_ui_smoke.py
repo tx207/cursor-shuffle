@@ -70,6 +70,7 @@ fake_winreg.HKEY_CURRENT_USER = 0x80000001
 fake_winreg.HKEY_LOCAL_MACHINE = 0x80000002
 fake_winreg.REG_SZ = 1
 fake_winreg.REG_DWORD = 4
+fake_winreg.KEY_SET_VALUE = 0x0002
 
 
 def _open_key(*args, **kwargs):

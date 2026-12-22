@@ -51,6 +51,7 @@ from cursor_shuffle.ui import (
     SettingsComboBox,
     SettingsSpinBox,
     VS_THEMES_VIVIAN_URL,
+    Win2xcurSetupDialog,
 )
 
 
@@ -456,6 +457,33 @@ class UiRegressionTests(unittest.TestCase):
         window.close()
         window.deleteLater()
         self.app.processEvents()
+
+    def test_input_filters_survive_an_appearance_switch(self) -> None:
+        """They are detached while the app restyles and must come back."""
+        from cursor_shuffle.ui import tokens
+
+        window = self._make_appearance_window()
+        self.addCleanup(self._close_appearance_window, window)
+        window.show()
+        self.app.processEvents()
+
+        def assert_filters_work() -> None:
+            window.preview._preview_cursor_active = True
+            QTest.keyClick(window, Qt.Key.Key_Escape)  # the preview filter
+            self.assertFalse(window.preview._preview_cursor_active)
+            button = window.header_random_btn
+            entry = elevation_controller(self.app)._entries[id(button)]
+            entry.hovered = False
+            QApplication.sendEvent(button, QEvent(QEvent.Type.Enter))  # elevation
+            self.assertTrue(entry.hovered)
+
+        with patch.object(window, "show_toast"):
+            window._on_appearance_selected("corporate")
+            assert_filters_work()
+            with patch("cursor_shuffle.ui.stylesheet.apply_appearance", side_effect=RuntimeError):
+                window._on_appearance_selected("dark")
+            tokens.set_active_mode("corporate")  # the sheet is still Corporate
+            assert_filters_work()
 
     def test_retro_typography_uppercases_and_tracks_titles(self) -> None:
         """Retro headings: uppercase + 0.16em tracking, restored on exit."""
@@ -981,6 +1009,22 @@ class UiRegressionTests(unittest.TestCase):
             self.app.processEvents()
             host.close()
             host.deleteLater()
+
+    def test_win2xcur_dialog_shows_a_long_error_in_full(self) -> None:
+        previous = self.app.styleSheet()
+        self.app.setStyleSheet(CURSOR_SHUFFLE_STYLESHEET)
+        dialog = Win2xcurSetupDialog(
+            None, error_detail="\n".join(["một dòng lỗi khá dài từ win2xcur " * 4] * 5)
+        )
+        try:
+            dialog.show()
+            self.app.processEvents()
+            label = dialog._error_lbl
+            self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+            self.app.setStyleSheet(previous)
 
     def test_state_panel_labels_wrap_within_panel_width(self) -> None:
         """Long empty-state text wraps inside the panel instead of overflowing."""
@@ -2529,6 +2573,38 @@ class RefreshStatusTests(unittest.TestCase):
             self.assertFalse(window.toast_bar.isVisible())
         finally:
             self._close_window(window)
+
+
+class ToastPlacementTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_a_visible_toast_stays_in_the_corner_when_the_window_is_resized(self) -> None:
+        with patch.object(MainWindow, "refresh", lambda self, *args, **kwargs: None):
+            window = MainWindow(start_hidden=True)
+
+        def gaps() -> tuple[int, int]:
+            host, bar = window.centralWidget(), window.toast_bar
+            return host.width() - bar.geometry().right(), host.height() - bar.geometry().bottom()
+
+        try:
+            window.show()
+            window.resize(1100, 760)
+            self.app.processEvents()
+            window.show_toast("hello", "success", 60_000)
+            self.app.processEvents()
+            expected = gaps()
+            for size in ((1400, 900), (950, 660)):
+                window.resize(*size)
+                self.app.processEvents()
+                self.assertEqual(gaps(), expected, size)
+        finally:
+            window._quitting = True
+            window.preview.shutdown()
+            window.close()
+            window.deleteLater()
+            self.app.processEvents()
 
 
 class AboutUninstallButtonTests(unittest.TestCase):

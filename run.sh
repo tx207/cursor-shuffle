@@ -24,9 +24,29 @@ if [ -e ".venv/bin/python" ]; then
     exit 1
 fi
 
+# python3 is too old on some distributions (3.9 on Enterprise Linux 9) that can
+# install a newer interpreter next to it, so look for a versioned one too.
+PYTHON=""
+for candidate in python3 python3.14 python3.13 python3.12 python3.11 python3.10; do
+    if "$candidate" -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
+        PYTHON="$candidate"
+        break
+    fi
+done
+if [ -z "$PYTHON" ]; then
+    echo "Cursor Shuffle needs Python 3.10 or newer; python3 is $(python3 -V 2>&1)." >&2
+    exit 1
+fi
+
 echo "Creating virtual environment and installing dependencies..."
-python3 -m venv .venv
+# A half-built environment (no python3-venv, no network) would block every later
+# launch, so remove what this run created if it does not finish.
+if [ ! -e ".venv" ]; then
+    trap 'rm -rf .venv' EXIT
+fi
+"$PYTHON" -m venv .venv
 .venv/bin/pip install --upgrade pip
 .venv/bin/pip install -r requirements.txt
+trap - EXIT
 
 exec .venv/bin/python main.py "$@"

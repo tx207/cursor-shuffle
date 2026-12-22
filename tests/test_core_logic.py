@@ -20,6 +20,7 @@ from cursor_shuffle import APP_VERSION
 from cursor_shuffle.app import run_headless_cli
 from cursor_shuffle.archive_safe import export_theme_zip, extract_themes_safely
 from cursor_shuffle.distro_info import distro_setup_key
+from cursor_shuffle.i18n import tr
 from cursor_shuffle.randomizer import (
     CANONICAL_ROLES,
     canonical_role_assignments,
@@ -270,6 +271,17 @@ class InfTests(unittest.TestCase):
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_archive_without_a_theme_is_reported(self) -> None:
+        # Returning an empty list left the window with nothing to show.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "docs.zip"
+            with zipfile.ZipFile(archive, "w") as output:
+                output.writestr("Pack/index.theme", "[Icon Theme]\n")  # no cursors/
+            with self.assertRaises(ValueError) as ctx:
+                extract_themes_safely(archive, root / "stage")
+            self.assertEqual(str(ctx.exception), tr("err_no_xcursor_theme"))
+
     def test_zip_traversal_is_rejected_before_writes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
