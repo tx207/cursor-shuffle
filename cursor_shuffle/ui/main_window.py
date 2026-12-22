@@ -100,7 +100,6 @@ from .theme import tokens
 from .theme.tokens import (
     COMPACT_BREAKPOINT,
     NAV_SIDEBAR_BREAKPOINT,
-    PRIMARY_HEIGHT,
     SIZE_SLIDER_DEBOUNCE_MS,
     WINDOW_DEFAULT_SIZE,
     WINDOW_MIN_SIZE,
@@ -502,10 +501,8 @@ class MainWindow(QMainWindow):
             sidebar.retranslate_ui()
         if hasattr(self, "views") and hasattr(self.views, "header"):
             self.views.header.set_page(self.pages.currentIndex())
-        if hasattr(self, "size_title_lbl"):
-            self.size_title_lbl.setText(self._format_size_title(self.size.value()))
         if hasattr(self, "_preset_buttons") and 32 in self._preset_buttons:
-            self._preset_buttons[32].setText(self.tr_key("size_default_preset", size=32))
+            self._preset_buttons[32].setToolTip(self.tr_key("size_default_preset", size=32))
         for name in ("interval", "idle_minutes_spin"):
             widget = getattr(self, name, None)
             if widget is not None:
@@ -866,9 +863,6 @@ class MainWindow(QMainWindow):
             "_details_layout",
             "_details_header_layout",
             "_pack_actions_layout",
-            "_size_card_layout",
-            "random_btn",
-            "apply_btn",
         )
         if not all(hasattr(self, name) for name in required):
             return
@@ -884,15 +878,10 @@ class MainWindow(QMainWindow):
         self._compact_mode = compact
 
         right_margins = (16, 12, 16, 12) if compact else (24, 18, 24, 18)
-        size_margins = (12, 9, 12, 9) if compact else (14, 12, 14, 12)
         self._details_layout.setContentsMargins(*right_margins)
-        self._details_layout.setSpacing(8 if compact else 14)
+        self._details_layout.setSpacing(8 if compact else 10)
         self._details_header_layout.setSpacing(4 if compact else 8)
         self._pack_actions_layout.setContentsMargins(0, 4 if compact else 6, 0, 0)
-        self._size_card_layout.setContentsMargins(*size_margins)
-        self._size_card_layout.setSpacing(6 if compact else 10)
-        self.random_btn.setMinimumHeight(30 if compact else PRIMARY_HEIGHT)
-        self.apply_btn.setMinimumHeight(30 if compact else PRIMARY_HEIGHT)
         self.preview.set_compact_density(compact)
         self.style().unpolish(self)
         self.style().polish(self)
@@ -1081,7 +1070,6 @@ class MainWindow(QMainWindow):
         self._details_layout = lib._details_layout
         self._details_header_layout = lib._details_header_layout
         self._pack_actions_layout = lib._pack_actions_layout
-        self._size_card_layout = lib._size_card_layout
         self._preview_layout_index = lib._preview_layout_index
         self._virtual_details_stretch_index = lib._virtual_details_stretch_index
         self.pages.addWidget(home)
@@ -1569,17 +1557,6 @@ class MainWindow(QMainWindow):
         self.save_settings()
 
     # --- Size & Status Helpers ---
-    def _format_size_title(self, px: int) -> str:
-        if px <= 24:
-            scale_key = "size_scale_compact"
-        elif px <= 36:
-            scale_key = "size_scale_standard"
-        elif px <= 48:
-            scale_key = "size_scale_large"
-        else:
-            scale_key = "size_scale_extra_large"
-        return f"{self.tr_key('size_group')}: {px} px ({self.tr_key(scale_key)})"
-
     def _sync_preset_buttons(self, px: int) -> None:
         for val, btn in self._preset_buttons.items():
             btn.setChecked(val == px)
@@ -1602,7 +1579,6 @@ class MainWindow(QMainWindow):
         self.preview.load_theme(theme_path, px, mappings)
 
     def _on_size_changed(self, value: int) -> None:
-        self.size_title_lbl.setText(self._format_size_title(value))
         self._sync_preset_buttons(value)
         if hasattr(self.views.library, "size_value_pill"):
             self.views.library.size_value_pill.setText(f"{value} px")
@@ -2544,9 +2520,10 @@ class MainWindow(QMainWindow):
             else (self.tr_key("kind_user") if t["user"] else self.tr_key("kind_system"))
         )
         if is_mixed:
-            details = self.tr_key("mixed_pack_hint")
+            details = self.tr_key("mixed_pack_summary")
         else:
             details = self.tr_key("summary_short", kind=kind, count=t["count"])
+        self.info.setToolTip(self.tr_key("mixed_pack_hint") if is_mixed else "")
         missing_roles = [str(role) for role in (t.get("missing_roles") or [])]
         if t.get("missing") or missing_roles:
             details += "\n" + (

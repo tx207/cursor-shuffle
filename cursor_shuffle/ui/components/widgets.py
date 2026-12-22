@@ -14,11 +14,13 @@ import sys
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QRectF, QSize, Qt, QVariantAnimation
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
+    QBoxLayout,
     QCheckBox,
     QComboBox,
     QFrame,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QStyle,
@@ -85,6 +87,74 @@ class SettingsSpinBox(QSpinBox):
                 painter.drawLine(center.x(), center.y() - half_length,
                                  center.x(), center.y() + half_length)
         painter.end()
+
+
+class ElidedLabel(QLabel):
+    """One-line label that ends in "…" instead of widening its layout.
+
+    Only the painted text is shortened; ``text()`` stays complete.
+    """
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, super().minimumSizeHint().height())
+
+    def paintEvent(self, event) -> None:
+        rect = self.contentsRect()
+        painter = QPainter(self)
+        painter.setPen(self.palette().color(self.foregroundRole()))
+        painter.drawText(
+            rect,
+            self.alignment(),
+            self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, rect.width()),
+        )
+        painter.end()
+
+
+class ReflowRow(QWidget):
+    """Two groups of controls sharing one line, stacked when they do not fit.
+
+    The parent layout ignores this row's width, so a narrow window restacks
+    the row instead of pushing the whole panel past the window edge.
+    """
+
+    def __init__(self, *groups: QBoxLayout, spacing: int = 6):
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._groups = groups
+        self._box = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
+        self._box.setContentsMargins(0, 0, 0, 0)
+        for index, group in enumerate(groups):
+            self._box.addLayout(group, 1 if index == 0 else 0)
+        self.set_spacing(spacing)
+
+    def set_spacing(self, spacing: int) -> None:
+        for layout in (self._box, *self._groups):
+            layout.setSpacing(spacing)
+
+    def is_stacked(self) -> bool:
+        return self._box.direction() == QBoxLayout.Direction.TopToBottom
+
+    def event(self, event) -> bool:
+        handled = super().event(event)
+        # LayoutRequest covers changed content: translations, hidden buttons.
+        if event.type() in (QEvent.Type.Resize, QEvent.Type.LayoutRequest):
+            margins = self._box.contentsMargins()
+            needed = margins.left() + margins.right()
+            needed += self._box.spacing() * (len(self._groups) - 1)
+            needed += sum(group.minimumSize().width() for group in self._groups)
+            direction = (
+                QBoxLayout.Direction.TopToBottom
+                if needed > self.width()
+                else QBoxLayout.Direction.LeftToRight
+            )
+            if direction != self._box.direction():
+                self._box.setDirection(direction)
+                # A stacked row is taller; the parent must learn it before it
+                # places the siblings below.
+                self.updateGeometry()
+                if self.parentWidget() is not None and self.parentWidget().layout() is not None:
+                    self.parentWidget().layout().invalidate()
+        return handled
 
 
 class _ButtonFeedbackOverlay(QWidget):
@@ -506,6 +576,8 @@ def is_windows() -> bool:
 
 __all__ = [
     "ButtonFeedbackController",
+    "ElidedLabel",
+    "ReflowRow",
     "SettingsComboBox",
     "SettingsSpinBox",
     "make_card",

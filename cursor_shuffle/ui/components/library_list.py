@@ -38,7 +38,7 @@ ROLE_THUMB = Qt.ItemDataRole.UserRole + 15
 class ThemeItemDelegate(QStyledItemDelegate):
     """56 px two-line list-row renderer.
 
-    Layout: [pool checkbox] [40x40 cursor thumbnail] [name + source·count] [badges].
+    Layout: [pool checkbox] [40x40 cursor thumbnail] [name / source·count + badges].
     The checkbox is a separate hit-area (see :class:`ThemeLibraryList`) so a
     row click selects while only the checkbox toggles pool membership.
     """
@@ -49,8 +49,10 @@ class ThemeItemDelegate(QStyledItemDelegate):
     THUMB_SIZE = 40
 
     def sizeHint(self, option: QStyleOptionViewItem, index) -> QSize:
-        base = super().sizeHint(option, index)
-        return QSize(base.width(), self.ROW_HEIGHT)
+        # No width of its own: the list stretches rows to its viewport.  The
+        # natural text width made one long pack name widen every row, which
+        # added a horizontal scrollbar and pushed the badges out of view.
+        return QSize(0, self.ROW_HEIGHT)
 
     def _checkbox_rect(self, row_rect: QRect) -> QRect:
         return QRect(
@@ -149,7 +151,7 @@ class ThemeItemDelegate(QStyledItemDelegate):
         if badges:
             badge_space = total_width + 16
             bx = rect.right() - 10 - total_width
-            by = rect.center().y() - (badge_height // 2)
+            by = rect.top() + 29
             painter.setFont(badge_font)
             for (badge_text, (bg, border, fg)), bw in zip(badges, widths):
                 badge_rect = QRect(bx, by, bw, badge_height)
@@ -160,9 +162,10 @@ class ThemeItemDelegate(QStyledItemDelegate):
                 painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_text)
                 bx += bw + badge_gap
 
+        # Badges share the subtitle line, so the name keeps the full row width.
         text_left = thumb_rect.right() + 12
-        text_right = rect.right() - max(10, badge_space)
-        text_width = max(40, text_right - text_left)
+        title_width = max(40, rect.right() - 10 - text_left)
+        text_width = max(40, rect.right() - max(10, badge_space) - text_left)
 
         title_text = str(index.data(Qt.ItemDataRole.DisplayRole) or "")
         is_user = bool(index.data(ROLE_USER))
@@ -178,10 +181,10 @@ class ThemeItemDelegate(QStyledItemDelegate):
         painter.setFont(title_font)
         painter.setPen(QColor(pal.text))
         elided_title = QFontMetrics(title_font).elidedText(
-            title_text, Qt.TextElideMode.ElideRight, text_width
+            title_text, Qt.TextElideMode.ElideRight, title_width
         )
         painter.drawText(
-            QRect(text_left, rect.top() + 8, text_width, 20),
+            QRect(text_left, rect.top() + 8, title_width, 20),
             Qt.AlignmentFlag.AlignVCenter,
             elided_title,
         )

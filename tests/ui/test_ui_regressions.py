@@ -1386,7 +1386,10 @@ class UiRegressionTests(unittest.TestCase):
                 self.assertNotIn("Tính năng của app", mixed_item.toolTip())
                 window.list.setCurrentRow(0)
                 window.show_details(window.list.currentItem())
-                self.assertEqual(window.info.text(), translator.tr("mixed_pack_hint"))
+                # The panel shows a one-line summary; the long text lives in the
+                # tooltip so the preview keeps its height.
+                self.assertEqual(window.info.text(), translator.tr("mixed_pack_summary"))
+                self.assertEqual(window.info.toolTip(), translator.tr("mixed_pack_hint"))
                 self.assertNotIn("App feature", window.info.text())
                 self.assertNotIn("Tính năng của app", window.info.text())
                 self.assertTrue(window.preview.isHidden())
@@ -1583,6 +1586,77 @@ class UiRegressionTests(unittest.TestCase):
             finally:
                 preview.close()
                 preview.deleteLater()
+
+    def test_preview_tiles_refit_when_window_narrows(self) -> None:
+        """Tiles re-space to the preview width; none is cut off at the edge."""
+        with tempfile.TemporaryDirectory() as tmp:
+            theme = Path(tmp) / "Demo"
+            (theme / "cursors").mkdir(parents=True)
+            (theme / "index.theme").write_text("[Icon Theme]\nName=Demo\n", encoding="utf-8")
+            for index in range(24):
+                (theme / "cursors" / f"cursor-{index:02d}").write_bytes(b"not a real cursor")
+
+            preview = CursorPreviewWidget(Translator("en"), inherit_enabled=False)
+            try:
+                preview.resize(1000, 500)
+                preview.show()
+                self.app.processEvents()
+                preview.load_theme(theme, preferred_size=16, blocking=True)
+                self.app.processEvents()
+
+                def first_row_tiles() -> list:
+                    return sorted(
+                        (t for t in preview._tile_widgets if t.y() == min(w.y() for w in preview._tile_widgets)),
+                        key=lambda t: t.x(),
+                    )
+
+                wide = len(first_row_tiles())
+                self.assertGreaterEqual(wide, 6)
+
+                preview.resize(420, 500)
+                for _ in range(3):
+                    self.app.processEvents()
+                viewport = preview._preview_scroll.viewport()
+                row = first_row_tiles()
+                self.assertLess(len(row), wide)
+                self.assertEqual(
+                    preview._preview_scroll.horizontalScrollBarPolicy(),
+                    Qt.ScrollBarPolicy.ScrollBarAlwaysOff,
+                )
+                for tile in preview._tile_widgets:
+                    right = tile.mapTo(viewport, QPoint(0, 0)).x() + tile.width()
+                    self.assertLessEqual(right, viewport.width())
+                # The row fills the frame: its right gap is at most one margin.
+                last = row[-1]
+                gap = viewport.width() - (last.mapTo(viewport, QPoint(0, 0)).x() + last.width())
+                self.assertLessEqual(gap, 16)
+            finally:
+                preview.close()
+                preview.deleteLater()
+
+    def test_size_pill_reflects_saved_size(self) -> None:
+        """The pill shows the saved size, not the creation-time default."""
+        settings = {
+            "random_included_initialized": True,
+            "language": "en",
+            "hotkey": "",
+            "blz_guide_seen": True,
+            "size": 32,
+        }
+        with (
+            patch("cursor_shuffle.ui.load_settings_file", return_value=dict(settings)),
+            patch("cursor_shuffle.ui.save_settings_file"),
+            patch.object(MainWindow, "refresh", lambda self, *args, **kwargs: None),
+        ):
+            window = MainWindow(start_hidden=True)
+        try:
+            self.assertEqual(window.size.value(), 32)
+            self.assertEqual(window.views.library.size_value_pill.text(), "32 px")
+            # The title no longer repeats the value and scale.
+            self.assertEqual(window.size_title_lbl.text(), Translator("en").tr("size_group"))
+        finally:
+            window.close()
+            window.deleteLater()
 
     def test_details_panel_is_concise_while_pack_info_keeps_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

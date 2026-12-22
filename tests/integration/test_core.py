@@ -134,6 +134,38 @@ class TestCursorShuffle(unittest.TestCase):
             view.close()
             view.deleteLater()
 
+    def test_library_rows_fit_viewport_without_horizontal_scroll(self) -> None:
+        """A long pack name must not widen every row past the panel width."""
+        from PySide6.QtWidgets import QListWidgetItem, QStyleOptionViewItem
+
+        from cursor_shuffle.ui import ThemeItemDelegate, ThemeLibraryList
+
+        view = ThemeLibraryList()
+        view.setItemDelegate(ThemeItemDelegate())
+        view.resize(300, 200)
+        view.show()
+        self.app.processEvents()
+        try:
+            item = QListWidgetItem("a very long pack name that used to force a scrollbar")
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setData(Qt.ItemDataRole.UserRole, "long")
+            item.setCheckState(Qt.CheckState.Checked)
+            view.addItem(item)
+            self.app.processEvents()
+
+            self.assertEqual(view.horizontalScrollBar().maximum(), 0)
+            row = view.visualItemRect(item)
+            self.assertLessEqual(row.right(), view.viewport().rect().right())
+            # The delegate claims no width of its own: the list stretches rows.
+            option = QStyleOptionViewItem()
+            option.rect = row
+            self.assertEqual(
+                view.itemDelegate().sizeHint(option, view.model().index(0)).width(), 0
+            )
+        finally:
+            view.close()
+            view.deleteLater()
+
     def test_xcursor_binary_parse(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfile = Path(tmp) / "left_ptr"

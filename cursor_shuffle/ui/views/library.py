@@ -34,6 +34,8 @@ from ..theme.tokens import (
     THUMBNAIL_SIZE,
 )
 from ..components.widgets import (
+    ElidedLabel,
+    ReflowRow,
     SettingsComboBox,
     make_card,
     make_icon_button,
@@ -237,7 +239,7 @@ class LibraryView:
         right_wrap.setObjectName("pageRoot")
         right = QVBoxLayout(right_wrap)
         right.setContentsMargins(24, 18, 24, 18)
-        right.setSpacing(14)
+        right.setSpacing(10)
         self._details_layout = right
 
         header_block = QVBoxLayout()
@@ -246,33 +248,17 @@ class LibraryView:
 
         title_row = QHBoxLayout()
         title_row.setSpacing(8)
-        window.title = window._translated_label("select_pack_title")
+        window.title = window._bind_translation(
+            ElidedLabel(window.tr_key("select_pack_title")), "select_pack_title"
+        )
         window.title.setObjectName("stateTitle")
         window.btn_pack_info = make_info_btn(
             window.tr_key("pack_info_hint"), window._show_pack_details_dialog
         )
         window._bind_translation(window.btn_pack_info, "pack_info_hint", setter="setToolTip")
         window.btn_pack_info.setEnabled(False)
-        title_row.addWidget(window.title, 1)
-        title_row.addWidget(window.btn_pack_info)
-        header_block.addLayout(title_row)
-
-        window.info = window._translated_label("scan_hint")
-        window.info.setObjectName("stateBody")
-        window.info.setWordWrap(True)
-        header_block.addWidget(window.info)
-
-        # Pack actions: Folder / Random (Mixed) / Rename / Export / Delete.
-        pack_actions = QHBoxLayout()
-        pack_actions.setSpacing(6)
-        pack_actions.setContentsMargins(0, 2, 0, 0)
-        self._pack_actions_layout = pack_actions
+        # Random is the Mixed pack's only action, so it needs no row of its own.
         pal = tokens.palette()
-        window.btn_open_dir = window._translated_button("btn_open_dir")
-        window.btn_open_dir.setProperty("btnSize", "sm")
-        window.btn_open_dir.setIcon(svg_icon("folder", pal.text_secondary, 14))
-        window.btn_open_dir.clicked.connect(window.open_selected_folder)
-
         window.btn_mixed_random = window._translated_button("btn_mixed_random")
         window.btn_mixed_random.setObjectName("accentGhostBtn")
         window.btn_mixed_random.setProperty("btnSize", "sm")
@@ -281,6 +267,25 @@ class LibraryView:
         window._bind_translation(window.btn_mixed_random, "mixed_pack_hint", setter="setToolTip")
         window.btn_mixed_random.clicked.connect(window.randomize_mixed)
         window.btn_mixed_random.setVisible(False)
+        title_row.addWidget(window.title, 1)
+        title_row.addWidget(window.btn_mixed_random)
+        title_row.addWidget(window.btn_pack_info)
+        header_block.addLayout(title_row)
+
+        window.info = window._translated_label("scan_hint")
+        window.info.setObjectName("stateBody")
+        window.info.setWordWrap(True)
+        header_block.addWidget(window.info)
+
+        # Pack actions: Folder / Rename / Export / Delete.
+        pack_actions = QHBoxLayout()
+        pack_actions.setSpacing(6)
+        pack_actions.setContentsMargins(0, 2, 0, 0)
+        self._pack_actions_layout = pack_actions
+        window.btn_open_dir = window._translated_button("btn_open_dir")
+        window.btn_open_dir.setProperty("btnSize", "sm")
+        window.btn_open_dir.setIcon(svg_icon("folder", pal.text_secondary, 14))
+        window.btn_open_dir.clicked.connect(window.open_selected_folder)
 
         window.btn_rename = window._translated_button("btn_rename")
         window.btn_rename.setProperty("btnSize", "sm")
@@ -297,7 +302,6 @@ class LibraryView:
 
         for b in (
             window.btn_open_dir,
-            window.btn_mixed_random,
             window.btn_rename,
             window.btn_export,
             window.btn_delete,
@@ -320,74 +324,70 @@ class LibraryView:
         right.addWidget(window.preview, 1)
         self._preview_layout_index = right.count() - 1
 
-        # Size card: slider + presets + apply.
+        # Size card: slider and presets on one line, two in a narrow window.
         size_card = make_card()
         window.size_card = size_card
-        size_vbox = QVBoxLayout(size_card)
-        size_vbox.setContentsMargins(14, 12, 14, 12)
-        size_vbox.setSpacing(10)
-        self._size_card_layout = size_vbox
+        size_layout = QVBoxLayout(size_card)
+        size_layout.setContentsMargins(12, 6, 12, 6)
 
-        size_hdr = QHBoxLayout()
-        size_hdr.setSpacing(8)
         window.size_title_lbl = window._translated_label("size_group")
         window.size_title_lbl.setObjectName("cardTitle")
+        window.size = QSlider(Qt.Orientation.Horizontal)
+        window.size.setRange(16, 64)
+        window.size.setTickInterval(8)
+        window.size.setMinimumWidth(120)
+        window.size.setValue(int(window.settings.get("size", 24)))
+        window.size.valueChanged.connect(window._on_size_changed)
+        window.size.sliderReleased.connect(window._on_size_released)
+        self.size_value_pill = make_pill(f"{window.size.value()} px", "infoPill")
+        self.size_value_pill.setFixedWidth(58)
+        slider_group = QHBoxLayout()
+        slider_group.addWidget(window.size_title_lbl)
+        slider_group.addSpacing(4)
+        slider_group.addWidget(window.size, 1)
+        slider_group.addSpacing(4)
+        slider_group.addWidget(self.size_value_pill)
+        slider_group.addSpacing(8)
+
         window.instant_size_chk = window._translated_checkbox("chk_instant_size")
         window.instant_size_chk.setChecked(bool(window.settings.get("instant_size_apply", True)))
         window.instant_size_chk.setToolTip(window.tr_key("chk_instant_size_hint"))
         window.instant_size_chk.toggled.connect(window._on_instant_size_toggled)
-        self.size_value_pill = make_pill("24 px", "infoPill")
-        self.size_value_pill.setFixedWidth(58)
-        size_hdr.addWidget(window.size_title_lbl)
-        size_hdr.addWidget(self.size_value_pill)
-        size_hdr.addStretch()
-        size_hdr.addWidget(window.instant_size_chk)
-        size_vbox.addLayout(size_hdr)
-
-        window.size = QSlider(Qt.Orientation.Horizontal)
-        window.size.setRange(16, 64)
-        window.size.setTickInterval(8)
-        window.size.setValue(int(window.settings.get("size", 24)))
-        window.size.valueChanged.connect(window._on_size_changed)
-        window.size.sliderReleased.connect(window._on_size_released)
-        size_vbox.addWidget(window.size)
-
-        preset_row = QHBoxLayout()
-        preset_row.setSpacing(6)
-        window._preset_buttons = {}
-        for px_val, label in ((16, "16 px"), (24, "24 px"), (32, ""), (48, "48 px"), (64, "64 px")):
-            if px_val == 32:
-                label = window.tr_key("size_default_preset", size=px_val)
-            pbtn = QPushButton(label)
-            pbtn.setObjectName("presetBtn")
-            pbtn.setCheckable(True)
-            pbtn.setChecked(window.size.value() == px_val)
-            pbtn.clicked.connect(lambda _checked=False, v=px_val: window._select_preset_size(v))
-            window._preset_buttons[px_val] = pbtn
-            preset_row.addWidget(pbtn)
-        preset_row.addStretch()
         window.btn_apply_size = window._translated_button("btn_apply_size")
         window.btn_apply_size.setProperty("btnSize", "sm")
         window.btn_apply_size.clicked.connect(
             lambda _c=False: window._apply_current_size_now(notify=True)
         )
-        preset_row.addWidget(window.btn_apply_size)
-        size_vbox.addLayout(preset_row)
+        preset_group = QHBoxLayout()
+        window._preset_buttons = {}
+        for px_val in (16, 24, 32, 48, 64):
+            pbtn = QPushButton(str(px_val))
+            pbtn.setObjectName("presetBtn")
+            pbtn.setAccessibleName(f"{px_val} px")
+            pbtn.setCheckable(True)
+            pbtn.setChecked(window.size.value() == px_val)
+            pbtn.clicked.connect(lambda _checked=False, v=px_val: window._select_preset_size(v))
+            window._preset_buttons[px_val] = pbtn
+            preset_group.addWidget(pbtn)
+        window._preset_buttons[32].setToolTip(window.tr_key("size_default_preset", size=32))
+        preset_group.addStretch()
+        apply_group = QHBoxLayout()
+        apply_group.addStretch()
+        apply_group.addWidget(window.instant_size_chk)
+        apply_group.addWidget(window.btn_apply_size)
+
+        # Stacks to three lines (slider, presets, apply) in a narrow window.
+        size_layout.addWidget(ReflowRow(slider_group, preset_group, apply_group))
         right.addWidget(size_card)
 
         # Sticky action bar: summary on the left, actions on the right.
         action_bar = QFrame()
         action_bar.setObjectName("actionBar")
         action_bar.setMinimumHeight(ACTION_BAR_HEIGHT)
-        action_row = QHBoxLayout(action_bar)
-        action_row.setContentsMargins(12, 8, 12, 8)
-        action_row.setSpacing(6)
-        window.library_summary_lbl = QLabel("0 packs found")
+        action_layout = QVBoxLayout(action_bar)
+        action_layout.setContentsMargins(12, 6, 12, 6)
+        window.library_summary_lbl = ElidedLabel()
         window.library_summary_lbl.setObjectName("mutedText")
-        window.library_summary_lbl.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
-        )
-        window.library_summary_lbl.setMinimumWidth(0)
 
         hotkey_str = window.settings.get("hotkey", "Ctrl+Alt+R")
         window.random_btn = QPushButton(f"{window.tr_key('btn_random_now')} ({hotkey_str})")
@@ -398,7 +398,6 @@ class LibraryView:
         )
         window.random_btn.setProperty("btnSize", "sm")
         window.random_btn.setIcon(svg_icon("shuffle", pal.text_secondary, 14))
-        window.random_btn.setMinimumHeight(34)
         window.random_btn.clicked.connect(window.randomize)
 
         window.default_cursor_btn = window._translated_button("btn_default_cursor")
@@ -411,14 +410,19 @@ class LibraryView:
 
         window.apply_btn = window._translated_button("btn_apply_selected")
         window.apply_btn.setObjectName("primaryBtn")
-        window.apply_btn.setMinimumHeight(34)
-        window.apply_btn.setMinimumWidth(116)
+        window.apply_btn.setProperty("btnSize", "sm")
+        window.apply_btn.setMinimumWidth(104)
         window.apply_btn.clicked.connect(window.apply_selected)
 
-        action_row.addWidget(window.library_summary_lbl, 1)
-        action_row.addWidget(window.random_btn)
-        action_row.addWidget(window.default_cursor_btn)
-        action_row.addWidget(window.apply_btn)
+        shuffle_group = QHBoxLayout()
+        shuffle_group.addWidget(window.library_summary_lbl, 1)
+        shuffle_group.addWidget(window.random_btn)
+        apply_group = QHBoxLayout()
+        apply_group.addWidget(window.default_cursor_btn)
+        apply_group.addWidget(window.apply_btn)
+        for button in (window.random_btn, window.default_cursor_btn, window.apply_btn):
+            button.setMinimumHeight(30)
+        action_layout.addWidget(ReflowRow(shuffle_group, apply_group))
         right.addWidget(action_bar)
         # Trailing stretch handle used by the virtual-Mixed visibility swap.
         right.addStretch(0)

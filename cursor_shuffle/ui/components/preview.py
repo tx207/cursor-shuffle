@@ -18,6 +18,7 @@ from PySide6.QtGui import (
     QPixmap,
 )
 from PySide6.QtWidgets import (
+    QLayout,
     QApplication,
     QButtonGroup,
     QComboBox,
@@ -36,7 +37,13 @@ from ...cursors.xcursor import resolve_theme_inheritance_chain
 from ..theme import tokens
 from ..deps import dep
 from ..theme.icons import pixmap as svg_pixmap
-from .widgets import ButtonFeedbackController, make_icon_button, refresh_button_icon
+from .widgets import (
+    ButtonFeedbackController,
+    ElidedLabel,
+    ReflowRow,
+    make_icon_button,
+    refresh_button_icon,
+)
 from ..workers import _PreviewDecodeSignals, _PreviewDecodeTask
 
 CURSOR_FRIENDLY_NAMES: dict[str, str] = {
@@ -140,6 +147,8 @@ ESSENTIAL_CURSOR_NAMES: tuple[str, ...] = (
 
 # Height shared by every control in the preview header row.
 _HEADER_CONTROL_HEIGHT = 28
+# Tiles never get narrower than this; wider previews fit more columns.
+_TILE_MIN_WIDTH = 88
 
 
 def _background_colors(mode: str) -> tuple[QColor, QColor, QColor]:
@@ -346,6 +355,30 @@ class CheckerboardCanvas(QLabel):
         painter.end()
 
 
+class _TileScrollArea(QScrollArea):
+    """Scroll area that reports the width its tiles may use.
+
+    The signal comes from the viewport's own resize, so it carries the width
+    left after a vertical scrollbar appears or disappears, and only once the
+    layout has applied that width.
+    """
+
+    widthChanged = Signal(int)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._last_width = -1
+        self.viewport().installEventFilter(self)
+
+    def eventFilter(self, obj, event) -> bool:
+        if obj is self.viewport() and event.type() == QEvent.Type.Resize:
+            width = self.viewport().width()
+            if width != self._last_width:
+                self._last_width = width
+                self.widthChanged.emit(width)
+        return super().eventFilter(obj, event)
+
+
 class CursorPreviewWidget(QFrame):
     """Display static and animated cursors with click-driven application previews."""
 
@@ -363,6 +396,8 @@ class CursorPreviewWidget(QFrame):
         self._current_size = 32
         self._tiles: list[tuple[CheckerboardCanvas, QLabel]] = []
         self._tile_widgets: list[QWidget] = []
+        self._tile_area_width = 0
+        self._tile_columns = 0
         self._tile_cursor_names: list[str] = []
         self._cursor_files: dict[str, tuple[Path, str]] = {}
         self._mappings: dict[str, str] = {}
@@ -403,9 +438,10 @@ class CursorPreviewWidget(QFrame):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(16, 14, 16, 12)
         outer.setSpacing(12)
+        # A stacked selector row needs more height than the fixed minimum; the
+        # preview then grows its minimum instead of letting rows overlap.
+        outer.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
 
-        header_row = QHBoxLayout()
-        header_row.setSpacing(8)
         self.title_lbl = QLabel(i18n.tr("preview_title"))
         self.title_lbl.setObjectName("sectionTitle")
 
@@ -465,14 +501,18 @@ class CursorPreviewWidget(QFrame):
         self.restore_btn.setAccessibleName(i18n.tr("preview_restore"))
         self.restore_btn.clicked.connect(self.restore_original)
 
-        header_row.addWidget(self.title_lbl)
-        header_row.addWidget(self.btn_play)
-        header_row.addStretch()
-        header_row.addWidget(self.restore_btn)
-        header_row.addWidget(bg_seg)
-        header_row.addWidget(self.btn_zoom)
-        header_row.addWidget(self.inherit_toggle)
-        outer.addLayout(header_row)
+        title_group = QHBoxLayout()
+        title_group.addWidget(self.title_lbl)
+        title_group.addWidget(self.btn_play)
+        title_group.addStretch()
+        display_group = QHBoxLayout()
+        display_group.addWidget(self.restore_btn)
+        display_group.addWidget(bg_seg)
+        display_group.addWidget(self.btn_zoom)
+        display_group.addWidget(self.inherit_toggle)
+        display_group.addStretch()
+        header_row = ReflowRow(title_group, display_group, spacing=8)
+        outer.addWidget(header_row)
 
         well = QFrame()
         well.setObjectName("previewWell")
@@ -480,9 +520,7 @@ class CursorPreviewWidget(QFrame):
         well_lay.setContentsMargins(10, 10, 10, 10)
         well_lay.setSpacing(8)
 
-        selection_row = QHBoxLayout()
-        selection_row.setContentsMargins(8, 8, 8, 4)
-        selection_row.setSpacing(10)
+        selector_group = QHBoxLayout()
 
         target_col = QVBoxLayout()
         target_col.setSpacing(4)
@@ -509,7 +547,7 @@ class CursorPreviewWidget(QFrame):
         target_col.addWidget(self.target_label)
         target_col.addWidget(self.target_selector)
         target_col.addStretch(1)
-        selection_row.addLayout(target_col, 1)
+        selector_group.addLayout(target_col, 1)
 
         source_col = QVBoxLayout()
         source_col.setSpacing(4)
@@ -536,7 +574,8 @@ class CursorPreviewWidget(QFrame):
         source_col.addWidget(self.source_label)
         source_col.addWidget(self.source_selector)
         source_col.addStretch(1)
-        selection_row.addLayout(source_col, 1)
+        selector_group.addLayout(source_col, 1)
+        selector_group.addStretch()
 
         self.default_btn = QPushButton(i18n.tr("preview_default"))
         self.default_btn.setProperty("btnSize", "sm")
@@ -545,7 +584,8 @@ class CursorPreviewWidget(QFrame):
         self.default_btn.setToolTip(i18n.tr("preview_default_hint"))
         self.default_btn.clicked.connect(self.restore_selected_cursor)
         self.default_btn.setEnabled(False)
-        selection_row.addWidget(self.default_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
+        action_group = QHBoxLayout()
+        action_group.addWidget(self.default_btn, alignment=Qt.AlignmentFlag.AlignVCenter)
 
         # Essential / All filter for large packs.
         self.mode_selector = QFrame()
@@ -568,21 +608,25 @@ class CursorPreviewWidget(QFrame):
         mode_lay.addWidget(self.btn_mode_essential)
         mode_lay.addWidget(self.btn_mode_all)
         self.mode_selector.setVisible(False)
-        selection_row.addWidget(self.mode_selector, alignment=Qt.AlignmentFlag.AlignVCenter)
+        action_group.addWidget(self.mode_selector, alignment=Qt.AlignmentFlag.AlignVCenter)
+        action_group.addStretch()
 
-        well_lay.addLayout(selection_row)
+        selection_row = ReflowRow(selector_group, action_group, spacing=10)
+        selection_row.layout().setContentsMargins(8, 8, 8, 4)
+        well_lay.addWidget(selection_row)
 
         self._preview_content = QWidget()
         self._preview_grid = QGridLayout(self._preview_content)
         self._preview_grid.setContentsMargins(8, 8, 8, 8)
         self._preview_grid.setSpacing(12)
 
-        self._preview_scroll = QScrollArea()
+        self._preview_scroll = _TileScrollArea()
         self._preview_scroll.setWidgetResizable(True)
         self._preview_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._preview_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._preview_scroll.setMinimumHeight(200)
         self._preview_scroll.setWidget(self._preview_content)
+        self._preview_scroll.widthChanged.connect(self._on_tile_area_width_changed)
         self._preview_scroll.verticalScrollBar().valueChanged.connect(
             lambda _value: self._drain_deferred_decodes()
         )
@@ -684,11 +728,30 @@ class CursorPreviewWidget(QFrame):
             label.setText(self._cursor_option_label(name))
 
     # --- Layout -----------------------------------------------------------
+    def _columns_that_fit(self) -> int:
+        """Return how many tiles fit side by side in the preview viewport."""
+        if not self._tile_area_width:
+            return 4 if self._compact_mode else 6  # not laid out yet
+        margins = self._preview_grid.contentsMargins()
+        spacing = self._preview_grid.horizontalSpacing()
+        width = self._tile_area_width - margins.left() - margins.right()
+        columns = (width + spacing) // (_TILE_MIN_WIDTH + spacing)
+        return max(1, min(columns, len(self._tile_widgets)))
+
+    def _on_tile_area_width_changed(self, width: int) -> None:
+        self._tile_area_width = width
+        if self._tile_widgets and self._columns_that_fit() != self._tile_columns:
+            self._arrange_preview_tiles()
+
     def _arrange_preview_tiles(self) -> None:
         """Wrap tiles for the available preview width without losing widgets."""
         while self._preview_grid.count():
             self._preview_grid.takeAt(0)
-        columns = 4 if self._compact_mode else 6
+        self._tile_columns = columns = self._columns_that_fit()
+        # Equal stretch spreads the tiles over the whole width; columns left
+        # over from a wider layout must not keep a share of it.
+        for column in range(max(columns, self._preview_grid.columnCount())):
+            self._preview_grid.setColumnStretch(column, 1 if column < columns else 0)
         for index, tile in enumerate(self._tile_widgets):
             self._preview_grid.addWidget(tile, index // columns, index % columns)
         QTimer.singleShot(0, self._drain_deferred_decodes)
@@ -719,11 +782,11 @@ class CursorPreviewWidget(QFrame):
         grid_margins = (2, 2, 2, 2) if compact else (8, 8, 8, 8)
         self._outer_layout.setContentsMargins(*outer_margins)
         self._outer_layout.setSpacing(8 if compact else 12)
-        self._header_row.setSpacing(6 if compact else 8)
+        self._header_row.set_spacing(6 if compact else 8)
         self._well_layout.setContentsMargins(*well_margins)
         self._well_layout.setSpacing(4 if compact else 8)
-        self._selection_row.setContentsMargins(*selection_margins)
-        self._selection_row.setSpacing(6 if compact else 10)
+        self._selection_row.layout().setContentsMargins(*selection_margins)
+        self._selection_row.set_spacing(6 if compact else 10)
         self._target_col.setSpacing(3 if compact else 4)
         self._source_col.setSpacing(3 if compact else 4)
         self._preview_grid.setContentsMargins(*grid_margins)
@@ -1069,12 +1132,11 @@ class CursorPreviewWidget(QFrame):
             canvas.set_background_mode(self._bg_mode)
             canvas.set_zoom(self._zoom)
             canvas.set_override(self._mappings.get(name, name) != name)
-            label = QLabel(self._cursor_option_label(name))
+            label = ElidedLabel(self._cursor_option_label(name))
             label.setObjectName("subtleText")
             label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            label.setMaximumWidth(112)
             cell.addWidget(canvas, alignment=Qt.AlignmentFlag.AlignCenter)
-            cell.addWidget(label, alignment=Qt.AlignmentFlag.AlignCenter)
+            cell.addWidget(label)
 
             self._tile_widgets.append(tile)
             self._tiles.append((canvas, label))
