@@ -117,8 +117,6 @@ CURSOR_FRIENDLY_TRANSLATION_KEYS = {
     "alias": "cursor_link",
 }
 
-# The handful of cursors people actually recognise day to day.  "Essential"
-# mode keeps the preview scannable for big packs; "All" shows every file.
 ESSENTIAL_CURSOR_NAMES: tuple[str, ...] = (
     "default",
     "left_ptr",
@@ -143,14 +141,9 @@ ESSENTIAL_CURSOR_NAMES: tuple[str, ...] = (
 
 
 class CheckerboardCanvas(QLabel):
-    """Preview tile that paints one cursor frame on a checkerboard.
+    """Paint one cursor frame; the owner applies the application-wide cursor.
 
-    Preview is click-driven: hovering a tile installs nothing. A per-widget
-    cursor only covered the tile itself, so the pointer fell back to the
-    desktop default (Adwaita on Linux) as soon as it left the tile. The
-    owning ``CursorPreviewWidget`` now applies one application-wide override
-    cursor, and this widget only paints visual state (hover highlight and the
-    ring around the cursor currently being previewed).
+    A per-tile cursor falls back to the desktop pointer when leaving the tile.
     """
 
     def __init__(self, size: int = 50):
@@ -213,8 +206,6 @@ class CheckerboardCanvas(QLabel):
                 return self._pixmap, self._xhot, self._yhot
             scale = max_dim / longest
         else:
-            # 2x: enlarge small cursors so pixel art is readable, but never
-            # scale beyond what fits inside the tile.
             scale = min(float(self._zoom), max_dim / longest)
         target_w = max(1, int(round(src_w * scale)))
         target_h = max(1, int(round(src_h * scale)))
@@ -324,23 +315,11 @@ class CheckerboardCanvas(QLabel):
 
 
 class CursorPreviewWidget(QFrame):
-    """Displays static and animated Xcursor previews with Dark/Light switch & parent fallback.
-
-    Previewing is click-driven: clicking a tile installs one
-    application-wide override cursor with that tile's image, clicking another
-    tile switches to it, and any other click (or Escape) restores the normal
-    pointer.  Hovering never changes the cursor, so the pointer can no longer
-    snap back to the desktop default (Adwaita on Linux) while it moves between
-    tiles or leaves the preview.
-    """
+    """Display static and animated cursors with click-driven application previews."""
 
     mappingChanged = Signal(str, str)
     restoreRequested = Signal()
-    # Emitted whenever a tile preview cursor is (re)applied, so the window can
-    # show the one-time "click to dismiss" hint and mirror the preview on the
-    # desktop.
     previewCursorActivated = Signal(str)
-    # Emitted once when the app-wide preview cursor is removed.
     previewCursorReleased = Signal()
 
     def __init__(self, i18n: Translator, inherit_enabled: bool = True):
@@ -379,7 +358,6 @@ class CursorPreviewWidget(QFrame):
         self._decode_pool = QThreadPool(self)
         self._decode_pool.setMaxThreadCount(2)
         self._compact_mode = False
-        # App-wide preview cursor state (see class docstring).
         self._preview_cursor_active = False
         self._active_tile_index: int | None = None
         self._override_applied = False
@@ -387,8 +365,6 @@ class CursorPreviewWidget(QFrame):
         app = QApplication.instance()
         self._event_filter_installed = False
         if app is not None:
-            # Watches the whole application so the preview cursor can be
-            # switched/dismissed from anywhere, not just inside the tiles.
             app.installEventFilter(self)
             self._event_filter_installed = True
 
@@ -599,8 +575,6 @@ class CursorPreviewWidget(QFrame):
 
         outer.addWidget(well, 1)
 
-        # Keep the layout handles together so compact mode can adjust spacing
-        # without changing the preview's behavior or signal wiring.
         self._outer_layout = outer
         self._header_row = header_row
         self._well_layout = well_lay
@@ -922,7 +896,6 @@ class CursorPreviewWidget(QFrame):
         self._deferred_decodes.clear()
 
     def clear_preview(self) -> None:
-        # The previewed cursor belongs to the tiles being dropped below.
         self.dismiss_preview_cursor()
         self._generation += 1
         self._cancel_pending_decodes()
@@ -1021,8 +994,6 @@ class CursorPreviewWidget(QFrame):
         if not force and load_key == self._loaded_key:
             return
 
-        # blocking=True decodes tiles synchronously (tests / tiny themes);
-        # the UI path stays async so selecting a heavy theme never freezes.
         self._blocking_decode = blocking
         selected_target = self.target_selector.currentData()
         self._current_theme_path = theme_path

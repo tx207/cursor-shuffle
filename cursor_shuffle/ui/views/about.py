@@ -59,6 +59,7 @@ class AboutView:
         self.page.setObjectName("aboutScroll")
         self.page.setWidgetResizable(True)
         self.page.setFrameShape(QFrame.Shape.NoFrame)
+        self.page.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         outer = QWidget()
         outer.setObjectName("aboutPageRoot")
@@ -69,7 +70,7 @@ class AboutView:
         col_widget = QWidget()
         col_widget.setObjectName("aboutColumn")
         col_widget.setMaximumWidth(ABOUT_VIEW_MAX_WIDTH)
-        col_widget.setMinimumWidth(520)
+        col_widget.setMinimumWidth(480)
         col = QVBoxLayout(col_widget)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(16)

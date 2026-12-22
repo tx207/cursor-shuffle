@@ -10,11 +10,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# --- Layout constants ---------------------------------------------------------
+# Layout
 
 WINDOW_DEFAULT_SIZE = (1220, 820)
 WINDOW_MIN_SIZE = (900, 620)
 HEADER_HEIGHT = 56
+NAV_SIDEBAR_WIDTH = 200
+NAV_SIDEBAR_COMPACT_WIDTH = 64
+NAV_SIDEBAR_BREAKPOINT = 1100
 STATUS_BAR_HEIGHT = 28
 TOAST_WIDTH_MAX = 340
 TOAST_MARGIN_RIGHT = 16
@@ -23,6 +26,7 @@ TOAST_STACK_MAX = 3
 SIDEBAR_MIN_WIDTH = 340
 SIDEBAR_MAX_WIDTH = 420
 SIDEBAR_DEFAULT_WIDTH = 372
+SIDEBAR_COMPACT_WIDTH = 300
 LIST_ITEM_HEIGHT = 64
 SIDEBAR_BOTTOM_BAR_HEIGHT = 50
 ACTION_BAR_HEIGHT = 52
@@ -36,13 +40,10 @@ SIZE_SLIDER_DEBOUNCE_MS = 60
 
 ACCENT_DARK = "#4F8CFF"
 ACCENT_LIGHT = "#2563EB"
-# Corporate Clean primary (spec: --color-corporate-blue).
 ACCENT_CORPORATE = "#1e40af"
-# Retro Vintage primary (spec: --color-sepia).
 ACCENT_RETRO = "#8b4513"
 
-# Concrete appearances a user can pick directly.  ``"system"`` is a setting
-# value only; it always resolves to one of these.
+# "system" resolves to one of these appearances.
 CONCRETE_APPEARANCES: tuple[str, ...] = ("dark", "light", "corporate", "retro")
 
 
@@ -301,14 +302,7 @@ LIGHT = Palette(
     scrollbar_thumb_hover="#AEB6C2",
 )
 
-# Corporate Clean — restrained business blue on a pale slate ground.
-# Spec anchors: primary #1e40af, canvas #f8fafc, focus/action #3b82f6,
-# slate #64748b, confirm green #10b981, hint violet #c559f0, text #0f172a,
-# card border #e5e7eb, input border #d1d5db.  Shades between those anchors
-# (hover/pressed blue, pale badge grounds, slate-600 secondary text) are
-# derived from the same blue/slate families so the page never carries two
-# different primary blues; secondary text uses slate-600 (#475569) because
-# the spec slate at 11-13 px UI sizes is reserved for muted copy.
+# Slate-600 keeps secondary text legible at small UI sizes; slate-500 is muted.
 CORPORATE = Palette(
     mode="corporate",
     accent=ACCENT_CORPORATE,
@@ -389,15 +383,7 @@ CORPORATE = Palette(
     scrollbar_thumb_hover="#94a3b8",
 )
 
-# Retro Vintage — sepia on cream paper, 1970s printing inks, flat and still.
-# Spec anchors: sepia #8b4513 (text/primary/borders), cream #f5e6d3 (canvas),
-# lifted cream #faf0e2 (cards), brick #c94c4c (alerts), forest #2e4a3f
-# (secondary emphasis/success), sand #d4a373 (warm blocks/dividers),
-# olive #816904 (labels).  Card/input borders are the spec's sepia at 25%/45%
-# over the cream ground, pre-blended to hex because older QSS does not blend
-# alpha borders reliably on every surface; hover/pressed/badge shades are
-# derived from the same sepia/sand families.  Nothing here scales or lifts:
-# elevation stays Corporate-only, so retro surfaces sit flat on the paper.
+# Pre-blended sepia borders: older QSS does not reliably blend alpha borders.
 RETRO = Palette(
     mode="retro",
     accent=ACCENT_RETRO,

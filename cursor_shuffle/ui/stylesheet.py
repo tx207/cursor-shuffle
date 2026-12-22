@@ -1,11 +1,4 @@
-"""Theme stylesheet builder — one generated QSS per appearance.
-
-The whole interface is styled from :mod:`cursor_shuffle.ui.tokens`; views
-never embed their own QSS.  ``build_stylesheet(mode)`` produces the complete
-Qt stylesheet for ``"dark"``, ``"light"``, ``"corporate"`` or ``"retro"`` and the module
-exposes the dark sheet as ``CURSOR_SHUFFLE_STYLESHEET`` for the bootstrap
-and tests.
-"""
+"""Build one Qt stylesheet per appearance from :mod:`cursor_shuffle.ui.tokens`."""
 
 from __future__ import annotations
 
@@ -19,10 +12,8 @@ from .tokens import (
     set_active_mode,
 )
 
-# Font stacks — Inter / JetBrains Mono first with solid system fallbacks.
 SANS_FONT_STACK = '"Inter", "Noto Sans", "Cantarell", "Segoe UI", "DejaVu Sans", sans-serif'
 MONO_FONT_STACK = '"JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", "Consolas", monospace'
-# Retro Vintage headings (spec: Playfair Display; Georgia is the substitute).
 SERIF_FONT_STACK = '"Playfair Display", Georgia, "Songti SC", serif'
 
 
@@ -73,13 +64,36 @@ QScrollArea > QWidget > QWidget {{
 QScrollArea#detailsScroll {{
     background-color: {p.bg_app};
 }}
-QWidget#pageRoot, QWidget#autoPageRoot, QWidget#aboutPageRoot {{
+QWidget#pageRoot, QWidget#autoPageRoot, QWidget#aboutPageRoot, QWidget#settingsPageRoot {{
+    background-color: {p.bg_app};
+}}
+QWidget#contentArea {{
     background-color: {p.bg_app};
 }}
 """)
 
-    # --- Header -----------------------------------------------------------
+    # --- Header and navigation -------------------------------------------
     add(f"""
+QFrame#navigationSidebar {{
+    background-color: {p.bg_surface};
+    border-right: 1px solid {p.border};
+}}
+QFrame#sidebarBrand, QFrame#navigationItems {{
+    background-color: transparent;
+    border: none;
+}}
+QLabel#sidebarBrandIcon, QLabel#sidebarBrandTitle {{
+    background-color: transparent;
+}}
+QLabel#sidebarBrandTitle {{
+    color: {p.text};
+    font-size: 15px;
+    font-weight: 700;
+}}
+QFrame#sidebarDivider {{
+    background-color: {p.divider};
+    border: none;
+}}
 QFrame#headerBar {{
     background-color: {p.bg_surface};
     border-bottom: 1px solid {p.border};
@@ -87,7 +101,7 @@ QFrame#headerBar {{
 QFrame#headerBar QLabel {{
     background-color: transparent;
 }}
-QLabel#appTitle {{
+QLabel#appTitle, QLabel#headerTitle {{
     font-size: 15px;
     font-weight: 700;
     color: {p.text};
@@ -101,7 +115,7 @@ QLabel#versionPill {{
     font-size: 11px;
     font-weight: 600;
 }}
-QFrame#viewSwitcher, QFrame#segmentedControl {{
+QFrame#segmentedControl {{
     background-color: {p.bg_input};
     border: 1px solid {p.border};
     border-radius: 10px;
@@ -110,10 +124,15 @@ QPushButton#viewTabBtn {{
     background-color: transparent;
     border: 1px solid transparent;
     border-radius: 7px;
-    padding: 8px 16px;
+    padding: 8px 12px;
     color: {p.text_secondary};
     font-weight: 600;
     font-size: 13px;
+    text-align: left;
+}}
+QPushButton#viewTabBtn[compact="true"] {{
+    padding: 8px 0px;
+    text-align: center;
 }}
 QPushButton#viewTabBtn:hover {{
     background-color: {p.bg_hover};
@@ -122,22 +141,45 @@ QPushButton#viewTabBtn:hover {{
 QPushButton#viewTabBtn:checked {{
     background-color: {p.accent_soft};
     border: 1px solid {p.accent_border};
-    color: {p.text};
+    color: {p.accent_fg};
 }}
 QPushButton#viewTabBtn:checked:hover {{
-    background-color: {p.bg_hover};
+    background-color: {p.bg_selected};
     border-color: {p.accent};
-    color: {p.text};
+    color: {p.accent_fg};
 }}
 QPushButton#viewTabBtn:pressed {{
     background-color: {p.bg_pressed};
-    padding: 9px 16px 7px 16px;
+    padding: 9px 12px 7px 12px;
 }}
 QPushButton#viewTabBtn:checked:pressed {{
     background-color: {p.accent_soft};
-    padding: 9px 16px 7px 16px;
+    padding: 9px 12px 7px 12px;
+}}
+QPushButton#viewTabBtn[compact="true"]:pressed {{
+    padding: 9px 0px 7px 0px;
 }}
 QPushButton#viewTabBtn:focus {{
+    border-color: {p.border_focus};
+}}
+QPushButton#sidebarToggle {{
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 4px;
+    color: {p.text_secondary};
+    text-align: center;
+}}
+QPushButton#sidebarToggle:hover {{
+    background-color: {p.bg_hover};
+    border-color: {p.border};
+    color: {p.accent_fg};
+}}
+QPushButton#sidebarToggle:pressed {{
+    background-color: {p.bg_pressed};
+    border-color: {p.border_focus};
+}}
+QPushButton#sidebarToggle:focus {{
     border-color: {p.border_focus};
 }}
 QPushButton#segBtn {{
@@ -827,18 +869,11 @@ QFrame#separator {{
 }}
 """)
 
-    # --- Corporate Clean overrides ----------------------------------------
-    # The shared sheet above is tuned for dark/light (6-10px radii).  The
-    # Corporate Clean spec calls for 12px cards, 8px buttons/inputs and fully
-    # rounded badges, so re-declare just those radii here; later rules of
-    # equal specificity win in Qt's cascade, leaving every colour and state
-    # from the palette untouched.  The spec's shadow steps, hover lift and
-    # offset focus ring cannot be expressed in QSS; ``elevation`` emulates
-    # them with graphics effects, guarded geometry shifts and an overlay.
+    # Corporate overrides; shadows, lift and focus rings are handled by elevation.py.
     if p.mode == "corporate":
         add("""
 QFrame#card, QFrame#actionBar, QFrame#statePanel, QFrame#toastBar,
-QFrame#previewWell, QFrame#viewSwitcher, QFrame#segmentedControl {
+QFrame#previewWell, QFrame#segmentedControl {
     border-radius: 12px;
 }
 QPushButton, QPushButton#primaryBtn, QPushButton#accentGhostBtn,
@@ -849,7 +884,7 @@ QPushButton#segBtn, QToolButton, QMenu::item {
 QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit, QToolTip {
     border-radius: 8px;
 }
-QPushButton#viewTabBtn {
+QPushButton#viewTabBtn, QPushButton#sidebarToggle {
     border-radius: 9px;
 }
 QLabel#animatedBadge, QLabel#tagActive, QLabel#tagMixed, QLabel#tagPool,
@@ -860,25 +895,16 @@ QLabel#versionPill, QLabel#activeBadge {
 }
 """)
 
-    # --- Retro Vintage overrides -------------------------------------------
-    # The shared sheet is tuned for dark/light (6-10px radii, 1px borders).
-    # Retro Vintage calls for 4px radii everywhere except stamp badges
-    # (999px), 2px brown-family borders, a sepia Letterpress primary whose
-    # pressed state goes transparent, and serif headings.  Later rules of
-    # equal specificity win, leaving palette colours/states intact.  The
-    # spec's uppercase + 0.16em heading tracking cannot be expressed in
-    # QSS; MainWindow._sync_retro_typography emulates it.  No shadow, lift
-    # or scale appears here on purpose: elevation emulation stays
-    # Corporate-only (Antique Stillness).
+    # Retro overrides; QSS cannot express heading tracking, so MainWindow handles it.
     if p.mode == "retro":
         add(f"""
 QFrame#card, QFrame#actionBar, QFrame#statePanel, QFrame#toastBar,
-QFrame#previewWell, QFrame#viewSwitcher, QFrame#segmentedControl {{
+QFrame#previewWell, QFrame#segmentedControl {{
     border-radius: 4px;
 }}
 QPushButton, QPushButton#primaryBtn, QPushButton#accentGhostBtn,
 QPushButton#presetBtn, QPushButton#dangerBtn, QPushButton#iconBtn,
-QPushButton#segBtn, QPushButton#viewTabBtn, QToolButton, QMenu::item {{
+QPushButton#segBtn, QPushButton#viewTabBtn, QPushButton#sidebarToggle, QToolButton, QMenu::item {{
     border-radius: 4px;
 }}
 QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit, QToolTip {{
@@ -891,8 +917,11 @@ QLabel#versionPill, QLabel#activeBadge {{
     border-radius: 999px;
 }}
 QFrame#card, QFrame#actionBar, QFrame#statePanel, QFrame#previewWell,
-QFrame#viewSwitcher, QFrame#segmentedControl {{
+QFrame#segmentedControl {{
     border: 2px solid {p.border};
+}}
+QPushButton#viewTabBtn:checked {{
+    border: 2px solid {p.accent};
 }}
 QPushButton#segBtn {{
     border: 2px solid transparent;
@@ -932,8 +961,7 @@ LIGHT_STYLESHEET = build_stylesheet("light")
 CORPORATE_STYLESHEET = build_stylesheet("corporate")
 RETRO_STYLESHEET = build_stylesheet("retro")
 CURSOR_SHUFFLE_STYLESHEET = DARK_STYLESHEET
-# Kept for older callers that swapped in a denser sheet on narrow windows; the
-# responsive spacing now comes from layout margins, so this is the dark sheet.
+# Compatibility alias; compact spacing now comes from layout margins.
 COMPACT_CURSOR_SHUFFLE_STYLESHEET = DARK_STYLESHEET
 
 

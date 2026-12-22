@@ -1,32 +1,9 @@
-"""Elevation emulation for the Corporate Clean appearance.
+"""Emulate Corporate shadows, hover/press geometry and the focus ring in Qt.
 
-Qt stylesheets cannot express the Corporate Clean spec's ``box-shadow``,
-``transform`` (hover lift / active scale) or offset focus ring, so this
-module emulates all three with the mechanisms Qt does offer:
-
-* **Box shadow** — a :class:`QGraphicsDropShadowEffect` per elevated widget,
-  animated (150 ms, ease-out) between the spec's rest step
-  (``0 1px 2px rgba(15,23,42,.06)``) and hover step
-  (``0 4px 12px rgba(15,23,42,.08)``).  Qt's blur kernel is wider than a CSS
-  blur radius, so the rest blur is widened slightly to stay visible.
-* **Hover lift / active scale** — the widget geometry is shifted up 2 px on
-  hover (the deepening shadow does most of the visual work) and shrunk to
-  98% around its centre while a primary button is pressed.  Both moves are
-  guarded: the original geometry is only restored when the widget still sits
-  exactly where the emulation put it, so a layout that reclaims the widget
-  mid-hover/press (resize, repolish) always wins.
-* **Offset focus ring** — a transparent sibling overlay paints the spec's
-  ring: a 2 px gap in the canvas colour, then a 2 px Action Blue
-  (``border_focus``) rounded rect outside it.  It follows the focused
-  widget's geometry and never takes focus or mouse events itself.
-
-Only the ``corporate`` appearance is elevated; dark/light keep their flat
-look.  :func:`sync_elevation` is called by ``stylesheet.apply_*`` after every
-appearance change, and the controller (installed once on the application)
-also attaches lazily to widgets shown later (dialogs, menus, other pages)
-while Corporate is active.  Widgets that already carry a graphics effect
-(the toast's opacity effect, the page-fade effect) are skipped — Qt allows
-only one effect per widget.
+Qt stylesheets cannot express these effects. Geometry changes must not override
+layouts that reclaim a widget, and widgets with an existing graphics effect
+are skipped: Qt allows only one effect per widget. Qt's blur kernel is wider
+than CSS's, so the rest shadow uses a slightly wider blur to stay visible.
 """
 
 from __future__ import annotations
@@ -58,13 +35,12 @@ from PySide6.QtWidgets import (
 
 from . import tokens
 
-# --- Corporate Clean elevation specs -----------------------------------------
-# (offset_y, blur_radius, shadow alpha) for the two spec shadow steps.
+# Shadow values: offset_y, blur_radius, alpha.
 _SHADOW_RGB = (15, 23, 42)
 _SHADOW_REST = (1.0, 4.0, 18)
 _SHADOW_HOVER = (4.0, 12.0, 30)
-_PRESSED_PROGRESS = 0.35  # active drops the lift: shadow relaxes toward rest
-_ANIMATION_MS = 150  # spec: ease-out, nothing over 200ms
+_PRESSED_PROGRESS = 0.35
+_ANIMATION_MS = 150
 _LIFT_PX = 2
 _PRESS_SCALE = 0.98
 
@@ -124,9 +100,9 @@ class _Entry:
     progress: float = 0.0
     hovered: bool = False
     pressed: bool = False
-    base_pos: QPoint | None = None       # pre-lift position
-    press_rect: QRect | None = None      # pre-scale geometry
-    pressed_rect: QRect | None = None    # shrunk geometry we applied
+    base_pos: QPoint | None = None
+    press_rect: QRect | None = None
+    pressed_rect: QRect | None = None
 
     def widget(self) -> QWidget | None:
         w = self.widget_ref()
@@ -153,16 +129,13 @@ class _FocusRing(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         radius = float(self.radius)
-        # Gap band: everything between the widget edge and the ring, painted
-        # in the canvas colour so the ring floats off the widget (spec:
-        # 0 0 0 2px canvas, 0 0 0 4px Action Blue).
+        # The canvas-coloured gap separates the ring from the widget.
         gap_outer = QRectF(rect).adjusted(-_RING_GAP, -_RING_GAP, _RING_GAP, _RING_GAP)
         fill_path = QPainterPath()
         fill_path.setFillRule(Qt.FillRule.OddEvenFill)
         fill_path.addRoundedRect(gap_outer, radius + _RING_GAP, radius + _RING_GAP)
         fill_path.addRoundedRect(QRectF(rect), radius, radius)
         painter.fillPath(fill_path, self.gap_color)
-        # Ring band: 2px Action Blue stroke centred _RING_GAP+1px outside.
         ring_rect = QRectF(rect).adjusted(
             -(_RING_GAP + _RING_WIDTH / 2),
             -(_RING_GAP + _RING_WIDTH / 2),
@@ -190,7 +163,6 @@ class ElevationController(QObject):
         if focus_changed is not None:
             focus_changed.connect(self._on_focus_changed)
 
-    # --- Introspection for tests/diagnostics --------------------------------
     @property
     def focus_ring(self) -> _FocusRing | None:
         return self._live_ring()
@@ -237,7 +209,6 @@ class ElevationController(QObject):
             for wid in list(self._entries):
                 if wid not in seen:
                     self._forget(wid, detach=True)
-        # A widget may already hold focus when Corporate is switched on.
         if app is not None:
             focused = app.focusWidget()
             if focused is not None and self._is_ring_target(focused):
@@ -260,7 +231,7 @@ class ElevationController(QObject):
             return existing
         effect = widget.graphicsEffect()
         if effect is not None and not isinstance(effect, QGraphicsDropShadowEffect):
-            return None  # foreign effect (toast fade, page fade): leave it be
+            return None
         entry = _Entry(widget_ref=weakref.ref(widget), kind=kind)
         if effect is None:
             effect = QGraphicsDropShadowEffect(widget)

@@ -88,6 +88,7 @@ from ..xcursor import (
 from . import tokens
 from .tokens import (
     COMPACT_BREAKPOINT,
+    NAV_SIDEBAR_BREAKPOINT,
     PRIMARY_HEIGHT,
     SIZE_SLIDER_DEBOUNCE_MS,
     WINDOW_DEFAULT_SIZE,
@@ -116,6 +117,8 @@ from .views.about import AboutView
 from .views.auto import AutoView
 from .views.header import HeaderView
 from .views.library import LibraryView
+from .views.settings import SettingsView
+from .views.sidebar import NAV_ITEMS, PAGE_AUTOMATION, PAGE_LIBRARY, PAGE_SETTINGS, SidebarView
 from .views.statusbar import StatusBarView
 from .views.toast import ToastOverlay
 from .widgets import ButtonFeedbackController
@@ -141,8 +144,7 @@ class MainWindow(QMainWindow):
         self.settings = dep("load_settings_file")()
         self.i18n = Translator(self.settings.get("language", "auto"))
         set_default_language(self.settings.get("language", "auto"))
-        # The palette must be selected before any widget is constructed: views
-        # read tokens.palette() once when they build their controls and icons.
+        # Views read the palette when constructing their controls and icons.
         self._style_hints = None
         self._appearance_mode = self._apply_appearance(
             dep("sanitize_appearance")(self.settings.get("appearance", "dark")), save=False
@@ -264,7 +266,7 @@ class MainWindow(QMainWindow):
             self._apply_appearance("system", save=False)
 
     def _on_appearance_selected(self, mode: str) -> None:
-        """Segmented control in Automation: switch appearance immediately."""
+        """Switch appearance immediately from Settings or the header."""
         mode = dep("sanitize_appearance")(mode)
         self._apply_appearance(mode, save=True)
         self._update_appearance_buttons(mode)
@@ -274,8 +276,6 @@ class MainWindow(QMainWindow):
         mode = dep("sanitize_appearance")(
             self.settings.get("appearance", "dark") if mode is None else mode
         )
-        # Keep both switchers in step: the Automation segmented control and
-        # the header icon group highlight the same active mode.
         for buttons in (
             getattr(self, "appearance_buttons", None),
             getattr(self, "header_appearance_buttons", None),
@@ -286,9 +286,12 @@ class MainWindow(QMainWindow):
                 was_blocked = btn.blockSignals(True)
                 btn.setChecked(value == mode)
                 btn.blockSignals(was_blocked)
-        auto = getattr(getattr(self, "views", None), "auto", None)
-        if auto is not None and hasattr(auto, "refresh_appearance_icons"):
-            auto.refresh_appearance_icons()
+        settings = getattr(getattr(self, "views", None), "settings", None)
+        if settings is not None:
+            settings.refresh_appearance_icons()
+        header = getattr(getattr(self, "views", None), "header", None)
+        if header is not None:
+            header.refresh_icons()
 
     def _apply_appearance(self, mode: str, *, save: bool = False) -> str:
         """Resolve dark/light/corporate/retro/system, restyle and repaint widgets."""
@@ -314,8 +317,6 @@ class MainWindow(QMainWindow):
         self._appearance_mode = resolved
         if save:
             self.save_settings()
-        # Re-polishing the whole window is only needed when the concrete mode
-        # changed (e.g. dark -> light); a same-mode save is a no-op.
         if previous != resolved or not hasattr(self, "views"):
             if hasattr(self, "views"):
                 self._refresh_appearance()
@@ -343,9 +344,12 @@ class MainWindow(QMainWindow):
             library = getattr(self.views, "library", None)
             if library is not None and hasattr(library, "refresh_icons"):
                 library.refresh_icons()
-            auto = getattr(self.views, "auto", None)
-            if auto is not None and hasattr(auto, "refresh_appearance_icons"):
-                auto.refresh_appearance_icons()
+            settings = getattr(self.views, "settings", None)
+            if settings is not None:
+                settings.refresh_appearance_icons()
+            sidebar = getattr(self.views, "sidebar", None)
+            if sidebar is not None:
+                sidebar.refresh_icons()
             if hasattr(self, "preview"):
                 self.preview.refresh_theme_icons()
                 for canvas, _label in getattr(self.preview, "_tiles", []):
@@ -453,10 +457,15 @@ class MainWindow(QMainWindow):
                 combo.blockSignals(was_blocked)
 
         if hasattr(self, "view_tab_buttons"):
-            for button, key in zip(
-                self.view_tab_buttons, ("tab_library", "tab_automation", "tab_shop", "tab_about")
-            ):
+            for button, (_index, key, _icon) in zip(self.view_tab_buttons, NAV_ITEMS):
                 button.setText(self.tr_key(key))
+                button.setToolTip(self.tr_key(key))
+                button.setAccessibleName(self.tr_key(key))
+        sidebar = getattr(getattr(self, "views", None), "sidebar", None)
+        if sidebar is not None:
+            sidebar.retranslate_ui()
+        if hasattr(self, "views") and hasattr(self.views, "header"):
+            self.views.header.set_page(self.pages.currentIndex())
         if hasattr(self, "size_title_lbl"):
             self.size_title_lbl.setText(self._format_size_title(self.size.value()))
         if hasattr(self, "_preset_buttons") and 32 in self._preset_buttons:
@@ -824,6 +833,12 @@ class MainWindow(QMainWindow):
         if not all(hasattr(self, name) for name in required):
             return
         compact = self.width() < COMPACT_BREAKPOINT
+        sidebar = getattr(getattr(self, "views", None), "sidebar", None)
+        if sidebar is not None:
+            sidebar.set_auto_compact(self.width() < NAV_SIDEBAR_BREAKPOINT)
+        library = getattr(getattr(self, "views", None), "library", None)
+        if library is not None:
+            library.set_compact_density(self.width() < NAV_SIDEBAR_BREAKPOINT)
         if compact == self._compact_mode:
             return
         self._compact_mode = compact
@@ -1002,21 +1017,28 @@ class MainWindow(QMainWindow):
         self._combo_translation_bindings = []
 
         root_container = QWidget()
-        root_vbox = QVBoxLayout(root_container)
-        root_vbox.setContentsMargins(0, 0, 0, 0)
-        root_vbox.setSpacing(0)
+        root_hbox = QHBoxLayout(root_container)
+        root_hbox.setContentsMargins(0, 0, 0, 0)
+        root_hbox.setSpacing(0)
         self.setCentralWidget(root_container)
 
         from PySide6.QtWidgets import QStackedWidget
 
         self.pages = QStackedWidget()
         self.views = _ViewsNamespace()
+        self.views.sidebar = SidebarView(self)
+        root_hbox.addWidget(self.views.sidebar)
 
+        content = QWidget()
+        content.setObjectName("contentArea")
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(0)
         self.views.header = HeaderView(self)
-        root_vbox.addWidget(self.views.header)
-        root_vbox.addWidget(self.pages, 1)
+        content_layout.addWidget(self.views.header)
+        content_layout.addWidget(self.pages, 1)
+        root_hbox.addWidget(content, 1)
 
-        # Page 1: Library
         home = QWidget()
         home.setObjectName("pageRoot")
         home_layout = QHBoxLayout(home)
@@ -1034,34 +1056,42 @@ class MainWindow(QMainWindow):
         self._virtual_details_stretch_index = lib._virtual_details_stretch_index
         self.pages.addWidget(home)
 
-        # Page 2: Automation
         self.views.auto = AutoView(self)
         self.pages.addWidget(self.views.auto.page)
 
-        # Page 3: Shop placeholder
-        self.views.shop = QWidget()
-        self.views.shop.setObjectName("shopPage")
-        shop_layout = QVBoxLayout(self.views.shop)
-        shop_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        shop_title = self._translated_label("shop_coming_soon")
-        shop_title.setObjectName("stateTitle")
-        shop_layout.addWidget(shop_title, alignment=Qt.AlignmentFlag.AlignCenter)
-        self.pages.addWidget(self.views.shop)
+        def coming_soon_page(name: str) -> QWidget:
+            page = QWidget()
+            page.setObjectName(name)
+            layout = QVBoxLayout(page)
+            layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            title = self._translated_label("shop_coming_soon")
+            title.setObjectName("stateTitle")
+            layout.addWidget(title, alignment=Qt.AlignmentFlag.AlignCenter)
+            self.pages.addWidget(page)
+            return page
 
-        # Page 4: About
+        self.views.shop = coming_soon_page("shopPage")
+        self.views.editor = coming_soon_page("editorPage")
+
+        self.views.settings = SettingsView(self)
+        self.pages.addWidget(self.views.settings.page)
+        self.views.auto.public_shortcuts = self.views.settings.public_shortcuts
+        self.views.auto.btn_update_gnome = self.views.settings.btn_update_gnome
+        self.views.auto.cli_hint = self.views.settings.cli_hint
+
         self.views.about = AboutView(self)
         self.pages.addWidget(self.views.about.page)
 
-        # Status bar + floating toast
         self.views.statusbar = StatusBarView(self)
         self.views.toast = ToastOverlay(self)
 
-        # Compatibility aliases (older handlers/tests reference these directly).
+        # Compatibility alias for older handlers.
         self.active_badge = self.views.header.active_badge
 
         self._update_status_indicator()
         self.view_group.idClicked.connect(self._on_view_switched)
         self._update_compact_density()
+        self._on_view_switched(PAGE_LIBRARY)
         self._button_feedback.attach(self)
         # The saved appearance was applied before the views existed, so run
         # the retro heading treatment once everything is built.
@@ -1149,11 +1179,14 @@ class MainWindow(QMainWindow):
         for i, btn in enumerate(buttons):
             if btn.isChecked() != (i == idx):
                 btn.setChecked(i == idx)
+        if 0 <= idx < len(buttons):
+            buttons[idx].setFocus(Qt.FocusReason.OtherFocusReason)
+        if hasattr(self, "views") and hasattr(self.views, "header"):
+            self.views.header.set_page(idx)
         if idx != previous_idx:
             self._animate_page_enter(self.pages.widget(idx))
-        # Only Automation displays system integration toggles; run subprocess
-        # probes off-thread so tab clicks never stall the UI.
-        if idx == 1:
+        # Settings owns the system integration toggles; probe off-thread.
+        if idx == PAGE_SETTINGS:
             self._sync_system_toggles_async()
 
     # --- 2-Way System Toggle Sync & Handlers ----------------------------------
@@ -2379,7 +2412,6 @@ class MainWindow(QMainWindow):
         self.random_btn.setVisible(not is_virtual)
         self.apply_btn.setVisible(not is_virtual)
         self.library_summary_lbl.setVisible(not is_virtual)
-        # The sticky action bar has nothing left to hold for a virtual pack.
         action_bar = getattr(self.views.library, "action_bar", None)
         if action_bar is not None:
             action_bar.setVisible(not is_virtual)
@@ -2397,11 +2429,7 @@ class MainWindow(QMainWindow):
             self.preview.clear_preview()
             return
         if self.isVisible():
-            # The startup scan usually finishes after showEvent already ran
-            # with an empty list, so the preview was parked as suspended and
-            # every load_theme() call below would be deferred forever.  The
-            # window is on screen now, so resume before loading (reload=False
-            # because the requested pack is loaded explicitly right after).
+            # The startup scan can finish after showEvent suspended an empty preview.
             self.preview.set_suspended(False, reload=False)
         self.preview.load_theme(
             theme_path,
@@ -2449,8 +2477,6 @@ class MainWindow(QMainWindow):
         self.btn_delete.setEnabled(bool(t["user"]) and not is_mixed and not is_virtual)
         self.title.setText(t["name"])
 
-        # Keep the main panel concise; the full path, inheritance and role
-        # names remain available in the pack information dialog.
         kind = (
             self.tr_key("tag_mixed")
             if is_mixed
@@ -3059,8 +3085,7 @@ class MainWindow(QMainWindow):
             if not self._apply_by_id(choice["id"], show_dialog=False, defer_preview=True):
                 self._pulse_button(feedback_btn, "error")
                 return False
-            # _apply_by_id deliberately deferred the row signal.  Synchronize
-            # details and force one preview reload even if the row did not move.
+            # The row signal was deferred; reload even if the selection did not move.
             self.show_details(self.list.currentItem(), force_preview=True)
             choice_name = choice.get("name", choice["id"])
 
@@ -3157,7 +3182,13 @@ class MainWindow(QMainWindow):
         msg = self.tr_key("msg_saved_body")
         if language_changed:
             msg += "\n" + self.tr_key("msg_language_applied")
-        self._pulse_button(getattr(self, "save_btn", None), "success")
+        pages = getattr(self, "pages", None)
+        save_button = (
+            getattr(self, "automation_save_btn", None)
+            if pages is not None and pages.currentIndex() == PAGE_AUTOMATION
+            else getattr(self, "save_btn", None)
+        )
+        self._pulse_button(save_button, "success")
         self.show_toast(f"{self.tr_key('msg_saved_title')}: {msg}", kind="success")
 
     # --- Drag & drop import ----------------------------------------------------
@@ -4043,6 +4074,7 @@ class _ViewsNamespace:
     header: HeaderView
     library: LibraryView
     auto: AutoView
+    editor: QWidget
     about: AboutView
     statusbar: StatusBarView
     toast: ToastOverlay

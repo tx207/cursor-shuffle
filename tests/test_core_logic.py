@@ -462,6 +462,21 @@ class AppearanceTests(unittest.TestCase):
             path.write_text(json.dumps({"appearance": "bogus"}), encoding="utf-8")
             self.assertEqual(load_settings_file(path)["appearance"], "dark")
 
+    def test_sidebar_layout_defaults_to_automatic_and_only_accepts_booleans(self) -> None:
+        self.assertIsNone(default_settings()["sidebar_compact"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            path.write_text(json.dumps({"appearance": "light"}), encoding="utf-8")
+            self.assertIsNone(load_settings_file(path)["sidebar_compact"])
+            for value in (True, False, None):
+                with self.subTest(value=value):
+                    path.write_text(json.dumps({"sidebar_compact": value}), encoding="utf-8")
+                    self.assertIs(load_settings_file(path)["sidebar_compact"], value)
+            for value in ("false", 1, 0, [], {}):
+                with self.subTest(value=value):
+                    path.write_text(json.dumps({"sidebar_compact": value}), encoding="utf-8")
+                    self.assertIsNone(load_settings_file(path)["sidebar_compact"])
+
     def test_appearance_is_a_portable_backup_key(self) -> None:
         from cursor_shuffle.backup import (
             PORTABLE_SETTINGS_KEYS,

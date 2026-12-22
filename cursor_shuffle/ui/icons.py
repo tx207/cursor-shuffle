@@ -33,6 +33,28 @@ _ICONS: dict[str, str] = {
         '<path d="M22 18h-4.97a4 4 0 0 1-3.3-1.66l-.6-.8"/>'
         '<path d="M18 14l4 4-4 4"/>'
     ),
+    "shop": (
+        '<path d="M3 9l2-5h14l2 5"/><path d="M3 9v2a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0V9"/>'
+        '<path d="M5 13v7h14v-7"/><path d="M9 20v-5h6v5"/>'
+    ),
+    "editor": (
+        '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>'
+        '<path d="M16 3.5a2.12 2.12 0 0 1 3 3L10 15.5 6.5 16l.5-3.5z"/>'
+        '<path d="m15 5 3 3"/>'
+    ),
+    "settings": (
+        '<path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/>'
+        '<circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/>'
+        '<circle cx="9" cy="18" r="2"/>'
+    ),
+    "sidebar-collapse": (
+        '<rect x="3" y="4" width="18" height="16" rx="2"/>'
+        '<path d="M9 4v16"/><path d="m16 9-3 3 3 3"/>'
+    ),
+    "sidebar-expand": (
+        '<rect x="3" y="4" width="18" height="16" rx="2"/>'
+        '<path d="M9 4v16"/><path d="m13 9 3 3-3 3"/>'
+    ),
     "search": '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
     "plus": '<path d="M12 5v14"/><path d="M5 12h14"/>',
     "refresh": (

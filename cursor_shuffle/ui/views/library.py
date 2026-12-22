@@ -27,6 +27,7 @@ from ..state import LIBRARY_EMPTY, LIBRARY_NO_RESULTS
 from ..tokens import (
     ACTION_BAR_HEIGHT,
     SIDEBAR_BOTTOM_BAR_HEIGHT,
+    SIDEBAR_COMPACT_WIDTH,
     SIDEBAR_DEFAULT_WIDTH,
     SIDEBAR_MAX_WIDTH,
     SIDEBAR_MIN_WIDTH,
@@ -426,6 +427,11 @@ class LibraryView:
 
         right_scroll.setWidget(right_wrap)
         self._layout.addWidget(right_scroll, 1)
+
+    def set_compact_density(self, compact: bool) -> None:
+        width = SIDEBAR_COMPACT_WIDTH if compact else SIDEBAR_DEFAULT_WIDTH
+        if self.sidebar.width() != width:
+            self.sidebar.setFixedWidth(width)
 
     # --- State updates ----------------------------------------------------
     def set_summary(self, text: str) -> None:

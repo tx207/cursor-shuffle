@@ -100,7 +100,6 @@ def run_headless_cli(args: list[str]) -> int:
     (gracefully close the running GUI), ``--background`` (GUI only).
     Returns -1 when the arguments mean "start the GUI".
     """
-    # Fast paths that do not need a platform backend or Qt.
     if "--version" in args or "-v" in args:
         print(f"{APP_NAME} {APP_VERSION}")
         return 0
@@ -116,7 +115,7 @@ def run_headless_cli(args: list[str]) -> int:
     if "--quit" in args:
         sent, _response = send_ipc_command("QUIT")
         if not sent:
-            return 0  # The GUI is not running.
+            return 0
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             still_running, _status = send_ipc_command("STATUS")
@@ -254,8 +253,6 @@ def run_headless_cli(args: list[str]) -> int:
             print("DEFAULT_PAUSED")
             return 0
         themes = scan_themes()
-        # Seed the first-run pool in memory; the save below persists it together
-        # with the shuffle state, so settings are written exactly once.
         ensure_pool_initialized(settings, themes)
         plan = plan_shuffle(themes, settings, trigger="manual" if not force else "force")
         if not plan["pool_size"]:
@@ -275,8 +272,6 @@ def run_headless_cli(args: list[str]) -> int:
         custom_base_id = ""
         mixed_path = None
         if assignments:
-            # Match the GUI's per-role path: materialise a real mixed pack
-            # before handing its id to the platform backend.
             from pathlib import Path
 
             from .cursor_customization import (
@@ -400,9 +395,7 @@ def main() -> None:
         from .randomizer import load_settings_file, sanitize_appearance
         from .ui import MainWindow, apply_appearance
 
-        # Resolve the saved appearance (dark/light/corporate/retro/system) before
-        # the window is built so icons and custom-painted widgets pick up
-        # the right palette.
+        # Views read the palette while constructing their controls and icons.
         try:
             saved_appearance = sanitize_appearance(
                 load_settings_file().get("appearance", "dark")

@@ -46,7 +46,7 @@ CANONICAL_ROLES: tuple[str, ...] = (
     "pointer",
 )
 
-# --- Trigger situations ------------------------------------------------------
+# Trigger situations
 TRIGGER_IDS: tuple[str, ...] = (
     "timer",
     "clicks",
@@ -56,17 +56,12 @@ TRIGGER_IDS: tuple[str, ...] = (
     "idle",
 )
 AUTO_TRIGGER_IDS: tuple[str, ...] = tuple(t for t in TRIGGER_IDS if t not in ("clicks", "manual"))
-# Fresh installs start with the time-interval rotation and the per-role
-# ("separately") randomization already enabled.
 DEFAULT_TRIGGERS: tuple[str, ...] = ("timer", "per_role")
 
-# Default minimum seconds between two *automatic* rotations (manual presses bypass).
+# Manual presses bypass the cooldown between automatic rotations.
 AUTO_TRIGGER_COOLDOWN_SECONDS = 20.0
 
-# --- Cursor Shuffle Mixed pack (pinned to the top of the library) -----------
-# The Mixed pack is a generated per-role mix of the shuffle pool.  It is
-# shown as a single pinned entry at the top of the library (tag: MIXED) and
-# is never used as a *source* for further mixing.
+# Generated Mixed packs are never shuffle sources.
 MIXED_THEME_ID = "CursorShuffleMixed"
 MIXED_THEME_NAME = "Cursor Shuffle - Mixed"
 _MIXED_PREFIX = "CursorShuffleMixed-"
@@ -189,8 +184,7 @@ def default_settings() -> dict:
         "custom_cursor_base_id": "",
         "language": "auto",
         "appearance": "dark",
-        # --- Shuffle triggers (2.1) ---
-        # First run: interval rotation + per-role ("separately") on by default.
+        "sidebar_compact": None,
         "shuffle_triggers": list(DEFAULT_TRIGGERS),
         "triggers_migrated": True,
         "clicks_per_shuffle": 5,
@@ -207,7 +201,7 @@ def default_settings() -> dict:
         "per_role_last_assignments": {},
         "blz_guide_seen": False,
         "preview_click_hint_seen": False,
-        # --- Legacy 2.0 keys (migrated on load; kept only for compat reads) ---
+        # Legacy 2.0 keys, retained for migration and compatibility reads.
         "shuffle_mode": "theme_bag",
         "shuffle_avoid_repeat": True,
         "shuffle_recent_exclude": 3,
@@ -369,6 +363,8 @@ def load_settings_file(config_file: Path | None = None) -> dict:
     if not isinstance(data.get("schedule_times"), str):
         data["schedule_times"] = defaults["schedule_times"]
     data["appearance"] = sanitize_appearance(data.get("appearance"))
+    if not isinstance(data.get("sidebar_compact"), bool):
+        data["sidebar_compact"] = None
     if not isinstance(data.get("random_included"), list):
         data["random_included"] = []
     else:
@@ -493,13 +489,10 @@ def bag_draw(
 ) -> tuple[str, list[str]]:
     rng = rng or random
     pool_set = set(pool_ids)
-    # Remove any IDs no longer in pool
     bag = [x for x in bag if x in pool_set]
-    # Refill if empty
     if not bag:
         bag = pool_ids.copy()
         rng.shuffle(bag)
-    # Draw next, skipping excluded
     for i, item in enumerate(bag):
         if item != exclude_id:
             choice = bag.pop(i)
@@ -541,9 +534,7 @@ def _plan_per_role(
         if role in pinned:
             assignments[role] = pinned[role]
             continue
-        # Determine if this role should be randomised
         if percent < 100:
-            # Some roles stay with base theme
             if base_id and rng.random() * 100 > percent:
                 assignments[role] = base_id
                 continue
@@ -658,7 +649,6 @@ def plan_shuffle(
             result["click_counter"] = 0 if counter >= result["clicks_needed"] else counter
         return result
 
-    # --- clicks situation: count manual presses, rotate every Nth ---------
     if trigger == "manual" and "clicks" in triggers:
         counter = result["click_counter"] + 1
         if counter < result["clicks_needed"]:
@@ -669,7 +659,6 @@ def plan_shuffle(
     elif trigger in ("manual", "force"):
         result["click_counter"] = 0
 
-    # --- cooldown between automatic rotations ------------------------------
     if trigger not in ("manual", "force"):
         cooldown = get_auto_cooldown(settings)
         try:
@@ -684,7 +673,6 @@ def plan_shuffle(
     all_ids = {t["id"] for t in themes if not is_generated_theme(t)}
     pinned = {r: tid for r, tid in sanitize_pinned_roles(settings.get("pinned_roles")).items() if tid in all_ids}
 
-    # --- per-role situation: independent bag per cursor function ----------
     if "per_role" in triggers or trigger == "per_role":
         # Always draw a base theme.  It is used for roles kept at the base
         # percentage, as a fallback for missing cursor files, and by callers

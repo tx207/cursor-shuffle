@@ -426,12 +426,15 @@ class UiRegressionTests(unittest.TestCase):
             host.close()
             host.deleteLater()
 
-    def _make_appearance_window(self, appearance: str = "dark"):
+    def _make_appearance_window(self, appearance: str = "dark", sidebar_compact: bool | None = None):
         from cursor_shuffle.randomizer import default_settings
 
         settings = default_settings()
         settings.update(
-            {"language": "en", "appearance": appearance, "random_included_initialized": True}
+            {
+                "language": "en", "appearance": appearance,
+                "sidebar_compact": sidebar_compact, "random_included_initialized": True,
+            }
         )
         patchers = (
             patch("cursor_shuffle.ui.load_settings_file", return_value=settings),
@@ -505,22 +508,339 @@ class UiRegressionTests(unittest.TestCase):
         finally:
             self._close_appearance_window(window)
 
-    def test_appearance_card_leads_automation_page(self) -> None:
-        """The appearance selector is the first card on the Automation page."""
+    def test_sidebar_navigation_stays_left_and_about_stays_bottom(self) -> None:
+        from cursor_shuffle.ui.tokens import NAV_SIDEBAR_COMPACT_WIDTH, NAV_SIDEBAR_WIDTH
+        from cursor_shuffle.ui.views.sidebar import (
+            PAGE_ABOUT, PAGE_AUTOMATION, PAGE_EDITOR, PAGE_LIBRARY, PAGE_SETTINGS, PAGE_SHOP,
+        )
+
+        window = self._make_appearance_window()
+        try:
+            window.show()
+            self.app.processEvents()
+            sidebar = window.views.sidebar
+            self.assertEqual(sidebar.width(), NAV_SIDEBAR_WIDTH)
+            self.assertEqual(sidebar.mapTo(window.centralWidget(), QPoint(0, 0)).x(), 0)
+            header_pos = window.views.header.mapTo(window.centralWidget(), QPoint(0, 0))
+            self.assertEqual(header_pos.x(), sidebar.width())
+            self.assertEqual(window.pages.currentIndex(), PAGE_LIBRARY)
+            buttons = window.view_tab_buttons
+            self.assertEqual(
+                [button.text() for button in buttons],
+                ["Library", "Automation", "Shop", "Editor", "Settings", "About"],
+            )
+            self.assertEqual(window.pages.count(), len(buttons))
+            for button in buttons:
+                self.assertFalse(button.icon().isNull())
+                self.assertEqual(button.toolTip(), button.text())
+            self.assertLess(buttons[PAGE_LIBRARY].y(), buttons[PAGE_AUTOMATION].y())
+            self.assertLess(buttons[PAGE_AUTOMATION].y(), buttons[PAGE_SHOP].y())
+            self.assertLess(buttons[PAGE_SHOP].y(), buttons[PAGE_EDITOR].y())
+            self.assertLess(buttons[PAGE_EDITOR].y(), buttons[PAGE_SETTINGS].y())
+            self.assertGreater(buttons[PAGE_ABOUT].mapTo(sidebar, QPoint()).y(), buttons[PAGE_SETTINGS].mapTo(sidebar, QPoint()).y() + 100)
+            self.assertLessEqual(sidebar.height() - buttons[PAGE_ABOUT].geometry().bottom(), 16)
+
+            with patch.object(window, "_sync_system_toggles_async") as sync:
+                for index, page in (
+                    (PAGE_AUTOMATION, window.views.auto.page), (PAGE_SHOP, window.views.shop),
+                    (PAGE_EDITOR, window.views.editor), (PAGE_SETTINGS, window.views.settings.page),
+                    (PAGE_ABOUT, window.views.about.page), (PAGE_LIBRARY, window.pages.widget(PAGE_LIBRARY)),
+                ):
+                    self.assertEqual(window.pages.indexOf(page), index)
+                    buttons[index].click()
+                    self.assertIs(window.pages.currentWidget(), page)
+                    self.assertEqual(window.views.header.title_lbl.text(), buttons[index].text())
+                    self.assertTrue(buttons[index].isChecked())
+                    self.assertIs(window.focusWidget(), buttons[index])
+                    self.assertEqual(sum(button.isChecked() for button in buttons), 1)
+                sync.assert_called_once_with()
+
+            window.resize(900, 620)
+            self.app.processEvents()
+            self.assertEqual(sidebar.width(), NAV_SIDEBAR_COMPACT_WIDTH)
+            self.assertTrue(sidebar._brand_title.isHidden())
+            self.assertTrue(buttons[PAGE_SETTINGS].property("compact"))
+            self.assertEqual(buttons[PAGE_SETTINGS].accessibleName(), "Settings")
+            self.assertEqual(window.views.library.sidebar.width(), 300)
+            self.assertGreater(window.pages.width(), 800)
+            self.assertLessEqual(sidebar.height() - buttons[PAGE_ABOUT].geometry().bottom(), 16)
+
+            window.resize(1220, 820)
+            self.app.processEvents()
+            self.assertEqual(sidebar.width(), NAV_SIDEBAR_WIDTH)
+            self.assertFalse(sidebar._brand_title.isHidden())
+            self.assertFalse(buttons[PAGE_SETTINGS].property("compact"))
+            self.assertEqual(window.views.library.sidebar.width(), 372)
+        finally:
+            self._close_appearance_window(window)
+
+    def test_editor_placeholder_matches_shop_and_retranslates(self) -> None:
+        from cursor_shuffle.ui.views.sidebar import PAGE_EDITOR, PAGE_SHOP
+
+        window = self._make_appearance_window()
+        try:
+            window.show()
+            self.app.processEvents()
+            pages = (window.views.shop, window.views.editor)
+            titles = [page.findChild(QLabel, "stateTitle") for page in pages]
+            for page, title in zip(pages, titles):
+                self.assertIsNotNone(title)
+                self.assertEqual(page.layout().count(), 1)
+                self.assertEqual(page.layout().alignment(), Qt.AlignmentFlag.AlignCenter)
+                self.assertEqual(page.layout().itemAt(0).alignment(), Qt.AlignmentFlag.AlignCenter)
+                self.assertEqual(title.text(), "Coming soon")
+            self.assertEqual(titles[0].font(), titles[1].font())
+            self.assertEqual(titles[0].palette(), titles[1].palette())
+            self.assertNotEqual(window.view_tab_buttons[PAGE_SHOP].icon().cacheKey(),
+                                window.view_tab_buttons[PAGE_EDITOR].icon().cacheKey())
+
+            with patch.object(window, "_sync_system_toggles_async") as sync:
+                window.view_tab_buttons[PAGE_EDITOR].click()
+                self.assertIs(window.pages.currentWidget(), window.views.editor)
+                self.assertEqual(window.views.header.title_lbl.text(), "Editor")
+                self.assertLessEqual(abs(titles[1].geometry().center().x() - pages[1].rect().center().x()), 1)
+                self.assertLessEqual(abs(titles[1].geometry().center().y() - pages[1].rect().center().y()), 1)
+                sync.assert_not_called()
+
+            window.i18n.set_language("vi")
+            window._retranslate_ui()
+            self.assertEqual(window.view_tab_buttons[PAGE_EDITOR].text(), "Editor")
+            self.assertEqual(window.view_tab_buttons[PAGE_EDITOR].toolTip(), "Editor")
+            self.assertEqual(window.view_tab_buttons[PAGE_EDITOR].accessibleName(), "Editor")
+            self.assertEqual(window.views.header.title_lbl.text(), "Editor")
+            self.assertEqual(window.view_tab_buttons[PAGE_SHOP].text(), "Cửa hàng")
+            self.assertEqual([title.text() for title in titles], ["Sắp ra mắt", "Sắp ra mắt"])
+        finally:
+            self._close_appearance_window(window)
+
+    def test_sidebar_toggle_collapses_and_expands_without_changing_page(self) -> None:
+        from cursor_shuffle.ui.tokens import NAV_SIDEBAR_COMPACT_WIDTH, NAV_SIDEBAR_WIDTH
+        from cursor_shuffle.ui.views.sidebar import PAGE_SETTINGS
+
+        window = self._make_appearance_window()
+        try:
+            window.show()
+            self.app.processEvents()
+            sidebar = window.views.sidebar
+            toggle = sidebar.toggle_button
+            self.assertTrue(sidebar.isAncestorOf(toggle))
+            self.assertEqual(window.view_group.id(toggle), -1)
+            self.assertEqual(toggle.focusPolicy(), Qt.FocusPolicy.StrongFocus)
+            self.assertEqual((toggle.width(), toggle.height()), (30, 30))
+            self.assertGreater(toggle.geometry().center().x(), sidebar.width() // 2)
+            self.assertEqual(toggle.text(), "")
+            self.assertEqual(toggle.toolTip(), "Collapse sidebar")
+            self.assertEqual(toggle.accessibleName(), toggle.toolTip())
+            self.assertFalse(toggle.icon().isNull())
+            with patch.object(window, "_sync_system_toggles_async"):
+                window._on_view_switched(PAGE_SETTINGS)
+            with patch.object(window, "save_settings") as save:
+                toggle.setFocus()
+                QTest.keyClick(toggle, Qt.Key.Key_Space)
+                self.app.processEvents()
+                self.assertEqual(sidebar.width(), NAV_SIDEBAR_COMPACT_WIDTH)
+                self.assertTrue(toggle.isChecked())
+                self.assertTrue(toggle.property("compact"))
+                self.assertLessEqual(abs(toggle.geometry().center().x() - sidebar.rect().center().x()), 1)
+                self.assertTrue(sidebar._brand_title.isHidden())
+                self.assertTrue(window.view_tab_buttons[PAGE_SETTINGS].property("compact"))
+                self.assertEqual(window.view_tab_buttons[PAGE_SETTINGS].accessibleName(), "Settings")
+                self.assertEqual(window.pages.currentIndex(), PAGE_SETTINGS)
+                self.assertTrue(window.view_tab_buttons[PAGE_SETTINGS].isChecked())
+                self.assertEqual(window.views.library.sidebar.width(), 372)
+                self.assertEqual(toggle.text(), "")
+                self.assertEqual(toggle.toolTip(), "Expand sidebar")
+                self.assertEqual(toggle.accessibleName(), toggle.toolTip())
+                self.assertIs(window.settings["sidebar_compact"], True)
+                save.assert_called_once_with()
+
+                QTest.mouseClick(toggle, Qt.MouseButton.LeftButton)
+                self.app.processEvents()
+                self.assertEqual(sidebar.width(), NAV_SIDEBAR_WIDTH)
+                self.assertFalse(toggle.isChecked())
+                self.assertFalse(toggle.property("compact"))
+                self.assertFalse(sidebar._brand_title.isHidden())
+                self.assertFalse(window.view_tab_buttons[PAGE_SETTINGS].property("compact"))
+                self.assertEqual(window.pages.currentIndex(), PAGE_SETTINGS)
+                self.assertEqual(toggle.text(), "")
+                self.assertEqual(toggle.toolTip(), "Collapse sidebar")
+                self.assertEqual(toggle.accessibleName(), toggle.toolTip())
+                self.assertIsNone(window.settings["sidebar_compact"])
+                self.assertEqual(save.call_count, 2)
+        finally:
+            self._close_appearance_window(window)
+
+    def test_sidebar_toggle_keeps_manual_choice_and_restores_responsive_behavior(self) -> None:
+        from cursor_shuffle.ui.tokens import NAV_SIDEBAR_BREAKPOINT, NAV_SIDEBAR_COMPACT_WIDTH, NAV_SIDEBAR_WIDTH
+
+        window = self._make_appearance_window()
+        try:
+            window.show()
+            self.app.processEvents()
+            sidebar = window.views.sidebar
+            toggle = sidebar.toggle_button
+            with patch.object(window, "save_settings") as save:
+                window.resize(NAV_SIDEBAR_BREAKPOINT - 1, 620)
+                self.app.processEvents()
+                self.assertEqual(sidebar.width(), NAV_SIDEBAR_COMPACT_WIDTH)
+                self.assertTrue(toggle.isChecked())
+                self.assertEqual(toggle.text(), "")
+                self.assertEqual(toggle.toolTip(), "Expand sidebar")
+                save.assert_not_called()
+
+                toggle.click()
+                self.assertEqual(sidebar.width(), NAV_SIDEBAR_WIDTH)
+                self.assertIs(window.settings["sidebar_compact"], False)
+                save.assert_called_once_with()
+                window.resize(1220, 820)
+                self.app.processEvents()
+                window.resize(900, 620)
+                self.app.processEvents()
+                self.assertEqual(sidebar.width(), NAV_SIDEBAR_WIDTH)
+                self.assertEqual(window.views.library.sidebar.width(), 300)
+                self.assertEqual(save.call_count, 1)
+
+                toggle.click()
+                self.assertEqual(sidebar.width(), NAV_SIDEBAR_COMPACT_WIDTH)
+                self.assertIsNone(window.settings["sidebar_compact"])
+                window.resize(1220, 820)
+                self.app.processEvents()
+                self.assertEqual(sidebar.width(), NAV_SIDEBAR_WIDTH)
+                self.assertEqual(save.call_count, 2)
+
+                toggle.click()
+                self.assertIs(window.settings["sidebar_compact"], True)
+                window.resize(900, 620)
+                self.app.processEvents()
+                window.resize(1220, 820)
+                self.app.processEvents()
+                self.assertEqual(sidebar.width(), NAV_SIDEBAR_COMPACT_WIDTH)
+                self.assertEqual(save.call_count, 3)
+        finally:
+            self._close_appearance_window(window)
+
+    def test_sidebar_toggle_restores_saved_choice_at_startup(self) -> None:
+        from cursor_shuffle.ui.tokens import NAV_SIDEBAR_COMPACT_WIDTH, NAV_SIDEBAR_WIDTH
+
+        for preference, size, width in (
+            (True, (1220, 820), NAV_SIDEBAR_COMPACT_WIDTH),
+            (False, (900, 620), NAV_SIDEBAR_WIDTH),
+        ):
+            with self.subTest(preference=preference):
+                window = self._make_appearance_window(sidebar_compact=preference)
+                try:
+                    window.resize(*size)
+                    window.show()
+                    self.app.processEvents()
+                    sidebar = window.views.sidebar
+                    self.assertEqual(sidebar.width(), width)
+                    self.assertEqual(sidebar.toggle_button.isChecked(), preference)
+                    self.assertEqual(sidebar._brand_title.isHidden(), preference)
+                    self.assertEqual(sidebar.toggle_button.text(), "")
+                    self.assertEqual(
+                        sidebar.toggle_button.toolTip(), "Expand sidebar" if preference else "Collapse sidebar"
+                    )
+                    self.assertEqual(sidebar.toggle_button.accessibleName(), sidebar.toggle_button.toolTip())
+                finally:
+                    self._close_appearance_window(window)
+
+    def test_sidebar_toggle_retranslates_in_both_states(self) -> None:
+        window = self._make_appearance_window()
+        try:
+            toggle = window.views.sidebar.toggle_button
+            window.i18n.set_language("vi")
+            window._retranslate_ui()
+            self.assertEqual(toggle.text(), "")
+            self.assertEqual(toggle.toolTip(), "Thu gọn thanh bên")
+            self.assertEqual(toggle.accessibleName(), toggle.toolTip())
+            toggle.click()
+            self.assertEqual(toggle.text(), "")
+            self.assertEqual(toggle.toolTip(), "Mở rộng thanh bên")
+            self.assertEqual(toggle.accessibleName(), toggle.toolTip())
+            window.i18n.set_language("en")
+            window._retranslate_ui()
+            self.assertEqual(toggle.text(), "")
+            self.assertEqual(toggle.toolTip(), "Expand sidebar")
+            self.assertEqual(toggle.accessibleName(), toggle.toolTip())
+        finally:
+            self._close_appearance_window(window)
+
+    def test_sidebar_icons_and_settings_follow_every_appearance(self) -> None:
+        from PySide6.QtCore import QSize
+        from cursor_shuffle.ui import tokens
+        from cursor_shuffle.ui.stylesheet import build_stylesheet
+        from cursor_shuffle.ui.views.sidebar import PAGE_EDITOR, PAGE_LIBRARY
+
+        window = self._make_appearance_window()
+        try:
+            for mode in ("dark", "light", "corporate", "retro"):
+                with self.subTest(mode=mode):
+                    window.view_tab_buttons[PAGE_LIBRARY].click()
+                    with patch.object(window, "show_toast"):
+                        window._on_appearance_selected(mode)
+                    self.assertTrue(window.appearance_buttons[mode].isChecked())
+                    self.assertTrue(window.header_appearance_buttons[mode].isChecked())
+                    palette = tokens.palette()
+                    expected = QColor(palette.accent_fg)
+                    image = window.view_tab_buttons[PAGE_LIBRARY].icon().pixmap(QSize(18, 18)).toImage()
+                    colors = [image.pixelColor(x, y) for y in range(image.height()) for x in range(image.width())]
+                    self.assertTrue(any(color.alpha() > 0 and color.rgb() == expected.rgb() for color in colors))
+                    editor_button = window.view_tab_buttons[PAGE_EDITOR]
+                    image = editor_button.icon().pixmap(QSize(18, 18)).toImage()
+                    colors = [image.pixelColor(x, y) for y in range(image.height()) for x in range(image.width())]
+                    inactive = QColor(palette.text_secondary)
+                    self.assertTrue(any(color.alpha() > 0 and color.rgb() == inactive.rgb() for color in colors))
+                    editor_button.click()
+                    image = editor_button.icon().pixmap(QSize(18, 18)).toImage()
+                    colors = [image.pixelColor(x, y) for y in range(image.height()) for x in range(image.width())]
+                    self.assertTrue(any(color.alpha() > 0 and color.rgb() == expected.rgb() for color in colors))
+                    self.assertIs(window.pages.currentWidget(), window.views.editor)
+                    self.assertEqual(window.views.header.title_lbl.text(), "Editor")
+                    shop_title = window.views.shop.findChild(QLabel, "stateTitle")
+                    editor_title = window.views.editor.findChild(QLabel, "stateTitle")
+                    shop_title.ensurePolished()
+                    editor_title.ensurePolished()
+                    self.assertEqual(editor_title.text(), shop_title.text())
+                    self.assertEqual(editor_title.font(), shop_title.font())
+                    self.assertEqual(editor_title.palette(), shop_title.palette())
+                    window.view_tab_buttons[PAGE_LIBRARY].click()
+                    toggle = window.views.sidebar.toggle_button
+                    for collapsed in (False, True):
+                        if toggle.isChecked() != collapsed:
+                            toggle.click()
+                        self.assertEqual(toggle.text(), "")
+                        self.assertEqual(toggle.toolTip(), "Expand sidebar" if collapsed else "Collapse sidebar")
+                        self.assertEqual(toggle.accessibleName(), toggle.toolTip())
+                        image = toggle.icon().pixmap(QSize(16, 16)).toImage()
+                        colors = [image.pixelColor(x, y) for y in range(image.height()) for x in range(image.width())]
+                        self.assertTrue(any(color.alpha() > 0 and color.rgb() == expected.rgb() for color in colors))
+                    toggle.click()
+                    sheet = build_stylesheet(mode)
+                    self.assertIn("QFrame#navigationSidebar", sheet)
+                    self.assertIn("QPushButton#viewTabBtn:checked", sheet)
+                    self.assertIn("QPushButton#sidebarToggle:focus", sheet)
+        finally:
+            self._close_appearance_window(window)
+
+    def test_appearance_card_leads_settings_page(self) -> None:
+        """Appearance leads Settings; scheduler controls remain on Automation."""
         from cursor_shuffle.ui import DARK_STYLESHEET
 
         self.app.setStyleSheet(DARK_STYLESHEET)
         window = self._make_appearance_window()
         try:
-            column = window.views.auto.column
+            column = window.views.settings.column
             selector_card = window.appearance_selector.parentWidget()
             self.assertIsNotNone(selector_card)
-            # Segmented control card precedes the scheduler card's title.
             self.assertLess(
                 column.indexOf(selector_card),
-                column.indexOf(window.views.auto.section_title),
+                column.indexOf(window.views.settings.public_shortcuts.parentWidget()),
             )
-            # …and the selector offers all five modes, retro included.
+            self.assertTrue(window.views.auto.page.isAncestorOf(window.trigger_checks["timer"]))
+            self.assertTrue(window.views.settings.page.isAncestorOf(window.appearance_selector))
+            self.assertIs(window.views.auto.public_shortcuts, window.views.settings.public_shortcuts)
+            self.assertIs(window.views.auto.btn_update_gnome, window.views.settings.btn_update_gnome)
+            self.assertIs(window.views.auto.cli_hint, window.views.settings.cli_hint)
             self.assertEqual(
                 set(window.appearance_buttons),
                 {"dark", "light", "corporate", "retro", "system"},
@@ -829,6 +1149,10 @@ class UiRegressionTests(unittest.TestCase):
 
                     self.assertEqual(window.view_tab_buttons[0].text(), "Thư viện")
                     self.assertEqual(window.view_tab_buttons[1].text(), "Tự động")
+                    self.assertEqual(window.view_tab_buttons[2].text(), "Cửa hàng")
+                    self.assertEqual(window.view_tab_buttons[3].text(), "Editor")
+                    self.assertEqual(window.view_tab_buttons[4].text(), "Cài đặt")
+                    self.assertEqual(window.view_tab_buttons[5].text(), "Thông tin")
                     self.assertEqual(window.save_btn.text(), "Lưu thiết lập")
                     self.assertEqual(window.default_cursor_btn.text(), "Mặc định hệ thống")
                     self.assertEqual(window.preview.title_lbl.text(), "Xem trước")
@@ -2099,7 +2423,9 @@ class RefreshStatusTests(unittest.TestCase):
             button.deleteLater()
             self.app.processEvents()
 
-    def test_view_switch_syncs_toggles_only_on_automation_tab(self) -> None:
+    def test_view_switch_syncs_toggles_only_on_settings_tab(self) -> None:
+        from cursor_shuffle.ui.views.sidebar import PAGE_ABOUT, PAGE_AUTOMATION, PAGE_EDITOR, PAGE_LIBRARY, PAGE_SETTINGS, PAGE_SHOP
+
         window = self._make_window()
         probe_done = threading.Event()
 
@@ -2114,13 +2440,13 @@ class RefreshStatusTests(unittest.TestCase):
                 patch("cursor_shuffle.ui.is_autostart_enabled", return_value=True),
                 patch("cursor_shuffle.ui.is_desktop_launcher_installed", return_value=False),
             ):
-                # Switching to About (2) or Library (0) must not invoke subprocess probes.
-                window._on_view_switched(2)
-                window._on_view_switched(0)
+                # All other pages must not invoke subprocess probes.
+                for index in (PAGE_ABOUT, PAGE_SHOP, PAGE_EDITOR, PAGE_LIBRARY, PAGE_AUTOMATION):
+                    window._on_view_switched(index)
                 self.assertEqual(sc_mock.call_count, 0)
 
-                # Switching to Automation (1) syncs local state immediately and probes off-thread.
-                window._on_view_switched(1)
+                # Settings syncs local state immediately and probes off-thread.
+                window._on_view_switched(PAGE_SETTINGS)
                 self.assertTrue(window.autostart_toggle.isChecked())
                 self.assertTrue(probe_done.wait(2.0))
                 deadline = time.monotonic() + 2.0
