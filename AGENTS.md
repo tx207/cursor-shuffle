@@ -99,8 +99,8 @@ ruff check cursor_shuffle tests main.py
 GUI test modules call `pytest.skip(..., allow_module_level=True)` when Qt cannot
 load, so the Qt-free suites (`test_core_logic`, `test_cli_contract`,
 `test_archive_limits`, `test_cur_image_validation`, `test_pool_initialization`,
-`test_update_checker`) still run in minimal containers. CI installs the Qt system
-libraries and runs everything.
+`test_update_checker`, `test_update_guard`) still run in minimal containers. CI
+installs the Qt system libraries and runs everything.
 
 When modifying platform integration, cursor parsing, archive handling, backup/restore, or randomization behavior, update or add focused tests and preserve headless execution.
 
@@ -117,6 +117,11 @@ When modifying platform integration, cursor parsing, archive handling, backup/re
 - Route user-facing strings through `cursor_shuffle/i18n.py` and update both translations when needed.
 - Worker threads must not touch `self.settings`, `save_settings()`, or the translator: compute labels on the GUI thread and apply settings changes in the completion callback.
 - Preserve Shuffle Bag semantics and keep generated binaries, personal data, and bundled cursor packs out of the repository.
+- An update must never lose user data: the Windows updater snapshots the library
+  first (`backup.create_update_snapshot`) and the next launch repairs whatever
+  the installer removed (`backup.restore_missing_themes_after_update`), while
+  `installer.nsi` deletes only this app's payload files, never the whole
+  install directory (which can contain a themes folder).
 - The click-driven preview may write desktop cursor settings, so it must snapshot the current cursor theme first, restore it on every dismiss/hide/quit path, and delete its `CursorShufflePreview-*` theme (see `_cleanup_interrupted_desktop_preview`). Never preview on the desktop when the snapshot cannot be read.
 
 ## Packaging

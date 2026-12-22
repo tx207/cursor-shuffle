@@ -8,11 +8,12 @@ import re
 import shutil
 import stat
 import tempfile
+import time
 import zipfile
 import zlib
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from . import APP_VERSION
 from .archive_safe import check_theme_link
@@ -33,6 +34,15 @@ SETTINGS_NAME = "settings.json"
 THEMES_DIR_NAME = "themes"
 BACKUP_ROOT_NAME = "cursor-shuffle-backup"
 BACKUP_FORMAT = "cursor-shuffle-backup"
+
+# An app update replaces the program payload, so the in-app updater snapshots
+# the theme library first and leaves a guard behind.  The next launch compares
+# the guard with the disk and restores whatever the update removed; without
+# this, an installer (or a Windows "repair") that rewrites the folder the app
+# keeps its data in silently empties the library.
+UPDATE_GUARD_NAME = "update-guard.json"
+UPDATE_BACKUP_PREFIX = "pre-update-"
+BACKUPS_DIR_NAME = "backups"
 
 # ``progress(percent, theme_id)``; raising from it cancels the operation.
 ProgressCallback = Callable[[int, str], None]
@@ -329,8 +339,14 @@ def restore_backup(
     settings: dict | None = None,
     safety_backup_dir: Path | None = None,
     progress: ProgressCallback | None = None,
+    theme_ids: Iterable[str] | None = None,
 ) -> dict:
-    """Validate and restore all themes before merging portable settings."""
+    """Validate and restore all themes before merging portable settings.
+
+    ``theme_ids`` limits the restore to those themes (used by the post-update
+    repair, which only brings back packs that are missing from the disk and
+    must never overwrite a pack the user edited the meantime).
+    """
     icons_root = Path(icons_root)
     target_settings = default_settings() if settings is None else settings
     with tempfile.TemporaryDirectory(prefix="cursor-shuffle-restore-") as tmp:
@@ -341,6 +357,9 @@ def restore_backup(
 
         themes_dir = backup_root / THEMES_DIR_NAME
         restored_themes = list(manifest.get("themes", []))
+        if theme_ids is not None:
+            wanted = {str(theme_id) for theme_id in theme_ids}
+            restored_themes = [theme_id for theme_id in restored_themes if theme_id in wanted]
         for theme_id in restored_themes:
             theme_dir = themes_dir / theme_id
             _validate_theme_tree(theme_dir)
@@ -350,7 +369,10 @@ def restore_backup(
             if not isinstance(link, dict) or set(link) != {"theme", "path", "target"}:
                 raise ValueError(tr("err_backup_invalid"))
             theme_id, relative, target_name = link["theme"], link["path"], link["target"]
-            if theme_id not in restored_themes or not all(isinstance(value, str) for value in link.values()):
+            if theme_id not in restored_themes:
+                # A partial restore leaves the other themes (and their links) alone.
+                continue
+            if not all(isinstance(value, str) for value in link.values()):
                 raise ValueError(tr("err_backup_invalid"))
             relative_path = Path(_safe_member_name(relative))
             theme_dir = themes_dir / theme_id
@@ -408,7 +430,232 @@ def restore_backup(
         }
 
 
+# ---------------------------------------------------------------------------
+# Update guard: snapshot before an update, repair the library afterwards
+# ---------------------------------------------------------------------------
+
+def backups_dir() -> Path:
+    """Return the directory holding safety and pre-update copies."""
+    return get_config_dir() / BACKUPS_DIR_NAME
+
+
+def update_guard_path() -> Path:
+    """Return the marker describing the snapshot of the last update."""
+    return get_config_dir() / UPDATE_GUARD_NAME
+
+
+def _safe_version_label(value: object) -> str:
+    label = re.sub(r"[^0-9A-Za-z._-]+", "-", str(value or "")).strip("-._")
+    return label or "unknown"
+
+
+def pre_update_backup_path(
+    from_version: str,
+    to_version: str,
+    *,
+    directory: Path | None = None,
+    now: float | None = None,
+) -> Path:
+    """Name the snapshot taken before an update replaces the program files."""
+    root = backups_dir() if directory is None else Path(directory)
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+    return root / (
+        f"{UPDATE_BACKUP_PREFIX}{_safe_version_label(from_version)}"
+        f"-to-{_safe_version_label(to_version)}-{stamp}.zip"
+    )
+
+
+def write_update_guard(
+    backup_path: Path,
+    theme_ids: Iterable[str],
+    *,
+    from_version: str = "",
+    to_version: str = "",
+    guard_path: Path | None = None,
+) -> Path:
+    """Record the pre-update snapshot so the next launch can verify it."""
+    guard = update_guard_path() if guard_path is None else Path(guard_path)
+    payload = {
+        "backup": str(Path(backup_path)),
+        "themes": [str(theme_id) for theme_id in theme_ids if str(theme_id)],
+        "from_version": str(from_version or ""),
+        "to_version": str(to_version or ""),
+        "created": time.time(),
+    }
+    guard.parent.mkdir(parents=True, exist_ok=True)
+    temporary = guard.with_name(f".{guard.name}.{os.getpid()}.tmp")
+    try:
+        temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(temporary, guard)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return guard
+
+
+def read_update_guard(guard_path: Path | None = None) -> dict | None:
+    """Return the update marker, or ``None`` when there is nothing to verify."""
+    guard = update_guard_path() if guard_path is None else Path(guard_path)
+    try:
+        payload = json.loads(guard.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    themes = payload.get("themes")
+    payload["themes"] = [item for item in themes if isinstance(item, str)] if isinstance(themes, list) else []
+    return payload
+
+
+def _guard_backup_file(payload: dict | None) -> Path | None:
+    """Return the snapshot a guard points at, when it is ours and removable."""
+    if not payload:
+        return None
+    raw = payload.get("backup")
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return Path(raw)
+    except (OSError, ValueError):
+        return None
+
+
+def clear_update_guard(
+    guard_path: Path | None = None,
+    *,
+    remove_backup: bool = False,
+) -> None:
+    """Drop the marker, and the snapshot this module created for it."""
+    guard = update_guard_path() if guard_path is None else Path(guard_path)
+    payload = read_update_guard(guard)
+    try:
+        guard.unlink(missing_ok=True)
+    except OSError:
+        return
+    backup = _guard_backup_file(payload)
+    if not remove_backup or backup is None:
+        return
+    # Only delete an archive this module wrote: never a user's own backup.
+    try:
+        parent = backup.parent.resolve()
+        ours = backup.name.startswith(UPDATE_BACKUP_PREFIX) and parent in {
+            backups_dir().resolve(),
+            guard.parent.resolve(),
+        }
+    except (OSError, RuntimeError):
+        ours = False
+    if ours:
+        backup.unlink(missing_ok=True)
+
+
+def create_update_snapshot(
+    icons_root: Path,
+    settings: dict,
+    *,
+    from_version: str = APP_VERSION,
+    to_version: str = "",
+    active_theme: str = "",
+    directory: Path | None = None,
+    guard_path: Path | None = None,
+    progress: ProgressCallback | None = None,
+) -> dict:
+    """Back up the library and record what the update must not lose."""
+    backup = pre_update_backup_path(from_version, to_version, directory=directory)
+    manifest = create_backup(
+        icons_root,
+        settings,
+        backup,
+        active_theme=active_theme,
+        app_version=from_version,
+        progress=progress,
+    )
+    themes = [str(theme_id) for theme_id in manifest.get("themes", [])]
+    if not themes:
+        # Nothing worth repairing later: leave no empty archive or marker.
+        backup.unlink(missing_ok=True)
+        return {"backup": None, "themes": []}
+    write_update_guard(
+        backup,
+        themes,
+        from_version=from_version,
+        to_version=to_version,
+        guard_path=guard_path,
+    )
+    return {"backup": backup, "themes": themes}
+
+
+def _is_installed_theme(theme_dir: Path) -> bool:
+    try:
+        return (
+            not theme_dir.is_symlink()
+            and theme_dir.is_dir()
+            and load_theme_info(theme_dir, include_missing=False) is not None
+        )
+    except OSError:
+        return False
+
+
+def restore_missing_themes_after_update(
+    icons_root: Path,
+    *,
+    guard_path: Path | None = None,
+    progress: ProgressCallback | None = None,
+) -> dict:
+    """Bring back the themes an update removed, and only those.
+
+    Themes the user still has on disk are never touched, so a restore cannot
+    overwrite a pack that was renamed or edited between the snapshot and the
+    next launch.
+    """
+    report: dict[str, Any] = {
+        "checked": False,
+        "restored": [],
+        "missing": [],
+        "backup": "",
+        "error": "",
+    }
+    guard = update_guard_path() if guard_path is None else Path(guard_path)
+    payload = read_update_guard(guard)
+    if payload is None:
+        return report
+    report["checked"] = True
+
+    icons_root = Path(icons_root)
+    invalid = {"", ".", ".."}
+    recorded = [
+        theme_id
+        for theme_id in payload.get("themes", [])
+        if theme_id not in invalid and "/" not in theme_id and "\\" not in theme_id
+    ]
+    missing = [theme_id for theme_id in recorded if not _is_installed_theme(icons_root / theme_id)]
+    report["missing"] = missing
+    backup = _guard_backup_file(payload)
+    report["backup"] = str(backup) if backup is not None else ""
+
+    if not missing:
+        clear_update_guard(guard, remove_backup=True)
+        return report
+    if backup is None or not backup.is_file():
+        report["error"] = tr(
+            "update_restore_backup_missing", path=str(backup) if backup else ""
+        )
+        clear_update_guard(guard)
+        return report
+    try:
+        result = restore_backup(backup, icons_root, theme_ids=missing, progress=progress)
+    except (OSError, ValueError) as exc:
+        # Keep the marker and the archive: a manual restore can still use them.
+        report["error"] = str(exc)
+        return report
+
+    report["restored"] = list(result.get("restored_themes") or [])
+    clear_update_guard(guard, remove_backup=bool(report["restored"]))
+    return report
+
+
 __all__ = [
     "create_backup", "inspect_backup", "restore_backup",
     "sanitize_settings_for_backup", "merge_restored_settings",
+    "backups_dir", "update_guard_path", "pre_update_backup_path",
+    "write_update_guard", "read_update_guard", "clear_update_guard",
+    "create_update_snapshot", "restore_missing_themes_after_update",
 ]

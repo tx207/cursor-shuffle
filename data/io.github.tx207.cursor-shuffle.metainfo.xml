@@ -43,6 +43,7 @@
         <ul>
           <li>The Windows updater only installs releases with a valid SHA-256 checksum and size.</li>
           <li>Portable Windows copies stay portable after an update.</li>
+          <li>Imported themes are backed up before an update and restored automatically if it removes them; the Windows uninstaller only deletes the program files, never a theme folder in the install directory.</li>
           <li>Theme archives with chained symbolic links that leave the import folder are rejected.</li>
           <li>Cursor settings files with spaces around the equals sign no longer get duplicate entries.</li>
         </ul>

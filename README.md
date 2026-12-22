@@ -67,7 +67,7 @@
 | **System Default** | Restore the OS cursor and temporarily pause shuffle/hotkey triggers without changing the theme library |
 | **Live animated previews** | Click a cursor tile to try it in the app and on the whole desktop at native hotspot; click again (or press Esc) to restore your previous cursor |
 | **Portable, scriptable & bilingual** | No-admin Windows Portable ZIP, Linux AppImage, CLI with JSON `--status`, ZIP backup/restore, and English / Vietnamese UI |
-| **Windows updates** | Checks GitHub Releases in the background, downloads and verifies the official installer, then installs it directly without opening a browser |
+| **Windows updates** | Checks GitHub Releases in the background, downloads and verifies the official installer, then installs it directly without opening a browser — the theme library is snapshotted first and restored automatically if the update removes it |
 
 ### Windows `.cur`/`.ani` & Linux Xcursor Import
 Open **Import** → **Windows cursors (.cur / .ani)** and select a **ZIP archive**, an **extracted folder** (with or without `install.inf`), or a **single `.cur`/`.ani` file**.
@@ -259,7 +259,7 @@ Yes. Import the ZIP, folder, or individual files; Cursor Shuffle converts them t
 No. Use `Cursor_Shuffle_Portable_<version>_x64.zip` or the per-user installer (`%LOCALAPPDATA%\Cursor Shuffle`).
 
 **How do I uninstall and get the OS default cursor back?**
-On Windows the installer asks first and restores the Windows Default cursor scheme automatically as part of uninstalling (silent `/S` uninstalls do the same, without asking); choose *No* only if you want to keep the current custom cursor. The uninstaller can also be launched any time from the **Uninstall Cursor Shuffle** button on the About page (installer installs only). Saved settings and imported themes are kept by the Windows uninstaller, so a reinstall picks up where you left off. On Linux (AppImage/source) and Windows Portable there is no uninstaller, so click **System Default** — or run `cursor-shuffle --default` once — *before* deleting the app files, otherwise the last applied theme stays active; settings/themes live in `%APPDATA%\cursor-shuffle` / `~/.config/cursor-shuffle` and can be deleted manually for a factory reset.
+On Windows the installer asks first and restores the Windows Default cursor scheme automatically as part of uninstalling (silent `/S` uninstalls do the same, without asking); choose *No* only if you want to keep the current custom cursor. The uninstaller can also be launched any time from the **Uninstall Cursor Shuffle** button on the About page (installer installs only). Saved settings and imported themes are kept by the Windows uninstaller, so a reinstall picks up where you left off: the uninstaller removes only the program files, never a `themes` folder it finds in the install directory. On Linux (AppImage/source) and Windows Portable there is no uninstaller, so click **System Default** — or run `cursor-shuffle --default` once — *before* deleting the app files, otherwise the last applied theme stays active; settings/themes live in `%APPDATA%\cursor-shuffle` / `~/.config/cursor-shuffle` and can be deleted manually for a factory reset.
 
 **Can I restore a backup ZIP across Windows and Linux?**
 No. Backups preserve each OS's stored format and do not convert between `.cur`/`.ani` and Xcursor. To reuse a Windows pack on Linux, import the original `.cur`/`.ani` pack directly.

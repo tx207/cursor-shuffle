@@ -110,6 +110,15 @@ Section "Main" SecMain
 
     CreateDirectory "$INSTDIR"
 
+    ; An older or portable layout may keep the imported themes inside the app
+    ; folder. Move that library to the per-user data directory before the
+    ; payload is replaced, so an update can never overwrite or remove it.
+    ${If} ${FileExists} "$INSTDIR\themes\*.*"
+    ${AndIfNot} ${FileExists} "$LOCALAPPDATA\cursor-shuffle\themes\*.*"
+        CreateDirectory "$LOCALAPPDATA\cursor-shuffle"
+        Rename "$INSTDIR\themes" "$LOCALAPPDATA\cursor-shuffle\themes"
+    ${EndIf}
+
     ; Keep a rollback copy of the previous PyInstaller payload until the new
     ; files and installer sections all succeed. User data lives outside $INSTDIR.
     SetOutPath "$TEMP"
@@ -373,10 +382,20 @@ unNoRunningApp:
     ; Switch working directory out of $INSTDIR before deleting it
     SetOutPath "$TEMP"
 
+    ; Remove this app's payload only.  $INSTDIR can also hold user data
+    ; (imported themes, settings, backups) when it was picked manually, reused
+    ; from a portable copy, or shared with the data folder, and deleting the
+    ; whole tree would destroy it.
     ; Guard against empty path or bare drive root (e.g. C:\)
     StrLen $1 "$INSTDIR"
     ${If} $1 > 3
-        RMDir /r "$INSTDIR"
+        Delete "$INSTDIR\cursor-shuffle.exe"
+        Delete "$INSTDIR\cursor-shuffle.exe.previous"
+        Delete "$INSTDIR\uninstall.exe"
+        RMDir /r "$INSTDIR\_internal"
+        RMDir /r "$INSTDIR\_internal.previous"
+        ; Non-recursive: the folder goes only when no user data is left in it.
+        RMDir "$INSTDIR"
     ${EndIf}
 
     ; Remove app-specific registry keys

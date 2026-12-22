@@ -58,7 +58,14 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_ID, APP_NAME, APP_VERSION
-from ..backup import create_backup, inspect_backup, merge_restored_settings, restore_backup
+from ..backup import (
+    create_backup,
+    create_update_snapshot,
+    inspect_backup,
+    merge_restored_settings,
+    restore_backup,
+    restore_missing_themes_after_update,
+)
 from ..cursor_customization import mixed_theme_sources
 from ..i18n import Translator, set_default_language
 from ..platform_backend import IPC_SERVER_NAME, update_ini_section
@@ -234,6 +241,9 @@ class MainWindow(QMainWindow):
         # A crash or force-quit during a desktop preview would otherwise leave
         # the throwaway theme applied; clean that up before anything else.
         self._cleanup_interrupted_desktop_preview()
+        # An update replaces the program payload; bring back anything it took
+        # from the theme library before the first scan builds the list.
+        self._repair_themes_after_update()
         # The window is not visible during construction.  Defer all image
         # decoding until showEvent; automation can still rotate in the tray.
         self.preview.set_suspended(not self.isVisible())
@@ -1478,6 +1488,47 @@ class MainWindow(QMainWindow):
                 dep("reset_to_default")(size)
         except Exception:
             _LOG.warning("Could not repair the cursor theme left by a preview", exc_info=True)
+
+    def _repair_themes_after_update(self) -> None:
+        """Restore packs that an app update removed from the theme library.
+
+        The updater snapshots the library and leaves a guard before the
+        installer runs; this compares that snapshot with the disk on the next
+        launch.  Nothing happens (beyond one stat) without a guard, so the
+        themes of a normal launch are never touched.
+        """
+        try:
+            report = restore_missing_themes_after_update(dep("USER_THEMES"))
+        except Exception:
+            _LOG.warning("Could not repair the theme library after an update", exc_info=True)
+            return
+        if not report.get("checked"):
+            return
+        restored = [str(theme_id) for theme_id in report.get("restored") or []]
+        if restored:
+            _LOG.warning(
+                "Restored %s theme(s) removed by the last update", len(restored)
+            )
+            if self._add_to_pool(restored):
+                self.save_settings()
+            QTimer.singleShot(
+                900,
+                lambda count=len(restored): self.show_toast(
+                    self.tr_key("update_restored_themes", count=count),
+                    kind="success",
+                    timeout_ms=9000,
+                ),
+            )
+        elif report.get("error"):
+            _LOG.warning("Theme repair after an update failed: %s", report["error"])
+            QTimer.singleShot(
+                900,
+                lambda error=str(report["error"]): self.show_toast(
+                    self.tr_key("update_restore_failed", error=error),
+                    kind="error",
+                    timeout_ms=9000,
+                ),
+            )
 
     def _on_cursor_mapping_changed(self, target: str, source: str) -> None:
         theme = self.selected()
@@ -3999,9 +4050,62 @@ class MainWindow(QMainWindow):
             self._update_progress_dialog.deleteLater()
             self._update_progress_dialog = None
 
+    def _snapshot_before_update(self, target_version: str) -> bool:
+        """Snapshot the theme library so the update cannot lose it.
+
+        Returns False when the user prefers not to continue after a failed
+        snapshot.  The snapshot also leaves a guard behind, which the next
+        launch uses to restore anything the installer removed.
+        """
+        dialog = self._update_progress_dialog
+        label = self.tr_key("update_backup_progress")
+        if dialog is not None:
+            dialog.setRange(0, 100)
+            dialog.setValue(0)
+            dialog.setLabelText(label)
+
+        def _progress(percent: int, name: str) -> None:
+            if dialog is None:
+                return
+            dialog.setValue(max(0, min(100, int(percent))))
+            if name:
+                dialog.setLabelText(self.tr_key("update_backup_progress_theme", name=name))
+            QApplication.processEvents()
+
+        try:
+            create_update_snapshot(
+                dep("USER_THEMES"),
+                self.settings,
+                from_version=APP_VERSION,
+                to_version=target_version,
+                active_theme=self.current_id or str(self.settings.get("active_theme") or ""),
+                progress=_progress,
+            )
+        except (OSError, ValueError) as exc:
+            _LOG.warning("Could not snapshot the theme library before updating", exc_info=True)
+            message_box = dep("QMessageBox")
+            answer = message_box.question(
+                self,
+                self.tr_key("update_dialog_title"),
+                self.tr_key("update_backup_failed", error=str(exc)),
+                message_box.StandardButton.Yes | message_box.StandardButton.No,
+                message_box.StandardButton.No,
+            )
+            return answer == message_box.StandardButton.Yes
+        if dialog is not None:
+            dialog.setRange(0, 100)
+            dialog.setValue(100)
+        return True
+
     def _on_update_download_succeeded(self, installer_path: str) -> None:
+        release = self._pending_update or {}
         try:
             app_executable = self._get_update_target_executable()
+            if not self._snapshot_before_update(str(release.get("version") or "")):
+                Path(installer_path).unlink(missing_ok=True)
+                if hasattr(self, "update_status_lbl"):
+                    self.update_status_lbl.setText("")
+                return
             dep("launch_windows_installer")(installer_path, os.getpid(), app_executable)
         except Exception as exc:
             Path(installer_path).unlink(missing_ok=True)

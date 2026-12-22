@@ -82,6 +82,9 @@ class AboutView:
 
         self._build_hero()
         self._build_diagnostics()
+        # The uninstaller belongs with the page chrome, not with the version
+        # hero: it stays at the bottom-right corner of About.
+        self._build_footer()
 
     def _build_hero(self) -> None:
         window = self._window
@@ -109,26 +112,6 @@ class AboutView:
         window.check_updates_btn.clicked.connect(lambda: window.check_for_updates(manual=True))
         hero_vbox.addWidget(window.check_updates_btn, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        # Windows installer installs only: offer the matching uninstaller.
-        # Hidden on other platforms and for source/portable runs without an
-        # uninstall.exe next to the executable.
-        uninstall_path = (
-            windows_uninstall_executable() if dep("sys").platform == "win32" else None
-        )
-        self._uninstall_path = uninstall_path
-        window.uninstall_btn = window._translated_button("btn_uninstall_app")
-        window.uninstall_btn.setObjectName("dangerBtn")
-        window.uninstall_btn.setToolTip(window.tr_key("btn_uninstall_app_hint"))
-        window._bind_translation(
-            window.uninstall_btn, "btn_uninstall_app_hint", setter="setToolTip"
-        )
-        if uninstall_path is not None:
-            window.uninstall_btn.clicked.connect(
-                lambda _checked=False, path=uninstall_path: launch_uninstaller(path)
-            )
-        window.uninstall_btn.setVisible(uninstall_path is not None)
-        hero_vbox.addWidget(window.uninstall_btn, alignment=Qt.AlignmentFlag.AlignCenter)
-
         window.update_status_lbl = QLabel("")
         window.update_status_lbl.setObjectName("mutedText")
         window.update_status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -144,6 +127,42 @@ class AboutView:
         self.hero = hero
         self.column.addWidget(hero)
         del pal
+
+    def _build_footer(self) -> None:
+        """Place the installer uninstaller in the bottom-right corner.
+
+        Windows installer installs only: hidden on other platforms and for
+        source/portable runs without an ``uninstall.exe`` next to the
+        executable.  The row sits after the page's stretch, so it stays at
+        the bottom of the scrolling column.
+        """
+        window = self._window
+        footer = QWidget()
+        footer.setObjectName("aboutFooter")
+        footer_row = QHBoxLayout(footer)
+        footer_row.setContentsMargins(0, 0, 0, 0)
+        footer_row.setSpacing(8)
+        footer_row.addStretch(1)
+
+        uninstall_path = (
+            windows_uninstall_executable() if dep("sys").platform == "win32" else None
+        )
+        self._uninstall_path = uninstall_path
+        window.uninstall_btn = window._translated_button("btn_uninstall_app")
+        window.uninstall_btn.setObjectName("dangerBtn")
+        window.uninstall_btn.setToolTip(window.tr_key("btn_uninstall_app_hint"))
+        window._bind_translation(
+            window.uninstall_btn, "btn_uninstall_app_hint", setter="setToolTip"
+        )
+        if uninstall_path is not None:
+            window.uninstall_btn.clicked.connect(
+                lambda _checked=False, path=uninstall_path: launch_uninstaller(path)
+            )
+        window.uninstall_btn.setVisible(uninstall_path is not None)
+        footer_row.addWidget(window.uninstall_btn, alignment=Qt.AlignmentFlag.AlignRight)
+
+        self.footer = footer
+        self.column.addWidget(footer)
 
     def _build_diagnostics(self) -> None:
         window = self._window

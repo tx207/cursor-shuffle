@@ -2661,6 +2661,13 @@ class AboutUninstallButtonTests(unittest.TestCase):
             self.assertEqual(
                 window.uninstall_btn.text(), window.tr_key("btn_uninstall_app")
             )
+            # The button belongs to the About footer (bottom-right corner),
+            # not to the version hero card.
+            about = window.views.about
+            self.assertIs(window.uninstall_btn.parent(), about.footer)
+            self.assertIs(
+                about.column.itemAt(about.column.count() - 1).widget(), about.footer
+            )
         finally:
             self._close_window(window)
 
@@ -2681,7 +2688,7 @@ class AboutUninstallButtonTests(unittest.TestCase):
                 ), patch.object(
                     about_module, "sys", SimpleNamespace(executable=str(exe))
                 ):
-                    window.views.about._build_hero()
+                    window.views.about._build_footer()
                 button = window.uninstall_btn
                 self.assertFalse(button.isHidden())
                 self.assertEqual(button.toolTip(), window.tr_key("btn_uninstall_app_hint"))
