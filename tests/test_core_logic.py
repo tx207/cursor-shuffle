@@ -342,6 +342,15 @@ class MetadataTests(unittest.TestCase):
         self.assertIn('!error "VERSION is not defined', installer)
         self.assertIn('!error "VI_VERSION is not defined', installer)
         self.assertNotIn(APP_VERSION, installer)
+        appimage_build = (ROOT / "build-appimage.sh").read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"\b\d+\.\d+\.\d+\b", appimage_build))
+        windows_release = (ROOT / ".github" / "workflows" / "release-windows.yml").read_text(encoding="utf-8")
+        self.assertIn(f"default: '{APP_VERSION}'", windows_release)
+        # Updating a portable copy must stop before anything is registered.
+        self.assertLess(
+            installer.index('${If} $PortableUpdate == "1"\n        Return'),
+            installer.index("WriteRegStr HKCU"),
+        )
         self.assertIn('Delete "$INSTDIR\\cursor-shuffle.exe.previous"', installer)
         self.assertIn('RMDir /r "$INSTDIR\\_internal.previous"', installer)
         self.assertIn('Function .onInstFailed', installer)

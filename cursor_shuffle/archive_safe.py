@@ -158,7 +158,7 @@ def _extract_zip_safely(archive_path: Path, dest: Path, dest_resolved: Path) -> 
 
 
 def _extract_tar_safely(archive_path: Path, dest: Path, dest_resolved: Path) -> list[Path]:
-    links: list[tuple[Path, str]] = []
+    links: list[tuple[str, str]] = []
     with tarfile.open(archive_path, "r:*") as archive:
         members = archive.getmembers()
         _check_member_count(len(members))
@@ -193,7 +193,7 @@ def _extract_tar_safely(archive_path: Path, dest: Path, dest_resolved: Path) -> 
                 resolved_target = dest.joinpath(*combined.parts).resolve()
                 if not resolved_target.is_relative_to(dest_resolved):
                     raise ValueError(tr("err_archive_symlink", name=member.name))
-                links.append((target, member.linkname))
+                links.append((member.name, member.linkname))
 
         # Files first, links last: archive order cannot make a later file write
         # through an earlier malicious symlink.
@@ -211,11 +211,30 @@ def _extract_tar_safely(archive_path: Path, dest: Path, dest_resolved: Path) -> 
                 raise ValueError(tr("err_archive_bad_entry", name=member.name))
             with source, target.open("wb") as output:
                 _copy_member(source, output, budget)
-        for target, linkname in links:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if target.exists() or target.is_symlink():
-                raise ValueError(tr("err_archive_bad_entry", name=target.name))
-            os.symlink(linkname, target)
+        created: list[tuple[Path, str]] = []
+        try:
+            for name, linkname in links:
+                # Checked again here: an earlier link may now be this one's parent.
+                target = _target(dest, dest_resolved, name)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists():
+                    raise ValueError(tr("err_archive_bad_entry", name=target.name))
+                os.symlink(linkname, target)
+                created.append((target, name))
+            # Links can change where other links lead, so the lexical check above
+            # is not enough: resolve each one for real once all of them exist.
+            for target, name in created:
+                try:
+                    inside = target.resolve().is_relative_to(dest_resolved)
+                except (OSError, RuntimeError):  # symlink loop
+                    inside = False
+                if not inside:
+                    raise ValueError(tr("err_archive_symlink", name=name))
+        except BaseException:
+            # Newest first, so no path is removed through a link already gone.
+            for target, _name in reversed(created):
+                target.unlink(missing_ok=True)
+            raise
 
     return sorted(path.parent for path in dest.rglob("index.theme") if path.is_file())
 

@@ -42,10 +42,10 @@ jobs:
             libglib2.0-0 libsm6 libxext6 libxrender1 libfontconfig1 xvfb
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
 
@@ -101,7 +101,7 @@ jobs:
           "./Cursor_Shuffle-"*"-x86_64.AppImage" --status
 
       - name: Upload AppImage as workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Cursor_Shuffle-AppImage
           path: ./Cursor_Shuffle-*-x86_64.AppImage
@@ -109,7 +109,7 @@ jobs:
 
       - name: Upload AppImage to GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: ./Cursor_Shuffle-*-x86_64.AppImage
           generate_release_notes: true

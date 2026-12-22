@@ -229,6 +229,18 @@ class RealWindowsTests(unittest.TestCase):
             names = [winreg.EnumValue(key, i)[0] for i in range(winreg.QueryInfoKey(key)[1])]
         self.assertEqual(names, ["Unrelated"])
 
+    def test_autostart_can_be_enabled_and_disabled(self) -> None:
+        import winreg
+
+        winreg.CreateKey(winreg.HKEY_CURRENT_USER, self.KEY).Close()
+        self.addCleanup(winreg.DeleteKey, winreg.HKEY_CURRENT_USER, self.KEY)
+        backend = WindowsBackend.__new__(WindowsBackend)
+        with patch.object(windows_platform, "USER_RUN_KEY", self.KEY):
+            for enabled in (True, False, False):
+                ok, message = backend.set_autostart_enabled(enabled)
+                self.assertTrue(ok, message)
+                self.assertEqual(backend.is_autostart_enabled(), enabled)
+
     def test_idle_time_is_available(self) -> None:
         seconds = WindowsBackend.__new__(WindowsBackend).idle_seconds()
         self.assertIsNotNone(seconds)

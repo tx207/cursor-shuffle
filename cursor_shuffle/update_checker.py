@@ -10,15 +10,17 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlsplit
 from urllib.request import Request, urlopen
 
 from . import APP_VERSION
 
 RELEASE_API_URL = "https://api.github.com/repos/tx207/cursor-shuffle/releases/latest"
-RELEASES_URL = "https://github.com/tx207/cursor-shuffle/releases/latest"
+_RELEASES_BASE = "https://github.com/tx207/cursor-shuffle/releases"
+RELEASES_URL = f"{_RELEASES_BASE}/latest"
 _INSTALLER_NAME = re.compile(r"^Cursor_Shuffle_Setup_(\d+\.\d+\.\d+(?:\.\d+)?)_x64\.exe$", re.IGNORECASE)
-_VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:[-+].*)?$", re.IGNORECASE)
+_VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:[-+][0-9a-z.+-]*)?$", re.IGNORECASE)
+_SHA256_DIGEST = re.compile(r"sha256:([0-9a-f]{64})", re.IGNORECASE)
+_MAX_INSTALLER_BYTES = 300 * 1024 * 1024
 
 
 def _version_parts(version: str) -> tuple[int, int, int, int] | None:
@@ -27,6 +29,22 @@ def _version_parts(version: str) -> tuple[int, int, int, int] | None:
         return None
     major, minor, patch, revision = match.groups()
     return int(major), int(minor), int(patch), int(revision or 0)
+
+
+def _installer_integrity(asset: dict) -> tuple[int, str]:
+    """Return the published size and SHA-256, or raise when either is unusable.
+
+    The installer is executed after the download, so missing metadata must
+    block the update instead of skipping the check.
+    """
+    size = asset.get("size")
+    if type(size) is not int or not 0 < size <= _MAX_INSTALLER_BYTES:
+        raise ValueError("Installer size is missing, invalid or exceeds the 300 MB safety limit")
+    digest = asset.get("digest")
+    match = _SHA256_DIGEST.fullmatch(digest) if isinstance(digest, str) else None
+    if match is None:
+        raise ValueError("The release does not publish a valid SHA-256 installer checksum")
+    return size, match.group(1).lower()
 
 
 def check_latest_release(current_version: str = APP_VERSION, timeout: float = 8.0) -> dict | None:
@@ -59,7 +77,7 @@ def check_latest_release(current_version: str = APP_VERSION, timeout: float = 8.
         return None
 
     page_url = payload.get("html_url")
-    if not isinstance(page_url, str) or not page_url.startswith(RELEASES_URL.rsplit("/", 1)[0] + "/tag/"):
+    if page_url != f"{_RELEASES_BASE}/tag/{tag}":
         page_url = RELEASES_URL
 
     asset_url = page_url
@@ -74,23 +92,21 @@ def check_latest_release(current_version: str = APP_VERSION, timeout: float = 8.
             if name.lower() != expected:
                 continue
             download_url = asset.get("browser_download_url")
-            expected_prefix = f"/tx207/cursor-shuffle/releases/download/{tag}/"
-            parsed_url = urlsplit(download_url) if isinstance(download_url, str) else None
-            if (
-                parsed_url is not None
-                and parsed_url.scheme == "https"
-                and parsed_url.netloc == "github.com"
-                and parsed_url.path.startswith(expected_prefix)
-                and unquote(parsed_url.path.rsplit("/", 1)[-1]) == name
-            ):
-                asset_url = str(download_url)
-                installer_asset = {
-                    "name": name,
-                    "url": download_url,
-                    "size": asset.get("size"),
-                    "digest": asset.get("digest"),
-                }
+            if download_url != f"{_RELEASES_BASE}/download/{tag}/{name}":
+                continue
+            asset_url = download_url
+            try:
+                _installer_integrity(asset)
+            except ValueError:
+                # Unverifiable: offer the download page, never a direct install.
                 break
+            installer_asset = {
+                "name": name,
+                "url": download_url,
+                "size": asset["size"],
+                "digest": asset["digest"],
+            }
+            break
 
     return {
         "version": tag.lstrip("v"),
@@ -109,35 +125,15 @@ def download_release_installer(
 ) -> Path:
     """Download and verify the official release installer to a temporary file."""
     name = str(asset.get("name", ""))
-    if not _INSTALLER_NAME.fullmatch(name):
+    name_match = _INSTALLER_NAME.fullmatch(name)
+    if name_match is None:
         raise ValueError("The release does not contain a supported Windows installer")
     url = asset.get("url")
-    parsed_url = urlsplit(url) if isinstance(url, str) else None
-    if (
-        parsed_url is None
-        or parsed_url.scheme != "https"
-        or parsed_url.netloc != "github.com"
-        or not parsed_url.path.startswith("/tx207/cursor-shuffle/releases/download/")
-        or unquote(parsed_url.path.rsplit("/", 1)[-1]) != name
-    ):
+    version = name_match.group(1)
+    # Whole-URL comparison: a prefix check would accept "..", "@" or a query.
+    if url not in (f"{_RELEASES_BASE}/download/{tag}/{name}" for tag in (f"v{version}", version)):
         raise ValueError("Untrusted installer download URL")
-    url = str(url)
-
-    try:
-        expected_size = int(asset["size"])
-    except (KeyError, TypeError, ValueError):
-        expected_size = 0
-    if expected_size < 0 or expected_size > 300 * 1024 * 1024:
-        raise ValueError("Installer size is invalid or exceeds the 300 MB safety limit")
-
-    digest = asset.get("digest")
-    expected_digest = None
-    if digest:
-        if not isinstance(digest, str) or not digest.startswith("sha256:"):
-            raise ValueError("Unsupported installer checksum format")
-        expected_digest = digest.split(":", 1)[1].lower()
-        if not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
-            raise ValueError("Invalid installer checksum")
+    expected_size, expected_digest = _installer_integrity(asset)
 
     request = Request(url, headers={"User-Agent": "Cursor-Shuffle-Updater"})  # noqa: S310
     fd, tmp_name = tempfile.mkstemp(prefix="cursor-shuffle-update-", suffix=".exe")
@@ -151,15 +147,15 @@ def download_release_installer(
                 if not chunk:
                     break
                 received += len(chunk)
-                if received > 300 * 1024 * 1024 or (expected_size and received > expected_size):
+                if received > expected_size:
                     raise ValueError("Downloaded installer is larger than expected")
                 output.write(chunk)
                 checksum.update(chunk)
                 if progress:
                     progress(received, expected_size)
-        if not received or (expected_size and received != expected_size):
+        if received != expected_size:
             raise ValueError("Downloaded installer size does not match the release metadata")
-        if expected_digest and checksum.hexdigest() != expected_digest:
+        if checksum.hexdigest() != expected_digest:
             raise ValueError("Downloaded installer checksum verification failed")
         return destination
     except Exception:
@@ -174,6 +170,8 @@ def launch_windows_installer(installer_path: str | Path, app_pid: int, app_execu
     executable to release its files, runs the GitHub release installer into
     the current app directory (which works for both installed and portable
     builds), then reopens the updated app. No administrator privileges are requested.
+    ``installer.nsi`` recognises a portable copy by its missing uninstaller and
+    then replaces the files only, without registering an installed application.
     """
     if sys.platform != "win32":
         raise OSError("Direct installation is supported only on Windows")

@@ -1042,9 +1042,11 @@ def update_ini_section(target: Path, section_header: str, updates: dict[str, str
         header_index = len(lines) - 1
 
     i = header_index + 1
-    keys_prefix = tuple(f"{k.strip()}=" for k in updates)
+    keys = {k.strip() for k in updates}
     while i < len(lines) and not lines[i].startswith("["):
-        if lines[i].strip().startswith(keys_prefix):
+        # GKeyFile and KConfig both allow spaces around "=".
+        key, separator, _value = lines[i].partition("=")
+        if separator and key.strip() in keys:
             lines.pop(i)
         else:
             i += 1

@@ -134,14 +134,14 @@ Releases after v1.1.1 need glibc 2.35 or newer (Debian 12, Ubuntu 22.04, Linux M
 
 ```bash
 # Linux
-git clone [https://github.com/tx207/cursor-shuffle.git](https://github.com/tx207/cursor-shuffle.git)
+git clone https://github.com/tx207/cursor-shuffle.git
 cd cursor-shuffle
 ./run.sh    # creates .venv, installs PySide6, and launches the app (Python 3.10+)
 ```
 
 ```powershell
 # Windows (PowerShell)
-git clone [https://github.com/tx207/cursor-shuffle.git](https://github.com/tx207/cursor-shuffle.git)
+git clone https://github.com/tx207/cursor-shuffle.git
 cd cursor-shuffle
 py -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt

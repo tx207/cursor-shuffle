@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cursor-shuffle"
-version = "1.1.1"
+version = "1.1.2"
 description = "Shuffle, preview, and import Xcursor themes on Linux (GNOME Wayland/X11) and Windows — including native Windows .cur/.ani import"
 readme = "README.md"
 license = {text = "GPL-3.0-only"}

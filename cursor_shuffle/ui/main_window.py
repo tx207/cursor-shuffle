@@ -9,6 +9,7 @@ state shows.  All backend collaborators are resolved through
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import subprocess
@@ -134,6 +135,8 @@ from .workers import (
     _UpdateDownloadTask,
     _release_update_check_task,
 )
+
+_LOG = logging.getLogger(__name__)
 
 
 class MainWindow(QMainWindow):
@@ -1441,6 +1444,7 @@ class MainWindow(QMainWindow):
                 ok, _errors = dep("restore_cursor_theme")(snapshot)
                 restored = bool(ok)
             except Exception:
+                _LOG.warning("Could not restore the cursor theme after a preview", exc_info=True)
                 restored = False
             if not restored:
                 # Keep both the snapshot and the theme: the desktop may still
@@ -1450,13 +1454,14 @@ class MainWindow(QMainWindow):
         try:
             dep("remove_preview_cursor_themes")(dep("USER_THEMES"))
         except Exception:
-            pass
+            _LOG.warning("Could not remove the temporary preview theme", exc_info=True)
 
     def _cleanup_interrupted_desktop_preview(self) -> None:
         """Repair a desktop left on a preview theme by a crash or force-quit."""
         try:
             stale = dep("remove_preview_cursor_themes")(dep("USER_THEMES"))
         except Exception:
+            _LOG.warning("Could not remove stale preview themes", exc_info=True)
             return
         if not stale:
             return
@@ -1472,7 +1477,7 @@ class MainWindow(QMainWindow):
             else:
                 dep("reset_to_default")(size)
         except Exception:
-            pass
+            _LOG.warning("Could not repair the cursor theme left by a preview", exc_info=True)
 
     def _on_cursor_mapping_changed(self, target: str, source: str) -> None:
         theme = self.selected()
@@ -3256,6 +3261,16 @@ class MainWindow(QMainWindow):
                 dest_name = cleaned
                 dest = user_themes / dest_name
                 if dest.exists():
+                    message_box = dep("QMessageBox")
+                    answer = message_box.question(
+                        self,
+                        self.tr_key("dup_theme_title"),
+                        self.tr_key("dup_theme_overwrite_confirm", name=dest_name, path=user_themes),
+                        message_box.StandardButton.Yes | message_box.StandardButton.No,
+                        message_box.StandardButton.No,
+                    )
+                    if answer != message_box.StandardButton.Yes:
+                        continue
                     shutil.rmtree(dest)
             elif dest.exists():
                 suffix = 2

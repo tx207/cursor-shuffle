@@ -256,6 +256,21 @@ class IniWriterTests(unittest.TestCase):
             self.assertNotIn("=Old", text)
             self.assertIn("[Other]", text)
 
+    def test_update_replaces_keys_with_spaces_around_the_equals_sign(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "settings.ini"
+            target.write_text(
+                "[Settings]\ngtk-cursor-theme-name = Old\n# gtk-cursor-theme-name = note\n"
+                "gtk-cursor-theme-name-x = keep\n",
+                encoding="utf-8",
+            )
+            pb.update_ini_section(target, "[Settings]", {"gtk-cursor-theme-name": "New"})
+            self.assertEqual(
+                target.read_text(encoding="utf-8"),
+                "[Settings]\n# gtk-cursor-theme-name = note\n"
+                "gtk-cursor-theme-name-x = keep\ngtk-cursor-theme-name=New\n",
+            )
+
     def test_update_replaces_in_place_and_leaves_no_temp_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "kdeglobals"

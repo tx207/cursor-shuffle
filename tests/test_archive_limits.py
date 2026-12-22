@@ -96,5 +96,57 @@ class ArchiveLimitTests(unittest.TestCase):
         self.assertEqual(archive_safe._format_limit(12), "12 bytes")
 
 
+
+class TarSymlinkTests(unittest.TestCase):
+    def _extract(self, root: Path, links: list[tuple[str, str]]) -> Path:
+        archive = _make_tar(root / "theme.tar", {
+            "Theme/index.theme": b"[Icon Theme]\nName=Theme\n",
+            "Theme/cursors/default": b"Xcur",
+            "Theme/d1/keep": b"x",
+        })
+        with tarfile.open(archive, "a") as handle:
+            for name, target in links:
+                info = tarfile.TarInfo(name)
+                info.type = tarfile.SYMTYPE
+                info.linkname = target
+                handle.addfile(info)
+        dest = root / "dest"
+        extract_themes_safely(archive, dest)
+        return dest
+
+    def _symlinks_or_skip(self, root: Path) -> None:
+        try:
+            (root / "probe").symlink_to("x")
+        except OSError as exc:
+            self.skipTest(f"symlinks unavailable: {exc}")
+
+    def test_chained_symlinks_cannot_leave_the_destination(self) -> None:
+        for links in (
+            # The second link is created inside d1, two levels higher than its name says.
+            [("Theme/a/b/c/s1", "../../../d1"), ("Theme/a/b/c/s1/s2", "../../../outside")],
+            # The first link only starts to escape once the second one exists.
+            [("Theme/s", "a/b/../../../outside"), ("Theme/a/b", "../d1"), ("Theme/t", "a/b/../../../outside")],
+            [("Theme/s1", "s2"), ("Theme/s2", "s1/x")],
+        ):
+            with self.subTest(links=links), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self._symlinks_or_skip(root)
+                (root / "outside").write_text("secret", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    self._extract(root, links)
+                left = [path for path in (root / "dest").rglob("*") if path.is_symlink()]
+                self.assertEqual(left, [])
+
+    def test_internal_symlinks_and_chains_are_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._symlinks_or_skip(root)
+            dest = self._extract(root, [
+                ("Theme/cursors/left_ptr", "arrow"),
+                ("Theme/cursors/arrow", "default"),
+            ])
+            self.assertEqual((dest / "Theme/cursors/left_ptr").read_bytes(), b"Xcur")
+
+
 if __name__ == "__main__":
     unittest.main()

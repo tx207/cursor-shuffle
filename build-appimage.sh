@@ -15,19 +15,20 @@ cd "$ROOT"
 
 APP_ID="io.github.tx207.cursor-shuffle"
 APP_NAME="Cursor_Shuffle"
-VERSION="$(".venv/bin/python" -c 'from cursor_shuffle import APP_VERSION; print(APP_VERSION)' 2>/dev/null || printf '1.1.1')"
 ARCH="$(uname -m)"
 case "$ARCH" in
     amd64) ARCH="x86_64" ;;
 esac
 DIST_DIR="$ROOT/dist/cursor-shuffle"
 APPDIR="$ROOT/AppDir"
-OUTPUT="$ROOT/${APP_NAME}-${VERSION}-${ARCH}.AppImage"
 
 if [ ! -x "$ROOT/.venv/bin/python" ]; then
     echo "Error: .venv/bin/python not found. Create it with: python3 -m venv .venv" >&2
     exit 1
 fi
+
+VERSION="$("$ROOT/.venv/bin/python" -c 'from cursor_shuffle import APP_VERSION; print(APP_VERSION)')"
+OUTPUT="$ROOT/${APP_NAME}-${VERSION}-${ARCH}.AppImage"
 
 "$ROOT/.venv/bin/python" -c "import PySide6" >/dev/null
 "$ROOT/.venv/bin/python" -c "import PyInstaller" >/dev/null || {

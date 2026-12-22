@@ -480,6 +480,7 @@ EN_TRANSLATIONS: dict[str, str] = {
     # Dialogs that used to be hard-coded English
     "dup_theme_title": "Theme already exists",
     "dup_theme_prompt": "Theme “{name}” already exists in {path}.\n\nEnter a new folder name, or keep the name to overwrite the existing theme.",
+    "dup_theme_overwrite_confirm": "Replace the existing theme “{name}” in {path}?\n\nIts current files will be permanently deleted.",
     "rename_prompt_title": "Rename theme",
     "rename_prompt_body": "New display name in index.theme:",
     "delete_confirm_title": "Delete theme",
@@ -974,6 +975,7 @@ VI_TRANSLATIONS: dict[str, str] = {
     # Hộp thoại trước đây hard-code tiếng Anh
     "dup_theme_title": "Theme đã tồn tại",
     "dup_theme_prompt": "Theme “{name}” đã tồn tại trong {path}.\n\nHãy nhập tên thư mục mới, hoặc giữ nguyên tên để ghi đè theme hiện có.",
+    "dup_theme_overwrite_confirm": "Thay thế theme “{name}” hiện có trong {path}?\n\nCác tệp hiện tại của theme này sẽ bị xóa vĩnh viễn.",
     "rename_prompt_title": "Đổi tên theme",
     "rename_prompt_body": "Tên hiển thị mới trong index.theme:",
     "delete_confirm_title": "Xóa theme",

@@ -2350,6 +2350,33 @@ class RefreshStatusTests(unittest.TestCase):
         finally:
             self._close_window(window)
 
+    def test_renaming_an_import_onto_another_theme_asks_before_deleting_it(self) -> None:
+        from PySide6.QtWidgets import QMessageBox
+
+        window = self._make_window()
+        try:
+            for answer in (QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes):
+                with self.subTest(answer=answer), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    source = root / "src" / "Pack"
+                    source.mkdir(parents=True)
+                    icons = root / "icons"
+                    (icons / "Pack").mkdir(parents=True)
+                    (icons / "Other").mkdir()
+                    (icons / "Other" / "mine").write_text("x", encoding="utf-8")
+                    with (
+                        patch("cursor_shuffle.ui.USER_THEMES", icons),
+                        patch("cursor_shuffle.ui.main_window.QInputDialog.getText", return_value=("Other", True)),
+                        patch.object(QMessageBox, "question", return_value=answer) as question,
+                    ):
+                        installed = window._install_theme_dirs([source])
+                    question.assert_called_once()
+                    accepted = answer == QMessageBox.StandardButton.Yes
+                    self.assertEqual(installed, ["Other"] if accepted else [])
+                    self.assertEqual((icons / "Other" / "mine").exists(), not accepted)
+        finally:
+            self._close_window(window)
+
     def _wait_for_scan(self, window: MainWindow) -> None:
         deadline = time.monotonic() + 5.0
         while window._scan_running and time.monotonic() < deadline:

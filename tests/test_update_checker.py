@@ -163,6 +163,72 @@ class ReleaseVersionTests(unittest.TestCase):
         self.assertEqual(result["release_url"], RELEASES_URL)
         self.assertEqual(result["download_url"], RELEASES_URL)
 
+    def test_page_and_download_urls_must_match_the_release_exactly(self):
+        base = "https://github.com/tx207/cursor-shuffle/releases"
+        name = "Cursor_Shuffle_Setup_2.0.0_x64.exe"
+        for page, download in (
+            (f"{base}/tag/v2.0.0@evil.com/../../other/repo", f"{base}/download/v2.0.0/../../../../../o/r/{name}"),
+            (f"{base}/tag/v2.0.0?x=1", f"{base}/download/v2.0.0/{name}?x=1"),
+            (f"{base}/tag/v1.0.0", f"{base}/download/v1.0.0/{name}"),
+        ):
+            payload = {
+                "tag_name": "v2.0.0",
+                "html_url": page,
+                "assets": [{
+                    "name": name, "browser_download_url": download,
+                    "size": 5, "digest": "sha256:" + "0" * 64,
+                }],
+            }
+            with self.subTest(page=page), patch(
+                "cursor_shuffle.update_checker.urlopen", return_value=self._response(payload)
+            ):
+                result = check_latest_release("1.1.1")
+                self.assertEqual(result["release_url"], RELEASES_URL)
+                self.assertEqual(result["download_url"], RELEASES_URL)
+                self.assertIsNone(result["installer_asset"])
+        self.assertIsNone(_version_parts("v2.0.0-x/../../other"))
+        self.assertEqual(_version_parts("v2.0.0-rc.1+build5"), (2, 0, 0, 0))
+
+    def test_unverifiable_installer_is_neither_offered_nor_downloaded(self):
+        name = "Cursor_Shuffle_Setup_2.0.0_x64.exe"
+        url = f"https://github.com/tx207/cursor-shuffle/releases/download/v2.0.0/{name}"
+        good = {"size": 5, "digest": "sha256:" + "0" * 64}
+        for bad in (
+            {"digest": None}, {"digest": ""}, {"digest": "sha1:" + "0" * 40}, {"digest": "sha256:xyz"},
+            {"size": None}, {"size": "not-an-int"}, {"size": 0}, {"size": -1}, {"size": True},
+            {"size": 300 * 1024 * 1024 + 1},
+        ):
+            meta = {**good, **bad}
+            payload = {"tag_name": "v2.0.0", "assets": [{"name": name, "browser_download_url": url, **meta}]}
+            with self.subTest(bad=bad), patch(
+                "cursor_shuffle.update_checker.urlopen", return_value=self._response(payload)
+            ) as open_url:
+                result = check_latest_release("1.1.1")
+                self.assertIsNone(result["installer_asset"])
+                self.assertEqual(result["download_url"], url)
+                open_url.reset_mock()
+                with self.assertRaises(ValueError):
+                    download_release_installer({"name": name, "url": url, **meta})
+                open_url.assert_not_called()
+
+    def test_download_rejects_url_traversal_and_wrong_length(self):
+        name = "Cursor_Shuffle_Setup_2.0.0_x64.exe"
+        base = "https://github.com/tx207/cursor-shuffle/releases/download"
+        asset = {"name": name, "size": 5, "digest": "sha256:" + "0" * 64}
+        for url in (f"{base}/../../../../o/r/{name}", f"{base}/v1.0.0/{name}", f"{base}/v2.0.0/{name}#x"):
+            with self.subTest(url=url), self.assertRaisesRegex(ValueError, "Untrusted"):
+                download_release_installer({**asset, "url": url})
+        for body in (b"", b"hell", b"hello!"):
+            response = MagicMock()
+            response.__enter__.return_value = response
+            response.read.side_effect = [body, b""]
+            with (
+                self.subTest(body=body),
+                patch("cursor_shuffle.update_checker.urlopen", return_value=response),
+                self.assertRaisesRegex(ValueError, "size|larger"),
+            ):
+                download_release_installer({**asset, "url": f"{base}/v2.0.0/{name}"})
+
 
 if __name__ == "__main__":
     unittest.main()

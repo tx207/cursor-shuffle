@@ -44,6 +44,7 @@ Var UninstallShowKeepInstructions
 Var UninstallQuestion
 Var UninstallRestoreDefault
 Var UninstallKeepGuide
+Var PortableUpdate
 
 ;--------------------------------------------------------------------
 ; Basic Installer Settings
@@ -122,6 +123,11 @@ Section "Main" SecMain
     SetOutPath "$INSTDIR"
     File /r "${SOURCEDIR}\*"
 
+    ; A portable copy stays portable: no registration and no uninstaller.
+    ${If} $PortableUpdate == "1"
+        Return
+    ${EndIf}
+
     ; Save install path and version to registry
     WriteRegStr HKCU "Software\${APP_ID}" "InstallDir" "$INSTDIR"
     WriteRegStr HKCU "Software\${APP_ID}" "Version" "${VERSION}"
@@ -199,6 +205,22 @@ Function .onInit
     ClearErrors
     ${GetOptions} $R0 "/NOAUTOSTART" $1
     ${IfNot} ${Errors}
+        !insertmacro UnselectSection ${SecAutostart}
+    ${EndIf}
+
+    ; The in-app updater runs this installer silently over portable copies too.
+    ; Detect them here rather than through a flag, so updaters that shipped in
+    ; older releases are covered. Real installs always have uninstall.exe; one
+    ; that lost it is still recognised by its registered directory.
+    StrCpy $PortableUpdate "0"
+    ReadRegStr $0 HKCU "Software\${APP_ID}" "InstallDir"
+    ${If} ${Silent}
+    ${AndIf} ${FileExists} "$INSTDIR\cursor-shuffle.exe"
+    ${AndIfNot} ${FileExists} "$INSTDIR\uninstall.exe"
+    ${AndIf} $0 != $INSTDIR
+        StrCpy $PortableUpdate "1"
+        !insertmacro UnselectSection ${SecStartMenu}
+        !insertmacro UnselectSection ${SecDesktop}
         !insertmacro UnselectSection ${SecAutostart}
     ${EndIf}
 
