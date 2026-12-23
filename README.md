@@ -1,8 +1,10 @@
 <div align="center">
 
-# Cursor Shuffle
+# 🌀 Cursor Shuffle
 
-**Manage, live-preview, mix, and automatically rotate mouse cursors on Linux and Windows — with native `.cur`/`.ani` import on Windows and built-in Xcursor conversion on Linux.**
+### The free, open-source cursor randomizer for Windows & Linux
+
+**Manage, live-preview, mix, and automatically rotate mouse cursors — import Xcursor themes on Linux and `.cur` / `.ani` cursor packs natively on Windows, with built-in conversion between the two.**
 
 [![Release](https://img.shields.io/github/v/release/tx207/cursor-shuffle?style=flat-square&color=3584e4)](https://github.com/tx207/cursor-shuffle/releases)
 [![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue?style=flat-square)](LICENSE)
@@ -11,7 +13,9 @@
 [![PySide6](https://img.shields.io/badge/PySide6-Qt6-41CD52?style=flat-square&logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
 [![UI Language](https://img.shields.io/badge/i18n-EN%20%7C%20VI-informational?style=flat-square)](https://github.com/tx207/cursor-shuffle)
 
-**[⬇️ Download Latest](https://github.com/tx207/cursor-shuffle/releases/latest)** · **[⚡ Quick Start](#-quick-start)** · **[✨ Features](#-features)** · **[⌨️ CLI](#%EF%B8%8F-shortcuts--cli)** · **[❓ FAQ](#-faq--troubleshooting)** · **[📄 License](#-license--third-party-credits)**
+[![Download Latest — Windows & Linux](https://img.shields.io/badge/⬇%20DOWNLOAD%20LATEST-Windows%20%7C%20Linux-3584e4?style=for-the-badge)](https://github.com/tx207/cursor-shuffle/releases/latest)
+
+**[⚡ Quick Start](#-quick-start)** · **[🎨 Get BLZ Packs](#-get-blz-cursor-packs-first)** · **[✨ Features](#-features)** · **[⌨️ CLI](#%EF%B8%8F-shortcuts--cli)** · **[❓ FAQ](#-faq--troubleshooting)** · **[📄 License](#-license--third-party-credits)**
 
 ![Cursor Shuffle demo: theme library, live cursor previews, and app actions](assets/show_case.gif)
 
@@ -19,40 +23,81 @@
 
 </div>
 
-> **Independent project notice — Not affiliated with BLZ**
+> ⚠️ **Demo only — you install the cursor packs yourself**
 >
-> Cursor Shuffle is an independent open-source application developed and maintained solely by **`tx207`**. I am **not BLZ (`BLZ_部落長`)**, and this project is **not created, owned, endorsed, sponsored, or maintained by BLZ** or any other cursor creator.
+> The packs shown in the GIF above (and in the screenshots below) are **third-party examples by BLZ**. They are **not** included in Cursor Shuffle, its releases, or this repository. To see cursors like these, **download a pack yourself** from the [BLZ download links below](#-get-blz-cursor-packs-first) and **import / install it yourself** with **Import → ZIP file…** or **Folder…**. Cursor Shuffle ships with zero themes.
+
+> 🛑 **I am not BLZ — and I do not own BLZ's cursors**
 >
-> **No cursor packs are bundled, hosted, sold, or redistributed** in this repository or its releases. The cursor artwork visible in the demo and screenshots is strictly third-party example artwork belonging to BLZ (see [Third-Party Credits](#-license--third-party-credits)). Cursor Shuffle works with any compatible Xcursor or Windows `.cur`/`.ani` pack from any source.
+> Cursor Shuffle is an independent, unofficial, open-source project (**GPL-3.0-only**) developed and maintained solely by **`tx207`**. **I am not BLZ (`BLZ_部落長`)**, and this project is **not created, owned, endorsed, sponsored, or maintained by BLZ** or any other cursor creator.
+>
+> **No cursor packs are bundled, hosted, sold, or redistributed** in this repository or its releases. All cursor artwork visible in the demo and screenshots belongs exclusively to BLZ (see [License & Third-Party Credits](#-license--third-party-credits)). Cursor Shuffle works with any compatible Xcursor or Windows `.cur`/`.ani` pack from any source.
+
+---
+
+## 🎨 Get BLZ Cursor Packs First
+
+The packs in the demo are pixel-art cursors by **部落長 _BLZ_**. Cursor Shuffle does not come with them — start here, **download a pack yourself**, then import it into the app.
 
 <div align="center">
 
-### 🎨 Get Pixel-Art Cursor Packs by 部落長 _BLZ_
-
-[![Ko-fi](https://img.shields.io/badge/Ko--fi-Download%20BLZ%20Packs-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/blz_404/shop)
-[![VSThemes — Vivian (link mẫu)](https://img.shields.io/badge/VSThemes-Vivian%20%28sample%20link%29-4F46E5?style=for-the-badge)](https://vsthemes.org/en/cursors/anime/72070-vivian-zzz.html)
-[![X](https://img.shields.io/badge/X-%40BLZ__pixel-000000?style=for-the-badge&logo=x&logoColor=white)](https://x.com/BLZ_pixel)
-[![Pixiv](https://img.shields.io/badge/Pixiv-5180178-0096FA?style=for-the-badge)](https://www.pixiv.net/users/5180178)
-
-<sub>
-  <strong>Official:</strong> <a href="https://ko-fi.com/blz_404/shop">Ko-fi Shop</a> · <a href="https://x.com/BLZ_pixel">X (@BLZ_pixel)</a> · <a href="https://x.com/BLZ61486144">X (backup)</a> · <a href="https://www.pixiv.net/users/5180178">Pixiv</a>
-  &nbsp;|&nbsp;
-  <strong>Third-party sample:</strong> <a href="https://vsthemes.org/en/cursors/anime/72070-vivian-zzz.html">VSThemes — Vivian (link mẫu)</a> — not a full-version download.
-  <br />
-  <em>Cursor Shuffle is an independent GPL-3.0 tool and is not affiliated with 部落長 _BLZ_. Please support the artist directly.</em>
-</sub>
+[![Ko-fi Shop — Download BLZ Packs](https://img.shields.io/badge/Ko--fi%20Shop-Download%20BLZ%20Packs-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/blz_404/shop)
+[![X — @BLZ_pixel](https://img.shields.io/badge/X-%40BLZ__pixel-000000?style=for-the-badge&logo=x&logoColor=white)](https://x.com/BLZ_pixel)
+[![Pixiv — 5180178](https://img.shields.io/badge/Pixiv-5180178-0096FA?style=for-the-badge)](https://www.pixiv.net/users/5180178)
+[![VSThemes — Vivian (sample only)](https://img.shields.io/badge/VSThemes-Vivian%20%28sample%20only%29-4F46E5?style=for-the-badge)](https://vsthemes.org/en/cursors/anime/72070-vivian-zzz.html)
 
 </div>
 
-### Screenshots
+| Source | What it is | Link |
+|---|---|---|
+| **🛒 Ko-fi Shop — `blz_404`** | BLZ's shop for downloadable cursor packs | [ko-fi.com/blz_404/shop](https://ko-fi.com/blz_404/shop) |
+| **📦 Pixiv — `BLZ_部落長`** | Archive of cursor sets with preview images and original download links (in post descriptions or pinned posts on X) | [pixiv.net/users/5180178](https://www.pixiv.net/users/5180178) |
+| **𝕏 @BLZ_pixel** | BLZ's pixel & cursor account — pinned posts carry download links | [x.com/BLZ_pixel](https://x.com/BLZ_pixel) |
+| **𝕏 Backup account** | Alternate X account for the same creator | [x.com/BLZ61486144](https://x.com/BLZ61486144) |
+| **👀 VSThemes — Vivian** | **Sample / reference link only — not BLZ's profile** | [vsthemes.org — Vivian](https://vsthemes.org/en/cursors/anime/72070-vivian-zzz.html) |
+
+> **Download links only.** This section lists pack download sources only — no support or donation links. **I am not BLZ and I do not own these packs**; get them directly from BLZ's own channels above and follow each pack's own license / attribution terms.
+
+**Install a pack yourself — 3 steps:**
+
+1. **Download** a BLZ pack from a source above.
+2. **Import it** in Cursor Shuffle: **Import → ZIP file…** (or **Folder…** if you extracted it, or drag the ZIP / folder / `.cur` / `.ani` / `.inf` file onto the library). The format is detected automatically.
+3. **Tick** the imported theme to add it to the shuffle pool — then shuffle away. ✅
+
+---
+
+## 📸 Screenshots
 
 | Theme library | Automation settings |
 |---|---|
 | ![Cursor Shuffle theme library showing installed themes and live cursor previews](assets/screenshot-main.png) | ![Cursor Shuffle automation settings showing shuffle triggers and timing options](assets/screenshot-automation.png) |
 
-*Linux desktop interface shown. Cursor packs shown in the UI are user-imported third-party examples and are not included with Cursor Shuffle.*
+*Linux desktop interface shown. The packs shown are user-imported BLZ examples — **not included** with Cursor Shuffle. You download and install each pack yourself (see [Get BLZ Cursor Packs First](#-get-blz-cursor-packs-first)).*
 
-</div>
+---
+
+## 🎯 What is Cursor Shuffle?
+
+**Cursor Shuffle is a free, open-source mouse-cursor manager and randomizer for Windows and Linux.** Instead of setting one static cursor theme and leaving it forever, it lets you **collect cursor packs, preview them live, mix cursors from different packs, and rotate them automatically** — by timer, by clicks, on startup, on a schedule, or when you go idle.
+
+It is built for people who love custom cursors (especially pixel-art / anime cursor packs) but don't want to open system settings every time they want a change.
+
+### Who is it for?
+
+| If you… | Cursor Shuffle helps you… |
+|---|---|
+| ❤️ Love pixel-art / anime cursor packs (e.g. BLZ) | Download a pack once, import it, and keep it in a library you can shuffle through |
+| 🔀 Want your cursor to change on its own | Rotate themes or individual cursor roles automatically with 6 triggers + a no-repeat Shuffle Bag |
+| 🪟 Use Windows `.cur` / `.ani` packs | Import ZIPs, folders, or single files natively — no conversion needed |
+| 🐧 Use Linux (X11 or Wayland) | Import Xcursor themes natively, and convert `.cur` / `.ani` packs to Xcursor with the built-in converter |
+| 🛠️ Want control, not just randomness | Pin any of 15 cursor roles, mix roles across packs, preview at the real hotspot, and restore the OS default anytime |
+
+### What makes it different?
+
+- 🎲 **It shuffles, not just applies** — most cursor tools set one theme. Cursor Shuffle rotates whole themes *and* mixes individual roles (pointer from one pack, wait cursor from another) on a schedule you control.
+- 👀 **Live previews everywhere** — click a cursor tile to try it in the app *and* on the whole desktop at its native hotspot; click again or press Esc to go back.
+- 🔄 **Windows ↔ Linux both ways** — the same pack library idea works with native Windows `.cur`/`.ani` and Linux Xcursor, with built-in conversion.
+- 🧩 **Bring your own packs** — no themes are bundled. Any compatible pack from any creator works; BLZ is featured first only because those packs appear in the demo.
 
 ---
 
@@ -115,6 +160,8 @@ Automation separates **when** a switch happens from **what** changes:
 
 ## ⚡ Quick Start
 
+**In 3 steps:** ① Download the app → ② [Download a cursor pack yourself](#-get-blz-cursor-packs-first) → ③ **Import** it in the app.
+
 ### Windows
 - **Installer (recommended):** Download `Cursor_Shuffle_Setup_<version>_x64.exe` from the [latest release](https://github.com/tx207/cursor-shuffle/releases/latest) — per-user install to `%LOCALAPPDATA%\Cursor Shuffle` with Start Menu shortcut and optional desktop shortcut / autostart.
 - **Portable (no admin required):** Download `Cursor_Shuffle_Portable_<version>_x64.zip`, extract anywhere, and run `cursor-shuffle.exe`.
@@ -153,7 +200,7 @@ py -m venv .venv
 
 ## 📦 Adding Cursor Packs
 
-Cursor Shuffle does **not** include any cursor themes. Bring your own compatible packs from any creator, open-source repo, gallery, or custom design:
+Cursor Shuffle does **not** include any cursor themes. **You download and install each pack yourself** — bring your own compatible packs from any creator, open-source repo, gallery, or custom design:
 
 - **Windows cursor packs (`.cur` / `.ani`):** ZIP archive, extracted folder (with or without an `.inf` file), or a single `.cur`/`.ani`/`.inf` file dragged onto the library.
 - **Linux Xcursor themes:** Standard theme archive or folder containing `index.theme` + `cursors/`. *(You can also place them in your icons directory manually and press **Refresh**.)*
@@ -269,11 +316,20 @@ On Flatpak, cursor themes are stored in the app's private `XDG_DATA_HOME/icons/`
 
 ## ❓ FAQ & Troubleshooting
 
-**Are you BLZ, or is Cursor Shuffle affiliated with BLZ?**
-No. Cursor Shuffle is an independent, unofficial open-source project (**GPL-3.0-only**) created by **`tx207`**. I am not BLZ, I do not sell or redistribute any BLZ packs, and all rights to the example cursors visible in screenshots remain solely with BLZ.
+**What is Cursor Shuffle, and is it free?**
+Cursor Shuffle is a free, open-source (**GPL-3.0-only**) mouse-cursor manager and randomizer for Windows and Linux. The app itself is free — cursor packs are separate, and their availability and terms are set by each pack's creator.
+
+**Is Cursor Shuffle an official BLZ app? Are you BLZ?**
+No — and no, I am not BLZ. Cursor Shuffle is an independent, unofficial open-source project (**GPL-3.0-only**) created by **`tx207`**. I do not own BLZ's artwork or packs, I do not sell or redistribute any BLZ packs, and all rights to the example cursors visible in screenshots remain solely with BLZ. BLZ packs are linked only as download sources so you can get them from BLZ directly and install them yourself.
+
+**Where do I get the cursor packs shown in the demo?**
+From BLZ directly — see [🎨 Get BLZ Cursor Packs First](#-get-blz-cursor-packs-first) (Ko-fi Shop, Pixiv, X). Then import the pack yourself with **Import → ZIP file…** or **Folder…**. The VSThemes Vivian link there is a sample only, not a full download.
 
 **Does Cursor Shuffle bundle any cursor themes?**
-No. The app ships with zero themes. Import any compatible Xcursor or Windows `.cur`/`.ani` pack via **Import**.
+No. The app ships with zero themes. Import any compatible Xcursor or Windows `.cur`/`.ani` pack via **Import** — you download and install each pack yourself.
+
+**Can I use packs from creators other than BLZ?**
+Yes. Cursor Shuffle works with any compatible Xcursor or `.cur`/`.ani` pack from any source. BLZ is featured first only because those packs appear in the demo.
 
 **Can I use Windows `.cur`/`.ani` cursors on Linux?**
 Yes. Import the ZIP, folder, or individual files; Cursor Shuffle converts them to Xcursor with the built-in converter without external conversion tools.
@@ -380,13 +436,15 @@ packaging/                  linux/ · windows/ · flatpak/
 
 **Image backend:** Pillow is used for headless cursor conversion; its package metadata identifies its license as MIT-CMU (PIL Software License).
 
-**Third-party demo artwork:** All cursor packs visible in the demo GIF and screenshots belong exclusively to their creator, **BLZ (`BLZ_部落長`)**, and are **not** included in this repository or covered by the GPL-3.0 license. Cursor Shuffle (`tx207`) has **no affiliation, partnership, or ownership** over those assets:
+**Third-party demo artwork — not mine, not BLZ's project:** All cursor packs visible in the demo GIF and screenshots belong exclusively to their creator, **BLZ (`BLZ_部落長`)**, and are **not** included in this repository or covered by the GPL-3.0 license. **I, `tx207`, am not BLZ, do not own these assets, and have no affiliation, partnership, or ownership** over them. The links below are **pack download sources only** (no support/donation links) — download packs directly from BLZ and install them yourself:
 
-| Channel | Link |
+| Source | Link |
 |---|---|
-| Pixiv (`BLZ_部落長`) | [pixiv.net/users/5180178](https://www.pixiv.net/users/5180178) |
-| X / Twitter (`@BLZ_pixel`) | [x.com/BLZ_pixel](https://x.com/BLZ_pixel) |
-| Ko-fi Shop | [ko-fi.com/blz_404/shop](https://ko-fi.com/blz_404/shop) |
+| Ko-fi Shop (`blz_404`) — download packs | [ko-fi.com/blz_404/shop](https://ko-fi.com/blz_404/shop) |
+| Pixiv (`BLZ_部落長`) — archive + download links | [pixiv.net/users/5180178](https://www.pixiv.net/users/5180178) |
+| X / Twitter (`@BLZ_pixel`) — download links | [x.com/BLZ_pixel](https://x.com/BLZ_pixel) |
+| X backup account | [x.com/BLZ61486144](https://x.com/BLZ61486144) |
+| VSThemes — Vivian (**sample only, third-party, not a full download**) | [vsthemes.org — Vivian](https://vsthemes.org/en/cursors/anime/72070-vivian-zzz.html) |
 
 If you are a creator and would like any preview image or credit link updated or removed, please open an issue on this repository.
 
