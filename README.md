@@ -15,7 +15,7 @@
 
 [![Download Latest — Windows & Linux](https://img.shields.io/badge/⬇%20DOWNLOAD%20LATEST-Windows%20%7C%20Linux-3584e4?style=for-the-badge)](https://github.com/tx207/cursor-shuffle/releases/latest)
 
-**[⚡ Quick Start](#-quick-start)** · **[🎨 Get BLZ Packs](#-get-blz-cursor-packs-first)** · **[✨ Features](#-features)** · **[⌨️ CLI](#%EF%B8%8F-shortcuts--cli)** · **[❓ FAQ](#-faq--troubleshooting)** · **[📄 License](#-license--third-party-credits)**
+**[🌐 Website](https://tx207.github.io/cursor-shuffle/)** · **[⚡ Quick Start](#-quick-start)** · **[🎨 Get BLZ Packs](#-get-blz-cursor-packs-first)** · **[✨ Features](#-features)** · **[⌨️ CLI](#%EF%B8%8F-shortcuts--cli)** · **[❓ FAQ](#-faq--troubleshooting)** · **[📄 License](#-license--third-party-credits)**
 
 ![Cursor Shuffle demo: theme library, live cursor previews, and app actions](assets/show_case.gif)
 

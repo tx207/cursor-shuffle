@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
+<meta name="theme-color" content="#ffb3c1">
+<link rel="canonical" href="{{url}}">
+<link rel="alternate" hreflang="en" href="{{base_url}}">
+<link rel="alternate" hreflang="vi" href="{{base_url}}vi/">
+<link rel="alternate" hreflang="x-default" href="{{base_url}}">
+<meta property="og:type" content="website">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{description}}">
+<meta property="og:url" content="{{url}}">
+<meta property="og:image" content="{{base_url}}assets/img/og-{{lang}}.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="{{root}}assets/icon.svg" type="image/svg+xml">
+<link rel="preload" href="{{root}}assets/fonts/bricolage-grotesque-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{root}}assets/style.css">
+<noscript><style>.needs-js{display:none!important}</style></noscript>
+<script type="application/ld+json">{{json_ld}}</script>
+</head>
+<body>
+<a class="skip" href="#main">{{skip}}</a>
+
+<div class="ground hero">
+  <header class="wrap bar">
+    <a class="brand" href="./"><img src="{{root}}assets/icon.svg" width="32" height="32" alt="">Cursor Shuffle</a>
+    <nav>
+      <a class="opt" href="#try">{{nav_try}}</a>
+      <a class="opt" href="#app">{{nav_app}}</a>
+      <a class="opt" href="#faq">{{nav_faq}}</a>
+      <a class="opt" href="#download">{{nav_download}}</a>
+      <a class="opt" href="{{repo}}">GitHub</a>
+      <a href="{{other_href}}" lang="{{other_code}}" hreflang="{{other_code}}">{{other_lang}}</a>
+    </nav>
+  </header>
+
+  <main id="main" class="wrap stage">
+    <div class="pitch">
+      <h1>{{h1}}</h1>
+      <p class="lead">{{lead}}</p>
+      <div class="actions">
+        <a class="btn solid" id="cta" href="#download">{{cta_download}}</a>
+        <button type="button" class="btn needs-js" data-shuffle>{{cta_shuffle}}</button>
+      </div>
+      <p class="note">{{cta_note}}</p>
+      <div class="bag needs-js">
+        <div id="bag"></div>
+        <p><b>{{bag}}</b> {{bag_hint}}</p>
+        <p class="sr" aria-live="polite">{{now}}: <span id="now"></span></p>
+      </div>
+    </div>
+    <div class="cluster" aria-hidden="true">
+{{hero_images}}
+    </div>
+  </main>
+</div>
+
+<section id="try" class="wrap try needs-js">
+  <div class="head">
+    <div>
+      <h2>{{try_h}}</h2>
+      <p>{{try_p}}</p>
+      <p class="quiet">
+        <button type="button" class="text" id="toggle">{{cursor_off}}</button>
+        <button type="button" class="text" id="unpin" hidden>{{unpin}}</button>
+      </p>
+    </div>
+    <div class="controls">
+      <fieldset class="seg">
+        <legend class="sr">{{mode_label}}</legend>
+        <label><input type="radio" name="mode" value="theme"><span>{{mode_theme}}</span></label>
+        <label><input type="radio" name="mode" value="role" checked><span>{{mode_role}}</span></label>
+      </fieldset>
+      <button type="button" class="btn solid" data-shuffle>{{shuffle}} <kbd>Ctrl Alt R</kbd></button>
+    </div>
+  </div>
+  <ul class="board">
+{{tiles}}
+  </ul>
+</section>
+
+<section class="wrap auto">
+  <div>
+    <h2>{{auto_h}}</h2>
+    <p>{{auto_p}}</p>
+    <dl>
+{{trigger_rows}}
+    </dl>
+    <p class="aside">{{tray}}</p>
+  </div>
+  <img class="shot" src="{{root}}assets/img/app-{{lang}}-auto.webp" width="1920" height="1200" loading="lazy" decoding="async" alt="{{auto_alt}}">
+</section>
+
+<section id="app" class="wrap looks">
+  <div class="head">
+    <div>
+      <h2>{{look_h}}</h2>
+      <p>{{look_p}}</p>
+    </div>
+    <fieldset class="seg">
+      <legend class="sr">{{look_label}}</legend>
+{{look_inputs}}
+    </fieldset>
+  </div>
+  <div class="ground pad"><div class="frame shot">
+{{look_images}}
+  </div></div>
+</section>
+
+<section class="wrap compat">
+  <h2>{{import_h}}</h2>
+  <p>{{import_p}}</p>
+  <table>
+    <thead><tr><td></td><th scope="col">{{col_win}}</th><th scope="col">{{col_linux}}</th></tr></thead>
+    <tbody>
+{{compat_rows}}
+    </tbody>
+  </table>
+</section>
+
+<section id="download" class="ground">
+  <div class="wrap get">
+    <div class="get-head">
+      <h2>{{dl_h}}</h2>
+      <p><span id="version" hidden>{{dl_version}} <b></b>. </span><a href="{{repo}}/releases">{{dl_all}}</a></p>
+    </div>
+    <ul class="files">
+{{file_rows}}
+    </ul>
+    <div class="after">
+      <div>
+        <h3>{{dl_linux_h}}</h3>
+        <p>{{dl_linux_p}}</p>
+        <div class="cmd"><pre tabindex="0"><code id="cmd">chmod +x Cursor_Shuffle-*.AppImage
+./Cursor_Shuffle-*.AppImage</code></pre><button type="button" class="text needs-js" id="copy">{{copy}}</button></div>
+      </div>
+      <div>
+        <h3>{{dl_packs_h}}</h3>
+        <p>{{dl_packs_p}}</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="faq" class="wrap faq">
+  <h2>{{faq_h}}</h2>
+  <div>
+{{faq_rows}}
+  </div>
+</section>
+
+<footer class="wrap">
+  <div>
+    <p>{{foot}}</p>
+    <p>{{foot_blz}}</p>
+  </div>
+  <p class="links"><a href="{{repo}}">{{source}}</a> <a href="{{repo}}/issues">{{issues}}</a></p>
+</footer>
+
+<script>window.STR={{js_strings}};window.ROOT="{{root}}";window.SPRITE_VERSION="{{sprite_version}}"</script>
+<script src="{{root}}assets/app.js" defer></script>
+</body>
+</html>
