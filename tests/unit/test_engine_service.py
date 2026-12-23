@@ -179,3 +179,67 @@ def test_remote_client_wraps_the_cli() -> None:
             assert exc.payload["error"]["code"] == "bad_request"
         else:  # pragma: no cover
             raise AssertionError("expected EngineCallError")
+
+
+def test_ipc_server_name_is_valid_for_windows_pipes_and_linux_sockets() -> None:
+    from cursor_shuffle.core.ipc import IPC_SERVER_NAME, ipc_server_name_for_user
+    from cursor_shuffle.platforms.linux import LinuxBackend
+    from cursor_shuffle.platforms.windows import WindowsBackend
+
+    # Ordinary names are unchanged; DOMAIN\user / spaces fold to "_" so the
+    # name is legal both as a Unix socket and as a \\.\pipe\ name.
+    assert ipc_server_name_for_user("alice") == "cursor-shuffle-alice"
+    assert ipc_server_name_for_user(r"CORP\alice smith") == "cursor-shuffle-CORP_alice_smith"
+    assert ipc_server_name_for_user("///") == "cursor-shuffle-user"
+    # Every sender and the listening window agree on one endpoint.
+    assert LinuxBackend.IPC_SERVER_NAME == IPC_SERVER_NAME
+    assert WindowsBackend.IPC_SERVER_NAME == IPC_SERVER_NAME
+
+
+def test_windows_commandline_splitting_keeps_backslashes() -> None:
+    from cursor_engines.remote import _split_windows_commandline
+
+    assert _split_windows_commandline(
+        r'"C:\Program Files\Cursor Shuffle\cursor-shuffle-cli.exe" --engine {}'
+    ) == [r"C:\Program Files\Cursor Shuffle\cursor-shuffle-cli.exe", "--engine", "{}"]
+    assert _split_windows_commandline(r"C:\tools\cursor-shuffle.exe --size 32") == [
+        r"C:\tools\cursor-shuffle.exe", "--size", "32",
+    ]
+    # A backslash pair before the closing quote is one literal backslash.
+    assert _split_windows_commandline(r'--name "C:\My Theme\\" x') == [
+        "--name", "C:\\My Theme\\", "x",
+    ]
+    assert _split_windows_commandline(r'--msg "say ""hi"""') == ["--msg", 'say "hi"']
+
+
+def test_remote_client_requests_utf8_and_no_console_window() -> None:
+    import os
+
+    seen: dict = {}
+
+    def fake_run(argv, **kwargs):
+        seen.update(kwargs)
+        return SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({"ok": True, "result": {"pong": True}}),
+            stderr="",
+        )
+
+    with patch("cursor_engines.remote.subprocess.run", side_effect=fake_run):
+        call_engine("ping")
+    assert seen["encoding"] == "utf-8"
+    assert seen["errors"] == "replace"
+    if os.name == "nt":  # pragma: no cover - exercised on Windows CI
+        assert seen["creationflags"]
+
+
+def test_engine_replies_are_written_as_utf8_bytes() -> None:
+    import io
+    import sys
+
+    from cursor_shuffle.app import _write_line_utf8
+
+    fake_stdout = SimpleNamespace(buffer=io.BytesIO())
+    with patch.object(sys, "stdout", fake_stdout):
+        _write_line_utf8('{"theme": "Chủ đề đẹp"}')
+    assert fake_stdout.buffer.getvalue().decode("utf-8") == '{"theme": "Chủ đề đẹp"}\n'

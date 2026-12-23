@@ -8,8 +8,22 @@ X11/OpenGL system libraries the GUI needs.
 from __future__ import annotations
 
 import getpass
+import re
 
-IPC_SERVER_NAME = f"cursor-shuffle-{getpass.getuser()}"
+
+def ipc_server_name_for_user(user: str) -> str:
+    """The local IPC endpoint name for one user, valid on Linux and Windows.
+
+    Linux calls uses it as a Unix socket name, Windows as a named pipe
+    (``\\\\.\\pipe\\<name>``) — pipe names reject characters such as the
+    backslash in a ``DOMAIN\\user`` account, so anything unusual is folded
+    to ``_``.  Ordinary user names are unchanged.
+    """
+    cleaned = re.sub(r"[^A-Za-z0-9_.\-]+", "_", user).strip("_.-") or "user"
+    return f"cursor-shuffle-{cleaned}"
+
+
+IPC_SERVER_NAME = ipc_server_name_for_user(getpass.getuser())
 
 
 # The window answers once the work is done, and to apply a theme it runs several

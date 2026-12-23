@@ -55,11 +55,77 @@ class EngineCallError(RuntimeError):
         self.payload = payload
 
 
+def _split_windows_commandline(value: str) -> list[str]:
+    """Split a command line with the classic CommandLineToArgvW rules.
+
+    POSIX ``shlex`` would eat the backslashes in ``C:\\Program Files\\…``,
+    so Windows overrides get their own splitter (pure Python, unit-tested).
+    """
+    args: list[str] = []
+    current: list[str] = []
+    in_quotes = False
+    has_token = False
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if char == "\\":
+            end = index
+            while end < len(value) and value[end] == "\\":
+                end += 1
+            count = end - index
+            if end < len(value) and value[end] == '"':
+                current.append("\\" * (count // 2))
+                has_token = True
+                if count % 2:
+                    current.append('"')
+                else:
+                    in_quotes = not in_quotes
+                index = end + 1
+            else:
+                current.append("\\" * count)
+                has_token = True
+                index = end
+            continue
+        if char == '"':
+            if in_quotes and index + 1 < len(value) and value[index + 1] == '"':
+                current.append('"')
+                index += 2
+            else:
+                in_quotes = not in_quotes
+                index += 1
+            has_token = True
+            continue
+        if char in " \t" and not in_quotes:
+            if has_token:
+                args.append("".join(current))
+                current = []
+                has_token = False
+            index += 1
+            continue
+        current.append(char)
+        has_token = True
+        index += 1
+    if has_token:
+        args.append("".join(current))
+    return args
+
+
+def _split_command_override(value: str) -> list[str]:
+    if os.name == "nt":
+        return _split_windows_commandline(value)
+    return shlex.split(value)
+
+
 def _cli_command() -> list[str]:
     override = os.environ.get("CURSOR_SHUFFLE_BIN", "")
     if override.strip():
-        return shlex.split(override)
-    for name in ("cursor-shuffle", "cursor-shuffle-cli"):
+        return _split_command_override(override)
+    # On Windows prefer the console entry point: the GUI-subsystem launcher
+    # has no console of its own when a human runs it from a terminal.
+    names = ("cursor-shuffle-cli", "cursor-shuffle") if os.name == "nt" else (
+        "cursor-shuffle", "cursor-shuffle-cli",
+    )
+    for name in names:
         found = shutil.which(name)
         if found:
             return [found]
@@ -73,10 +139,23 @@ def call_engine(action: str, params: dict | None = None, *, timeout: float = 600
     reports a failure (bad params, unreadable pack, …).
     """
     request = {"action": action, "params": params or {}}
+    run_kwargs: dict = {
+        "capture_output": True,
+        "text": True,
+        # JSON replies are UTF-8 on both platforms; never decode them with
+        # the Windows console code page.
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout,
+        "check": False,
+    }
+    if os.name == "nt":
+        # A GUI caller must not flash a console window for the CLI child.
+        run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         completed = subprocess.run(
             [*_cli_command(), "--engine", json.dumps(request)],
-            capture_output=True, text=True, timeout=timeout, check=False,
+            **run_kwargs,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise EngineCallError(f"Could not reach Cursor Shuffle: {exc}") from exc
@@ -148,6 +227,20 @@ def convert_xcursor_file_to_windows(source, destination=None) -> dict:
     return call_engine("convert.xcursor_file_to_windows", params)
 
 
+def _print_line_utf8(text: str, *, error: bool = False) -> None:
+    """Write as UTF-8 bytes (Windows consoles are not UTF-8 by default)."""
+    stream = sys.stderr if error else sys.stdout
+    buffer = getattr(stream, "buffer", None)
+    if buffer is not None:
+        try:
+            buffer.write(text.encode("utf-8", "surrogateescape") + b"\n")
+            buffer.flush()
+            return
+        except (OSError, ValueError):
+            pass
+    print(text, file=stream)
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
@@ -177,9 +270,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             result = convert_xcursor_theme_to_windows(args.source, args.install_root, args.theme_name)
     except EngineCallError as exc:
-        print(json.dumps(exc.payload or {"ok": False, "error": {"message": str(exc)}}), file=sys.stderr)
+        _print_line_utf8(
+            json.dumps(exc.payload or {"ok": False, "error": {"message": str(exc)}}), error=True
+        )
         return 1
-    print(json.dumps(result, ensure_ascii=False))
+    _print_line_utf8(json.dumps(result, ensure_ascii=False))
     return 0
 
 

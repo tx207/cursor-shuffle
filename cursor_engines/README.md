@@ -217,6 +217,15 @@ Action gồm `ping`, `capabilities`, `folder.sanitize`, `folder.reconcile`,
 dispatch dùng chung nằm ở `cursor_engines/service.py`; cửa sổ thường trú
 nối vào ở `MainWindow._handle_engine_ipc`.
 
+**Trên Windows cũng vậy:** endpoint là named pipe
+`\\.\pipe\cursor-shuffle-<user>` mà Qt tự quản lý phía sau `QLocalSocket`
+(tên user được sanitize ở `cursor_shuffle/core/ipc.py` — `DOMAIN\user`
+thành `DOMAIN_user` — và mọi phía dùng chung một tên). Gọi bằng
+`cursor-shuffle-cli --engine …` (entry point console), còn client
+`remote` tự chọn binary này, giải mã stdout UTF-8 và truyền
+`CREATE_NO_WINDOW` để app GUI gọi không nháy cửa sổ console. JSON trả về
+luôn là UTF-8 bytes bất kể code page của console Windows.
+
 Lưu ý:
 
 - Conversion chạy trên tiến trình thường trú nên trả lời có thể mất vài giây

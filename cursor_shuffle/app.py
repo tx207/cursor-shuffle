@@ -139,16 +139,35 @@ def _print_reply(resp: str) -> int:
     return 0
 
 
+def _write_line_utf8(text: str, *, error: bool = False) -> None:
+    """Write one line as UTF-8 bytes, whatever the console code page is.
+
+    Windows consoles default to a local code page that cannot represent
+    e.g. Vietnamese theme names; engine JSON goes out as raw UTF-8 instead.
+    Falls back to plain ``print`` where there is no binary buffer (tests).
+    """
+    stream = sys.stderr if error else sys.stdout
+    buffer = getattr(stream, "buffer", None)
+    if buffer is not None:
+        try:
+            buffer.write(text.encode("utf-8", "surrogateescape") + b"\n")
+            buffer.flush()
+            return
+        except (OSError, ValueError):
+            pass
+    print(text, file=stream)
+
+
 def _print_engine_reply(resp: str) -> int:
     """Print an engine IPC reply (JSON); a failed request exits non-zero."""
     if not resp:
-        print("NO_REPLY", file=sys.stderr)
+        _write_line_utf8("NO_REPLY", error=True)
         return 1
     try:
         ok = bool(json.loads(resp).get("ok"))
     except ValueError:
         ok = False
-    print(resp, file=sys.stdout if ok else sys.stderr)
+    _write_line_utf8(resp, error=not ok)
     return 0 if ok else 1
 
 
@@ -294,7 +313,7 @@ def run_headless_cli(args: list[str]) -> int:
         from cursor_engines.service import handle_engine_request
 
         reply = handle_engine_request(request, _headless_engine_context())
-        print(json.dumps(reply, ensure_ascii=False))
+        _write_line_utf8(json.dumps(reply, ensure_ascii=False))
         return 0 if reply.get("ok") else 1
 
     if "--default" in args:
