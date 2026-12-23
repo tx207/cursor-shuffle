@@ -18,6 +18,7 @@ from .windows_cursor import SYMLINK_ALIASES, theme_dirname
 from .xcursor import (
     PREVIEW_THEME_PREFIX,
     find_cursor_file,
+    group_cursor_files,
     load_theme_info,
     resolve_theme_inheritance_chain,
     scan_themes,
@@ -488,13 +489,24 @@ def generate_custom_cursor_theme(
         cursors_dir.mkdir()
         for name, (source_path, _source_theme) in cursor_files.items():
             shutil.copyfile(source_path, cursors_dir / name)
+        # A mapping names one representative file, but a Linux pack reaches
+        # the same role through many alias names (left_ptr, arrow, X_cursor,
+        # hash names…).  Rewrite every alias of the target group too, or the
+        # generated theme would keep showing the old image to clients that
+        # ask by an alias name.
+        groups = group_cursor_files({name: path for name, (path, _t) in cursor_files.items()})
+        members_of = {
+            member: group.members for group in groups for member in group.members
+        }
         for target, source in mappings.items():
-            origin, copy = cursor_files[source][0], cursors_dir / target
-            # Windows names stills and animations apart: keep the image's suffix.
-            if {origin.suffix.lower(), copy.suffix.lower()} <= {".cur", ".ani"}:
-                copy.unlink(missing_ok=True)
-                copy = copy.with_suffix(origin.suffix.lower())
-            shutil.copyfile(origin, copy)
+            origin = cursor_files[source][0]
+            for alias in members_of.get(target, (target,)):
+                copy = cursors_dir / alias
+                # Windows names stills and animations apart: keep the image's suffix.
+                if {origin.suffix.lower(), copy.suffix.lower()} <= {".cur", ".ani"}:
+                    copy.unlink(missing_ok=True)
+                    copy = copy.with_suffix(origin.suffix.lower())
+                shutil.copyfile(origin, copy)
 
         (staging / "index.theme").write_text(
             "[Icon Theme]\n"

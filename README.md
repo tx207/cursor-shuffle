@@ -111,6 +111,7 @@ It is built for people who love custom cursors (especially pixel-art / anime cur
 | **Smart automatic rotation** | 6 configurable triggers + a **Shuffle Bag** that rotates without repeats |
 | **System Default** | Restore the OS cursor and temporarily pause shuffle/hotkey triggers without changing the theme library |
 | **Live animated previews** | Click a cursor tile to try it in the app and on the whole desktop at native hotspot; click again (or press Esc) to restore your previous cursor |
+| **Folders & drag-and-drop organizing** | Drag packs *and* preview cursors into collapsible folders; alias names (`left_ptr`, `arrow`, hash files…) show as one cursor instead of flooding the preview; collapse the preview to a strip of the main cursors to give the room to pack management |
 | **Portable, scriptable & bilingual** | No-admin Windows Portable ZIP, Linux AppImage, CLI with JSON `--status`, ZIP backup/restore, and English / Vietnamese UI |
 | **Windows updates** | Checks GitHub Releases in the background, downloads and verifies the official installer, then installs it directly without opening a browser — the theme library is snapshotted first and restored automatically if the update removes it |
 
@@ -149,7 +150,8 @@ Automation separates **when** a switch happens from **what** changes:
 > **Wayland and Windows note:** Wayland blocks global mouse-click monitoring and the app has none for Windows, so there `clicks` counts only *shuffle requests* (button, hotkey, or CLI).
 
 ### Live Previews, Backups & Localization
-- **Async live previews** with animation playback, hotspot overlay, and LRU caching.
+- **Async live previews** with animation playback, hotspot overlay, and LRU caching. Linux alias names that point at the same image/role (`left_ptr`, `arrow`, `X_cursor`, hash-named files…) are grouped into a single tile (aliases are listed in its tooltip and remapped together), and cursors can be **dragged into collapsible folders** — right-click a tile for “Move to folder” if you prefer the menu. The preview header's collapse toggle shrinks the panel to a one-row strip of the main cursors, leaving the space to the pack library.
+- **Pack folders:** Drag packs in the library to reorder them or drop them onto a folder heading; create folders with the folder button above the library (or “New folder with this item” from a pack's right-click menu), collapse/expand, rename, and ungroup like a file manager. Search still finds packs inside collapsed folders. Both pack folders and per-pack cursor folders are powered by the same reusable, Qt-free engine (`cursor_shuffle/core/folder_tree.py`) and are saved in settings (and backups).
 - **Click-driven cursor preview:** a single click applies one application-wide override cursor (animated frames keep playing) and, on Linux (except niri and COSMIC), a temporary desktop theme so the pointer changes outside the window too. One more click, Esc, closing the window, or quitting puts the previous cursor theme back — the throwaway theme lives in `~/.local/share/icons/CursorShufflePreview-*`, never appears in the library, and is cleaned up on the next launch if a crash ever leaves it behind.
 - **Portable ZIP backup & restore** storing a manifest, imported themes, and settings. *(Backups preserve each OS's stored format and do not convert between Windows and Linux.)*
 - **Bilingual UI:** Full English (`en`) and Vietnamese (`vi`) translations.

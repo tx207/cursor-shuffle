@@ -72,6 +72,8 @@ _ICONS: dict[str, str] = {
     "folder": (
         '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'
     ),
+    "chevron-down": '<path d="M6 9l6 6 6-6"/>',
+    "chevron-right": '<path d="M9 6l6 6-6 6"/>',
     "trash": (
         '<path d="M4 7h16"/><path d="M10 11v6"/><path d="M14 11v6"/>'
         '<path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/>'

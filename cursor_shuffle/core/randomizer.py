@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import APP_SLUG, APP_VERSION, LEGACY_CONFIG_DIRS
+from .folder_tree import FolderTree
 from .host_env import user_dir
 
 HOME = Path.home()
@@ -369,6 +370,19 @@ def sanitize_settings(settings: dict) -> None:
         for theme_id, mappings in settings["cursor_mappings"].items()
         if isinstance(mappings, dict)
     }
+    # Folder layouts are user organization, never a reason to fail loading:
+    # anything malformed sanitizes to an (empty) valid tree.
+    settings["pack_folders"] = FolderTree.sanitize_data(settings.get("pack_folders"))
+    raw_cursor_folders = settings.get("preview_cursor_folders")
+    settings["preview_cursor_folders"] = (
+        {
+            str(theme_id): FolderTree.sanitize_data(tree)
+            for theme_id, tree in raw_cursor_folders.items()
+            if isinstance(tree, dict)
+        }
+        if isinstance(raw_cursor_folders, dict)
+        else {}
+    )
     settings["role_bags"] = {
         role: [item for item in value if isinstance(item, str)]
         for role, value in settings["role_bags"].items()

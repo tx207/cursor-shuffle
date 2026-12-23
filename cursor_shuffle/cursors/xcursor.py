@@ -14,8 +14,9 @@ import struct
 import sys
 import threading
 from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Mapping
 
 # Qt GUI classes are imported inside the decoding helpers: theme discovery,
 # backup, and restore must stay importable without the Qt GUI libraries.
@@ -24,7 +25,12 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 from .. import APP_ID
 from ..core.randomizer import CANONICAL_ROLES
-from .windows_cursor import SYMLINK_ALIASES, map_windows_filename, theme_dirname
+from .windows_cursor import (
+    SYMLINK_ALIASES,
+    XCURSOR_ROLE_NAMES,
+    map_windows_filename,
+    theme_dirname,
+)
 
 IS_FLATPAK = bool(os.environ.get("FLATPAK_ID")) or Path("/.flatpak-info").is_file()
 SYSTEM_THEME_DIRS = (Path("/usr/share/icons"), Path("/usr/local/share/icons"))
@@ -83,6 +89,137 @@ def _cursor_role_for_filename(filename: str) -> str | None:
         if role is not None:
             return role
     return _ROLE_BY_NAME.get(path.stem) or map_windows_filename(filename)
+
+
+def cursor_role_for_filename(filename: str) -> str | None:
+    """Public alias of :func:`_cursor_role_for_filename` for other modules."""
+    return _cursor_role_for_filename(filename)
+
+
+@dataclass(frozen=True)
+class CursorFileGroup:
+    """One distinct cursor image a pack offers, however many names alias it.
+
+    Linux packs ship dozens of compatibility names (``left_ptr``, ``arrow``,
+    ``X_cursor``, hash-named files, …) as symlinks/copies of the few images
+    they really contain.  The preview shows one tile per group; ``members``
+    keeps every alias so remapping a group can still rewrite all of them.
+    """
+
+    representative: str
+    members: tuple[str, ...]
+    role: str | None
+    path: Path
+
+
+# Canonical roles first (in scheme order), then the extra pin/person roles.
+_GROUP_ROLE_ORDER: tuple[str, ...] = (*CANONICAL_ROLES, "pin", "person")
+
+
+def _group_representative_rank(name: str, role: str | None) -> tuple[int, str]:
+    """Preference order for a group's tile/selector name (lower is better)."""
+    stem = Path(name).stem if Path(name).suffix.lower() in (".cur", ".ani") else name
+    if role is not None:
+        if stem == XCURSOR_ROLE_NAMES.get(role):
+            return (0, name.lower())
+        if stem == role:
+            return (1, name.lower())
+        aliases = SYMLINK_ALIASES.get(role, [])
+        # The canonical Xcursor name is itself in the alias list for some
+        # roles; SYMLINK_ALIASES orders by convention, honour it.
+        for wanted in (stem, name):
+            if wanted in aliases:
+                return (2 + aliases.index(wanted), name.lower())
+        if name in aliases:
+            return (2 + aliases.index(name), name.lower())
+    return (1_000, name.lower())
+
+
+def group_cursor_files(
+    cursor_files: Mapping[str, Path | tuple[Path, str]],
+) -> list[CursorFileGroup]:
+    """Collapse alias file names into one group per distinct cursor/role.
+
+    Two names merge when they map to the same canonical role *or* resolve
+    to the same file (a symlink alias of an otherwise unroled file), but
+    never across two different known roles — a pack may legitimately show
+    the same artwork for ``default`` and ``pointer`` as separate files.
+    Groups are ordered by canonical role, then by representative name.
+    """
+    paths: dict[str, Path] = {}
+    for name, value in cursor_files.items():
+        paths[name] = Path(value[0] if isinstance(value, tuple) else value)
+
+    parent: dict[str, str] = {name: name for name in paths}
+    roles: dict[str, str | None] = {
+        name: _cursor_role_for_filename(name) for name in paths
+    }
+
+    def find(name: str) -> str:
+        root = name
+        while parent[root] != root:
+            root = parent[root]
+        while parent[name] != root:
+            parent[name], name = root, parent[name]
+        return root
+
+    root_roles: dict[str, str | None] = {name: roles[name] for name in paths}
+
+    def union(left: str, right: str) -> None:
+        left_root, right_root = find(left), find(right)
+        if left_root == right_root:
+            return
+        left_role, right_role = root_roles.get(left_root), root_roles.get(right_root)
+        if left_role is not None and right_role is not None and left_role != right_role:
+            return  # would merge two distinct roles; keep them apart
+        parent[right_root] = left_root
+        root_roles[left_root] = left_role or right_role
+
+    by_role: dict[str, list[str]] = {}
+    for name, role in roles.items():
+        if role is not None:
+            by_role.setdefault(role, []).append(name)
+    for members in by_role.values():
+        for other in members[1:]:
+            union(members[0], other)
+
+    by_resolved: dict[str, list[str]] = {}
+    for name, path in paths.items():
+        try:
+            key = str(path.resolve())
+        except OSError:
+            key = str(Path(path).absolute())
+        by_resolved.setdefault(key, []).append(name)
+    for members in by_resolved.values():
+        for other in members[1:]:
+            union(members[0], other)
+
+    grouped: dict[str, list[str]] = {}
+    for name in paths:
+        grouped.setdefault(find(name), []).append(name)
+
+    groups: list[CursorFileGroup] = []
+    for members in grouped.values():
+        known_roles = {roles[m] for m in members if roles[m] is not None}
+        role = next(iter(known_roles)) if len(known_roles) == 1 else None
+        ordered = sorted(members, key=lambda m: _group_representative_rank(m, role))
+        representative = ordered[0]
+        groups.append(CursorFileGroup(
+            representative=representative,
+            members=tuple(sorted(members, key=str.lower)),
+            role=role if role is not None else roles.get(representative),
+            path=paths[representative],
+        ))
+
+    def order(group: CursorFileGroup) -> tuple[int, str, str]:
+        role_index = (
+            _GROUP_ROLE_ORDER.index(group.role)  # type: ignore[arg-type]
+            if group.role in _GROUP_ROLE_ORDER
+            else len(_GROUP_ROLE_ORDER)
+        )
+        return (role_index, group.representative.lower(), group.representative)
+
+    return sorted(groups, key=order)
 
 
 def get_system_theme_dirs() -> tuple[Path, ...]:

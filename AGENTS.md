@@ -16,7 +16,8 @@ cursor_shuffle/
   app.py                 CLI and GUI bootstrap (headless flags, IPC probes)
   core/                  randomizer (Shuffle Bag, triggers, pins, settings), i18n,
                          ipc (single-instance socket), agent (tray agent client),
-                         host_env, archive_safe
+                         host_env, archive_safe, folder_tree (reusable Qt-free
+                         folder/collapse/move engine for packs and cursors)
   cursors/               xcursor (discovery/parsing), cur_image (CUR/ANI decoding),
                          windows_cursor (install.inf, pack import), cursor_customization
                          (remap/mixed themes), gnome_cursor_theme (scalable assets)
@@ -43,6 +44,8 @@ site/                    GitHub Pages website; `python site/build.py` writes sit
 - A new OS integration: a method on the protocol in `platforms/factory.py`,
   implemented in both `platforms/linux.py` and `platforms/windows.py`.
 - A background feature that is neither cursor parsing nor OS integration: `services/`.
+- Reusable folder grouping/reordering for any item list: `core/folder_tree.py`
+  (Qt-free; persist its `to_dict()`, reload with `from_dict` + `reconcile`).
 - A new screen: `ui/views/`; a reusable control or dialog: `ui/components/`;
   colours, spacing, icons or styles: `ui/theme/`.
 - A new distribution format: its own folder under `packaging/`.
@@ -86,8 +89,14 @@ The interface is a package so screens stay independently readable:
   `ui/__init__.py`.
 - `state.py` — immutable `UiState` snapshot plus the pure text builders.
 - `workers.py` — `_BackgroundTask` and the bounded decode pools.
-- `components/library_list.py` — theme list widget and its item delegate.
+- `components/library_list.py` — theme list widget and its item delegate, with
+  FolderTree folder rows (non-selectable headings, depth indent) and internal
+  pack drag & drop; external file drops still import.
 - `components/preview.py` — `CheckerboardCanvas` and `CursorPreviewWidget`.
+  Preview tiles are aliased-file groups (`group_cursor_files` in
+  `cursors/xcursor.py`: one tile per role/resolved file), can be dragged into
+  per-theme FolderTree folders, and the panel collapses to a main-cursor strip
+  (`collapsedChanged`; the library sidebar widens while collapsed).
 - `components/dialogs.py` — modal/non-modal dialogs (BLZ guide, missing
   import).
 - `views/` — one module per screen (`header`, `sidebar`, `toast`, `library`,
