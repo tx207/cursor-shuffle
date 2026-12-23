@@ -34,6 +34,7 @@ packaging/
   flatpak/               Flatpak manifest
 data/                    desktop entry, metainfo, icons (bundled at runtime)
 scripts/                 headless UI smoke tests
+site/                    GitHub Pages website; `python site/build.py` writes site/dist
 ```
 
 ### Where new code goes
@@ -53,6 +54,9 @@ scripts/                 headless UI smoke tests
   language is chosen (`core/i18n.py`) and which Xcursor image is shown
   (`decode_xcursor`). After changing `_TRAY_ICON_SVG`, run
   `python scripts/render_agent_icon.py`.
+- Website copy: `site/content.py`, in both languages; layout: `site/template.html`
+  and `site/assets/`. Use only the cursor art rendered by `site/tools/cursors3d/`
+  (`models.py`, `render.mjs`, then `export.py`), never third-party packs. `.github/workflows/pages.yml` deploys it from `main`.
 - Tests: `tests/unit/` if they need no GUI libraries, otherwise
   `tests/integration/` or `tests/ui/`. Keep test file names unique across folders.
 
