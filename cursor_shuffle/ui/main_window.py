@@ -84,7 +84,7 @@ from ..cursors.windows_cursor import (
 from ..core.archive_safe import find_themes, is_archive
 from ..core import agent
 from ..core.i18n import Translator, set_default_language
-from ..platforms.linux import IPC_SERVER_NAME, update_ini_section
+from ..platforms.linux import IPC_SERVER_NAME, readable_shortcut, update_ini_section
 from ..core.randomizer import (
     CANONICAL_ROLES,
     CONFIG_DIR,
@@ -92,6 +92,7 @@ from ..core.randomizer import (
     MIXED_THEME_ID,
     TRIGGER_IDS,
     detect_conflicts,
+    default_settings,
     ensure_pool_initialized,
     get_config_dir,
     get_shuffle_pool,
@@ -99,6 +100,7 @@ from ..core.randomizer import (
     is_generated_theme,
     is_generated_theme_id,
     is_mixed_theme,
+    normalize_schedule_times,
     parse_schedule_times,
     plan_mixed_shuffle,
     record_shuffle_outcome,
@@ -163,6 +165,16 @@ from .workers import (
 
 _LOG = logging.getLogger(__name__)
 
+# Long enough for a held +/- button or a number being typed to count as one change.
+SAVE_DEBOUNCE_MS = 300
+
+# What the Automation tab sets besides the triggers.
+AUTOMATION_SETTINGS = (
+    "interval_minutes", "clicks_per_shuffle", "startup_delay_seconds", "schedule_times",
+    "per_role_random_percent", "per_role_avoid_last", "idle_minutes", "auto_cooldown_seconds",
+    "random_pool_mode", "reset_timer_on_manual", "pinned_roles",
+)
+
 # System-tray glyph ("D"): the tile-less sibling of the app icon. At tray
 # sizes (16-24 px) the app icon's gradient tile turns to mush, so D is a bold
 # white pointer with a single shuffle arrow rising behind its tip, legible on
@@ -199,6 +211,12 @@ class MainWindow(QMainWindow):
         self.settings = dep("load_settings_file")()
         self.i18n = Translator(self.settings.get("language", "auto"))
         set_default_language(self.settings.get("language", "auto"))
+        # Settings apply at once; writing the file waits for a burst of changes to end.
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(SAVE_DEBOUNCE_MS)
+        self._save_timer.timeout.connect(self.save_settings)
+        self._busy_controls: set[QWidget] = set()
         self._resumed = resumed
         if resumed and "clicks" in sanitize_triggers(self.settings.get("shuffle_triggers")):
             # The agent counted mouse clicks while there was no window.
@@ -344,7 +362,7 @@ class MainWindow(QMainWindow):
             self._apply_appearance("system", save=False)
 
     def _on_appearance_selected(self, mode: str) -> None:
-        """Switch appearance immediately from Settings or the header."""
+        """Switch appearance immediately from the header."""
         mode = dep("sanitize_appearance")(mode)
         self._apply_appearance(mode, save=True)
         self._update_appearance_buttons(mode)
@@ -354,19 +372,10 @@ class MainWindow(QMainWindow):
         mode = dep("sanitize_appearance")(
             self.settings.get("appearance", "dark") if mode is None else mode
         )
-        for buttons in (
-            getattr(self, "appearance_buttons", None),
-            getattr(self, "header_appearance_buttons", None),
-        ):
-            if not buttons:
-                continue
-            for value, btn in buttons.items():
-                was_blocked = btn.blockSignals(True)
-                btn.setChecked(value == mode)
-                btn.blockSignals(was_blocked)
-        settings = getattr(getattr(self, "views", None), "settings", None)
-        if settings is not None:
-            settings.refresh_appearance_icons()
+        for value, btn in getattr(self, "header_appearance_buttons", {}).items():
+            was_blocked = btn.blockSignals(True)
+            btn.setChecked(value == mode)
+            btn.blockSignals(was_blocked)
         header = getattr(getattr(self, "views", None), "header", None)
         if header is not None:
             header.refresh_icons()
@@ -445,9 +454,6 @@ class MainWindow(QMainWindow):
             library = getattr(self.views, "library", None)
             if library is not None and hasattr(library, "refresh_icons"):
                 library.refresh_icons()
-            settings = getattr(self.views, "settings", None)
-            if settings is not None:
-                settings.refresh_appearance_icons()
             sidebar = getattr(self.views, "sidebar", None)
             if sidebar is not None:
                 sidebar.refresh_icons()
@@ -563,14 +569,6 @@ class MainWindow(QMainWindow):
             self.views.header.set_page(self.pages.currentIndex())
         if hasattr(self, "_preset_buttons") and 32 in self._preset_buttons:
             self._preset_buttons[32].setToolTip(self.tr_key("size_default_preset", size=32))
-        for name in ("interval", "idle_minutes_spin"):
-            widget = getattr(self, name, None)
-            if widget is not None:
-                widget.setSuffix(self.tr_key("suffix_minutes"))
-        for name in ("startup_delay_spin", "auto_cooldown_spin"):
-            widget = getattr(self, name, None)
-            if widget is not None:
-                widget.setSuffix(self.tr_key("suffix_seconds"))
         # The platform capability is still valid, but the stored status detail
         # was formatted by the previous global translator at startup.
         self.tray_status_msg = self.tr_key(
@@ -629,6 +627,7 @@ class MainWindow(QMainWindow):
         self._tick_countdown()
 
     def save_settings(self) -> None:
+        self._save_timer.stop()
         try:
             dep("save_settings_file")(self.settings)
         except OSError as exc:
@@ -636,6 +635,24 @@ class MainWindow(QMainWindow):
             _LOG.warning("Could not save the settings", exc_info=True)
             if hasattr(getattr(self, "views", None), "toast"):
                 self.show_toast(self.tr_key("settings_save_failed", error=exc), kind="error", timeout_ms=7000)
+
+    def _save_settings_soon(self) -> None:
+        self._save_timer.start()
+
+    def _flush_settings(self) -> None:
+        """Write what is still waiting; for when this process may go away next."""
+        if hasattr(self, "schedule_times_edit") and self.schedule_times_edit.isModified():
+            self._commit_schedule_times()
+        if self._save_timer.isActive():
+            self.save_settings()
+
+    def _change_setting(self, key: str, value) -> bool:
+        """Use ``value`` from now on; returns whether it is a new one."""
+        if self.settings.get(key) == value:
+            return False
+        self.settings[key] = value
+        self._save_settings_soon()
+        return True
 
     # --- Feedback helpers --------------------------------------------------
     def _pulse_button(self, button, kind: str = "success") -> None:
@@ -667,7 +684,7 @@ class MainWindow(QMainWindow):
         return [tid for tid in TRIGGER_IDS if self.trigger_checks[tid].isChecked()]
 
     def _preview_settings(self) -> dict:
-        """Settings-shaped dict reflecting the *unsaved* checkbox states."""
+        """Settings-shaped dict reflecting the checkbox states."""
         cfg = dict(self.settings)
         cfg["shuffle_triggers"] = self._collect_triggers()
         if hasattr(self, "interval"):
@@ -720,9 +737,11 @@ class MainWindow(QMainWindow):
         if hasattr(self, "reset_on_manual_check"):
             self.reset_on_manual_check.setEnabled(on.get("timer", False))
         if hasattr(self, "gnome_shortcut_toggle"):
-            self.gnome_shortcut_toggle.setEnabled(not paused)
+            self.gnome_shortcut_toggle.setEnabled(
+                not paused and self.gnome_shortcut_toggle not in self._busy_controls
+            )
         if hasattr(self, "gnome_accel"):
-            self.gnome_accel.setEnabled(not paused)
+            self.gnome_accel.setEnabled(not paused and self.gnome_accel not in self._busy_controls)
         conflicts = [] if paused else detect_conflicts(self._preview_settings())
         flagged: set[str] = set()
         for entry in conflicts:
@@ -990,6 +1009,7 @@ class MainWindow(QMainWindow):
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
+        self._flush_settings()
         self._stop_toast_animation()
         self._stop_page_fade()
         if hasattr(self, "_button_feedback"):
@@ -1175,7 +1195,6 @@ class MainWindow(QMainWindow):
         self.views.settings = SettingsView(self)
         self.pages.addWidget(self.views.settings.page)
         self.views.auto.public_shortcuts = self.views.settings.public_shortcuts
-        self.views.auto.btn_update_gnome = self.views.settings.btn_update_gnome
         self.views.auto.cli_hint = self.views.settings.cli_hint
 
         self.views.about = AboutView(self)
@@ -1366,28 +1385,67 @@ class MainWindow(QMainWindow):
             dep("QMessageBox").warning(self, APP_NAME, msg)
         self._update_status_indicator()
 
+    def _run_system_change(self, change, done, *controls) -> None:
+        """Run ``change`` (subprocesses) off the GUI thread; ``done`` gets its result.
+
+        ``controls`` stay disabled meanwhile, so changes cannot overtake each other.
+        """
+        self._toggle_sync_revision += 1  # a probe already running has the old state
+        self._busy_controls.update(controls)
+        for control in controls:
+            control.setEnabled(False)
+        task = _BackgroundTask(lambda _progress: change(), self)
+        self._background_tasks.append(task)
+
+        def _finish(result) -> None:
+            if task in self._background_tasks:
+                self._background_tasks.remove(task)
+            self._busy_controls.difference_update(controls)
+            self._toggle_sync_revision += 1
+            if self._quitting:
+                return
+            for control in controls:
+                control.setEnabled(True)
+            done(result)
+            self._on_triggers_changed()
+
+        task.succeeded.connect(_finish)
+        task.failed.connect(lambda message: _finish((False, message)))
+        task.finished.connect(task.deleteLater)
+        task.start()
+
+    def _show_toggle(self, toggle, checked: bool) -> None:
+        self._syncing_toggles = True
+        toggle.setChecked(checked)
+        self._syncing_toggles = False
+
     def _on_gnome_shortcut_toggled(self, checked: bool) -> None:
-        if self._syncing_toggles:
-            return
-        if checked and not dep("supports_global_shortcut")():
-            self._syncing_toggles = True
-            self.gnome_shortcut_toggle.setChecked(False)
-            self._syncing_toggles = False
-            self._warn_shortcut_unsupported()
-            return
-        if checked:
-            accel = self.gnome_accel.text().strip() or "<Primary><Alt>r"
-            self.settings["gnome_shortcut"] = accel
-            self.save_settings()
-            ok, msg = dep("register_gnome_custom_shortcut")(accel)
-        else:
-            ok, msg = dep("unregister_gnome_custom_shortcut")()
-        self.statusBar().showMessage(msg, 4500)
-        if not ok:
-            self._syncing_toggles = True
-            self.gnome_shortcut_toggle.setChecked(not checked)
-            self._syncing_toggles = False
-            dep("QMessageBox").warning(self, APP_NAME, msg)
+        if not self._syncing_toggles:
+            self._change_global_shortcut(checked, lambda: self._show_toggle(self.gnome_shortcut_toggle, not checked))
+
+    def _change_global_shortcut(self, enable: bool, undo) -> None:
+        """Register the shortcut from the settings with the desktop, or remove it."""
+        accel = self.settings.get("gnome_shortcut") or "<Primary><Alt>r"
+        supported = dep("supports_global_shortcut")
+        register, unregister = dep("register_gnome_custom_shortcut"), dep("unregister_gnome_custom_shortcut")
+
+        def change():
+            if not enable:
+                return unregister()
+            return register(accel) if supported() else None
+
+        def done(result) -> None:
+            if result is None:
+                undo()
+                self._warn_shortcut_unsupported()
+                return
+            ok, message = result
+            self.statusBar().showMessage(message, 4500)
+            if not ok:
+                undo()
+                dep("QMessageBox").warning(self, APP_NAME, message)
+
+        self._run_system_change(change, done, self.gnome_shortcut_toggle, self.gnome_accel)
 
     def _warn_shortcut_unsupported(self) -> None:
         command = dep("build_cli_command")("--random")
@@ -1395,32 +1453,36 @@ class MainWindow(QMainWindow):
             self, APP_NAME, self.tr_key("gnome_shortcut_unsupported", cmd=command)
         )
 
-    def _on_update_gnome_accel(self) -> None:
-        if not dep("supports_global_shortcut")():
-            self._warn_shortcut_unsupported()
+    def _on_gnome_accel_captured(self, accel: str) -> None:
+        previous = self.settings.get("gnome_shortcut") or "<Primary><Alt>r"
+        self.gnome_accel.set_shortcut(accel)
+        if readable_shortcut(previous).lower() == accel.lower():
             return
-        accel = self.gnome_accel.text().strip() or "<Primary><Alt>r"
-        self.settings["gnome_shortcut"] = accel
-        self.save_settings()
-        ok, msg = dep("register_gnome_custom_shortcut")(accel)
-        if ok:
-            self._syncing_toggles = True
-            self.gnome_shortcut_toggle.setChecked(True)
-            self._syncing_toggles = False
-            dep("QMessageBox").information(self, APP_NAME, msg)
-        else:
-            dep("QMessageBox").warning(self, APP_NAME, msg)
+        self._change_setting("gnome_shortcut", accel)
+
+        def undo() -> None:
+            self._change_setting("gnome_shortcut", previous)
+            self.gnome_accel.set_shortcut(readable_shortcut(previous))
+
+        if self.gnome_shortcut_toggle.isChecked():
+            self._change_global_shortcut(True, undo)
+
+    def _on_hotkey_rejected(self, accel: str) -> None:
+        self.show_toast(self.tr_key("hotkey_takes_typing", accel=accel), kind="error")
 
     def _on_flatpak_override_toggled(self, checked: bool) -> None:
         if self._syncing_toggles:
             return
-        ok, msg = dep("set_flatpak_cursor_override")(checked)
-        self.statusBar().showMessage(msg, 4500)
-        if not ok:
-            self._syncing_toggles = True
-            self.flatpak_override_toggle.setChecked(not checked)
-            self._syncing_toggles = False
-            dep("QMessageBox").warning(self, APP_NAME, msg)
+        override = dep("set_flatpak_cursor_override")
+
+        def done(result) -> None:
+            ok, message = result
+            self.statusBar().showMessage(message, 4500)
+            if not ok:
+                self._show_toggle(self.flatpak_override_toggle, not checked)
+                dep("QMessageBox").warning(self, APP_NAME, message)
+
+        self._run_system_change(lambda: override(checked), done, self.flatpak_override_toggle)
 
     def _on_toggle_desktop_launcher(self) -> None:
         currently = dep("is_desktop_launcher_installed")()
@@ -2137,6 +2199,7 @@ class MainWindow(QMainWindow):
         self._restore_desktop_cursor_preview()
         if self._desktop_preview_snapshot is not None:
             return  # restoring failed; only this window still knows the old theme
+        self._flush_settings()  # the agent reads the file
         agent.write_tray_themes(self.themes)
         next_ts = self._next_random_ts if self.timer.isActive() else 0.0
         # A second launch must not be answered by a window that is about to exit.
@@ -2187,6 +2250,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(100, self._quit_application)
             return
         self._quitting = True
+        self._flush_settings()
         self._cancel_background_tasks()
         self._shutdown_preview_workers()
         if self.tray:
@@ -2194,6 +2258,7 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
     def closeEvent(self, event) -> None:
+        self._flush_settings()
         if self._quitting:
             self._cancel_background_tasks()
             self._shutdown_preview_workers()
@@ -3363,95 +3428,101 @@ class MainWindow(QMainWindow):
         self._update_status_indicator()
         self._tick_countdown()
 
-    def save_preferences(self) -> None:
-        old_lang = self.settings.get("language", "auto")
-        old_effective_lang = self.i18n.lang
-        new_lang = self.lang_combo.currentData()
-        problems = []
-        new_hotkey = self.hotkey.text().strip() or "Ctrl+Alt+R"
-        if not QKeySequence(new_hotkey).toString():
-            # Qt takes any text, but a key it does not know never does anything.
-            problems.append(self.tr_key("hotkey_invalid", accel=new_hotkey))
-            new_hotkey = self.settings["hotkey"]
-        times = [part.strip() for part in self.schedule_times_edit.text().split(",") if part.strip()]
-        wrong_times = [part for part in times if not parse_schedule_times(part)]
-        if wrong_times:
-            problems.append(self.tr_key("schedule_invalid", times=", ".join(wrong_times)))
-        new_times = ",".join(part for part in times if part not in wrong_times) or "08:00,12:00,18:00"
-        new_accel = self.gnome_accel.text().strip() or "<Primary><Alt>r"
-        for field, text in (
-            (self.hotkey, new_hotkey), (self.schedule_times_edit, new_times), (self.gnome_accel, new_accel),
-        ):
-            field.setText(text)
-        new_triggers = self._collect_triggers()
-        triggers_changed = new_triggers != sanitize_triggers(
-            self.settings.get("shuffle_triggers")
-        )
-        self.settings.update(
-            {
-                "shuffle_triggers": new_triggers,
-                "random_enabled": "timer" in new_triggers,
-                "random_on_start": "startup" in new_triggers,
-                "interval_minutes": self.interval.value(),
-                "clicks_per_shuffle": self.clicks_per_shuffle.value(),
-                "schedule_times": new_times,
-                "idle_minutes": self.idle_minutes_spin.value(),
-                "startup_delay_seconds": self.startup_delay_spin.value(),
-                "per_role_random_percent": self.per_role_percent_spin.value(),
-                "per_role_avoid_last": self.per_role_avoid_check.isChecked(),
-                "auto_cooldown_seconds": self.auto_cooldown_spin.value(),
-                "random_pool_mode": self.pool_mode_combo.currentData(),
-                "reset_timer_on_manual": self.reset_on_manual_check.isChecked(),
-                "close_behavior": self.close_behavior_combo.currentData(),
-                "hotkey": new_hotkey,
-                "gnome_shortcut": new_accel,
-                "size": self.size.value(),
-                "language": new_lang,
-                "appearance": dep("sanitize_appearance")(
-                    self.settings.get("appearance", "dark")
-                ),
-            }
-        )
-        if triggers_changed:
+    # --- Preferences: every control applies as soon as it changes -------------
+    def _on_trigger_toggled(self) -> None:
+        before = sanitize_triggers(self.settings.get("shuffle_triggers"))
+        wanted = self._collect_triggers()
+        if wanted != before:
+            store_triggers(self.settings, wanted)
             self.settings["shuffle_click_counter"] = 0
-        self.save_settings()
-        set_default_language(new_lang)
-        self.i18n.set_language(new_lang)
-        language_changed = new_lang != old_lang or self.i18n.lang != old_effective_lang
-        self.random_btn.setText(f"{self.tr_key('btn_random_now')} ({new_hotkey})")
+            self._save_settings_soon()
+            if ("timer" in wanted) != ("timer" in before):
+                self._arm_timer()
+        self._tick_countdown()
 
-        if self._default_mode:
-            self._set_default_mode(True)
-        else:
-            self._arm_timer()
+    def _on_interval_changed(self) -> None:
+        self._arm_timer()
+        self._tick_countdown()
 
-        try:
-            self.shortcut.setKey(QKeySequence(self.settings["hotkey"]))
-        except Exception:
-            pass
+    def _on_pool_mode_changed(self) -> None:
+        self._change_setting("random_pool_mode", self.pool_mode_combo.currentData())
+        self._update_status_indicator()
 
-        if language_changed:
-            self._retranslate_ui()
-        else:
-            self._update_status_indicator()
-            self._tick_countdown()
-            self._on_triggers_changed()
+    def _on_schedule_times_typed(self, text: str) -> None:
+        """Take over complete times while typing; the rest waits for the field to be left."""
+        parts = [part for part in text.replace(" ", "").split(",") if part]
+        if parts and all(parse_schedule_times(part) for part in parts):
+            self._change_setting("schedule_times", normalize_schedule_times(text)[0])
 
-        msg = self.tr_key("msg_saved_body")
-        if language_changed:
-            msg += "\n" + self.tr_key("msg_language_applied")
-        pages = getattr(self, "pages", None)
-        save_button = (
-            getattr(self, "automation_save_btn", None)
-            if pages is not None and pages.currentIndex() == PAGE_AUTOMATION
-            else getattr(self, "save_btn", None)
-        )
-        if problems:
-            self._pulse_button(save_button, "error")
-            self.show_toast("\n".join([*problems, msg]), kind="error", timeout_ms=9000)
+    def _commit_schedule_times(self) -> None:
+        field = self.schedule_times_edit
+        if not field.isModified():
             return
-        self._pulse_button(save_button, "success")
-        self.show_toast(f"{self.tr_key('msg_saved_title')}: {msg}", kind="success")
+        times, wrong = normalize_schedule_times(field.text())
+        if times or not wrong:
+            self._change_setting("schedule_times", times or default_settings()["schedule_times"])
+        self._show_schedule_times()
+        if wrong:
+            self.show_toast(self.tr_key("schedule_invalid", times=", ".join(wrong)), kind="error", timeout_ms=9000)
+
+    def _show_schedule_times(self) -> None:
+        times, _wrong = normalize_schedule_times(str(self.settings.get("schedule_times", "")))
+        self.schedule_times_edit.setText(times.replace(",", ", "))
+
+    def _on_hotkey_captured(self, hotkey: str) -> None:
+        self._change_setting("hotkey", hotkey)
+        self._use_hotkey()
+        self._update_status_indicator()
+
+    def _use_hotkey(self) -> None:
+        hotkey = self.settings.get("hotkey", "Ctrl+Alt+R")
+        self.hotkey.set_shortcut(hotkey)
+        self.shortcut.setKey(QKeySequence(hotkey))
+        self.random_btn.setText(f"{self.tr_key('btn_random_now')} ({hotkey})")
+
+    def _on_language_selected(self) -> None:
+        language = self.lang_combo.currentData()
+        if not self._change_setting("language", language):
+            return
+        before = self.i18n.lang
+        set_default_language(language)
+        self.i18n.set_language(language)
+        if self.i18n.lang != before:
+            self._retranslate_ui()
+            self.show_toast(self.tr_key("msg_language_applied"), kind="success", timeout_ms=2200)
+
+    def restore_default_settings(self) -> None:
+        """Put the settings of the tab in view back to their defaults."""
+        automation = self.pages.currentIndex() == PAGE_AUTOMATION
+        box = dep("QMessageBox")
+        answer = box.question(
+            self,
+            self.tr_key("btn_default_settings"),
+            self.tr_key("default_settings_confirm_automation" if automation else "default_settings_confirm_settings"),
+            box.StandardButton.Yes | box.StandardButton.No,
+            box.StandardButton.No,
+        )
+        if answer != box.StandardButton.Yes:
+            return
+        defaults = default_settings()
+        if automation:
+            pinned_base = self.settings.get("custom_cursor_base_id") if self._pinned_pack_in_use() else ""
+            store_triggers(self.settings, defaults["shuffle_triggers"])
+            self.settings.update({key: defaults[key] for key in AUTOMATION_SETTINGS})
+            self.settings["shuffle_click_counter"] = 0
+            self._show_automation_settings()
+            self._rebuild_pin_combos()
+            self._save_settings_soon()
+            self._arm_timer()
+            self._tick_countdown()
+            if pinned_base and not self._default_mode:
+                self._apply_by_id(pinned_base, show_dialog=False)
+        else:
+            self._on_hotkey_captured(defaults["hotkey"])
+            self._on_gnome_accel_captured(readable_shortcut(defaults["gnome_shortcut"]))
+            for combo, key in ((self.close_behavior_combo, "close_behavior"), (self.lang_combo, "language")):
+                combo.setCurrentIndex(combo.findData(defaults[key]))
+        self.show_toast(self.tr_key("toast_default_settings"), kind="success")
 
     # --- Drag & drop import ----------------------------------------------------
     def _on_files_dropped(self, paths: list) -> None:
@@ -3917,81 +3988,54 @@ class MainWindow(QMainWindow):
             on_failed=_failed,
         )
 
+    def _show_automation_settings(self) -> None:
+        """Bring the controls of the Automation tab in line with the settings."""
+        # First, so that the handlers of the other controls see the right triggers.
+        active_triggers = set(sanitize_triggers(self.settings.get("shuffle_triggers")))
+        for tid, chk in self.trigger_checks.items():
+            chk.blockSignals(True)
+            chk.setChecked(tid in active_triggers)
+            chk.blockSignals(False)
+        for spin, key in (
+            (self.interval, "interval_minutes"),
+            (self.clicks_per_shuffle, "clicks_per_shuffle"),
+            (self.idle_minutes_spin, "idle_minutes"),
+            (self.startup_delay_spin, "startup_delay_seconds"),
+            (self.per_role_percent_spin, "per_role_random_percent"),
+            (self.auto_cooldown_spin, "auto_cooldown_seconds"),
+        ):
+            spin.setValue(int(self.settings.get(key, default_settings()[key])))
+        self._show_schedule_times()
+        self.per_role_avoid_check.setChecked(bool(self.settings.get("per_role_avoid_last", True)))
+        self.reset_on_manual_check.setChecked(bool(self.settings.get("reset_timer_on_manual", True)))
+        idx = self.pool_mode_combo.findData(self.settings.get("random_pool_mode", "selected"))
+        if idx >= 0:
+            self.pool_mode_combo.setCurrentIndex(idx)
+
     def _apply_restored_settings_to_ui(self) -> None:
         """Push restored settings into widgets that were built once at startup."""
         if hasattr(self, "size"):
             self.size.setValue(max(16, min(64, int(self.settings.get("size", 24) or 24))))
         if hasattr(self, "instant_size_chk"):
             self.instant_size_chk.setChecked(bool(self.settings.get("instant_size_apply", True)))
-        if hasattr(self, "interval"):
-            self.interval.setValue(max(1, int(self.settings.get("interval_minutes", 30) or 30)))
-        if hasattr(self, "clicks_per_shuffle"):
-            self.clicks_per_shuffle.setValue(
-                max(1, int(self.settings.get("clicks_per_shuffle", 5) or 5))
-            )
-        if hasattr(self, "schedule_times_edit"):
-            self.schedule_times_edit.setText(
-                str(self.settings.get("schedule_times", "08:00,12:00,18:00"))
-            )
-        if hasattr(self, "idle_minutes_spin"):
-            self.idle_minutes_spin.setValue(max(1, int(self.settings.get("idle_minutes", 5) or 5)))
-        if hasattr(self, "startup_delay_spin"):
-            self.startup_delay_spin.setValue(
-                max(0, min(60, int(self.settings.get("startup_delay_seconds", 1) or 0)))
-            )
-        if hasattr(self, "per_role_percent_spin"):
-            self.per_role_percent_spin.setValue(
-                max(10, min(100, int(self.settings.get("per_role_random_percent", 100) or 100)))
-            )
-        if hasattr(self, "per_role_avoid_check"):
-            self.per_role_avoid_check.setChecked(
-                bool(self.settings.get("per_role_avoid_last", True))
-            )
-        if hasattr(self, "auto_cooldown_spin"):
-            self.auto_cooldown_spin.setValue(
-                max(0, min(600, int(self.settings.get("auto_cooldown_seconds", 20) or 0)))
-            )
-        if hasattr(self, "pool_mode_combo"):
-            idx = self.pool_mode_combo.findData(self.settings.get("random_pool_mode", "selected"))
-            if idx >= 0:
-                self.pool_mode_combo.setCurrentIndex(idx)
-        if hasattr(self, "reset_on_manual_check"):
-            self.reset_on_manual_check.setChecked(
-                bool(self.settings.get("reset_timer_on_manual", True))
-            )
+        self._show_automation_settings()
         if hasattr(self, "close_behavior_combo"):
             idx = self.close_behavior_combo.findData(
                 self.settings.get("close_behavior", "auto")
             )
             if idx >= 0:
                 self.close_behavior_combo.setCurrentIndex(idx)
-        if hasattr(self, "hotkey"):
-            hotkey_val = self.settings.get("hotkey", "Ctrl+Alt+R")
-            self.hotkey.setText(hotkey_val)
-            try:
-                self.shortcut.setKey(QKeySequence(hotkey_val))
-            except Exception:
-                pass
-            if hasattr(self, "random_btn"):
-                self.random_btn.setText(f"{self.tr_key('btn_random_now')} ({hotkey_val})")
-        if hasattr(self, "gnome_accel"):
-            self.gnome_accel.setText(self.settings.get("gnome_shortcut", "<Primary><Alt>r"))
+        self._use_hotkey()
+        self.gnome_accel.set_shortcut(readable_shortcut(self.settings.get("gnome_shortcut", "<Primary><Alt>r")))
         if hasattr(self, "lang_combo"):
             idx = self.lang_combo.findData(self.settings.get("language", "auto"))
             if idx >= 0:
                 self.lang_combo.setCurrentIndex(idx)
                 set_default_language(self.settings.get("language", "auto"))
                 self.i18n.set_language(self.settings.get("language", "auto"))
-        if hasattr(self, "appearance_buttons"):
-            appearance = dep("sanitize_appearance")(self.settings.get("appearance", "dark"))
-            self._apply_appearance(appearance, save=False)
-            self._update_appearance_buttons(appearance)
-        if hasattr(self, "trigger_checks"):
-            active_triggers = set(sanitize_triggers(self.settings.get("shuffle_triggers")))
-            for tid, chk in self.trigger_checks.items():
-                chk.blockSignals(True)
-                chk.setChecked(tid in active_triggers)
-                chk.blockSignals(False)
+        appearance = dep("sanitize_appearance")(self.settings.get("appearance", "dark"))
+        self._apply_appearance(appearance, save=False)
+        self._update_appearance_buttons(appearance)
         if hasattr(self, "preview") and hasattr(self.preview, "inherit_toggle"):
             self.preview.inherit_toggle.blockSignals(True)
             self.preview.inherit_toggle.setChecked(

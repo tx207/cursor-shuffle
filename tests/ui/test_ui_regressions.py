@@ -142,7 +142,7 @@ class UiRegressionTests(unittest.TestCase):
             window.deleteLater()
 
     def test_appearance_switch_applies_light_and_persists(self) -> None:
-        """Automation ▸ Appearance switches the sheet, icons and setting live."""
+        """The header group switches the sheet, icons and setting live."""
         from cursor_shuffle.ui import (
             CORPORATE_STYLESHEET,
             DARK_STYLESHEET,
@@ -163,7 +163,6 @@ class UiRegressionTests(unittest.TestCase):
             window = MainWindow(start_hidden=True)
             try:
                 self.assertEqual(tokens.active_mode(), "dark")
-                self.assertTrue(window.appearance_buttons["dark"].isChecked())
                 self.assertEqual(self.app.styleSheet(), DARK_STYLESHEET)
                 # The header icon group mirrors the active mode.
                 self.assertTrue(window.header_appearance_buttons["dark"].isChecked())
@@ -174,16 +173,14 @@ class UiRegressionTests(unittest.TestCase):
 
                 with patch.object(window, "show_toast") as toast:
                     QTest.mouseClick(
-                        window.appearance_buttons["light"], Qt.MouseButton.LeftButton
+                        window.header_appearance_buttons["light"], Qt.MouseButton.LeftButton
                     )
                 self.app.processEvents()
                 self.assertEqual(window.settings["appearance"], "light")
                 self.assertEqual(tokens.active_mode(), "light")
                 self.assertEqual(self.app.styleSheet(), LIGHT_STYLESHEET)
-                self.assertTrue(window.appearance_buttons["light"].isChecked())
-                self.assertFalse(window.appearance_buttons["dark"].isChecked())
-                # …and the header group follows the Automation switch.
                 self.assertTrue(window.header_appearance_buttons["light"].isChecked())
+                self.assertFalse(window.header_appearance_buttons["dark"].isChecked())
                 save_file.assert_called()
                 self.assertIn("appearance", toast.call_args.args[0].lower())
 
@@ -211,21 +208,15 @@ class UiRegressionTests(unittest.TestCase):
                 # Corporate Clean applies its own sheet and spec palette.
                 with patch.object(window, "show_toast"):
                     QTest.mouseClick(
-                        window.appearance_buttons["corporate"], Qt.MouseButton.LeftButton
+                        window.header_appearance_buttons["corporate"], Qt.MouseButton.LeftButton
                     )
                 self.app.processEvents()
                 self.assertEqual(window.settings["appearance"], "corporate")
                 self.assertEqual(tokens.active_mode(), "corporate")
                 self.assertEqual(self.app.styleSheet(), CORPORATE_STYLESHEET)
-                self.assertTrue(window.appearance_buttons["corporate"].isChecked())
-                self.assertFalse(window.appearance_buttons["light"].isChecked())
                 self.assertTrue(window.header_appearance_buttons["corporate"].isChecked())
+                self.assertFalse(window.header_appearance_buttons["light"].isChecked())
 
-                # The selected control survives a normal preferences save, and
-                # switching from the header group applies + syncs everywhere.
-                with patch.object(window, "show_toast"):
-                    window.save_preferences()
-                self.assertEqual(window.settings["appearance"], "corporate")
                 with patch.object(window, "show_toast"):
                     QTest.mouseClick(
                         window.header_appearance_buttons["retro"], Qt.MouseButton.LeftButton
@@ -234,7 +225,6 @@ class UiRegressionTests(unittest.TestCase):
                 self.assertEqual(window.settings["appearance"], "retro")
                 self.assertEqual(self.app.styleSheet(), RETRO_STYLESHEET)
                 self.assertEqual(tokens.active_mode(), "retro")
-                self.assertTrue(window.appearance_buttons["retro"].isChecked())
                 self.assertTrue(window.header_appearance_buttons["retro"].isChecked())
                 with patch.object(window, "show_toast"):
                     QTest.mouseClick(
@@ -277,21 +267,19 @@ class UiRegressionTests(unittest.TestCase):
             window = MainWindow(start_hidden=True)
             try:
                 window.lang_combo.setCurrentIndex(window.lang_combo.findData("vi"))
-                with patch.object(window, "show_toast"):
-                    window.save_preferences()
-                self.assertEqual(window.appearance_buttons["dark"].text(), "Tối")
-                self.assertEqual(window.appearance_buttons["light"].text(), "Sáng")
-                self.assertEqual(window.appearance_buttons["corporate"].text(), "Doanh nghiệp")
-                self.assertEqual(window.appearance_buttons["retro"].text(), "Cổ điển")
-                self.assertEqual(window.appearance_buttons["system"].text(), "Theo hệ thống")
-                self.assertIn("giao diện", window.appearance_buttons["light"].toolTip().lower())
+                self.assertEqual(window.header_appearance_buttons["dark"].accessibleName(), "Tối")
+                self.assertEqual(window.header_appearance_buttons["light"].accessibleName(), "Sáng")
+                self.assertEqual(window.header_appearance_buttons["corporate"].accessibleName(), "Doanh nghiệp")
+                self.assertEqual(window.header_appearance_buttons["retro"].accessibleName(), "Cổ điển")
+                self.assertEqual(window.header_appearance_buttons["system"].accessibleName(), "Theo hệ thống")
+                self.assertIn("giao diện", window.header_appearance_buttons["light"].toolTip().lower())
 
                 # A restored backup setting switches the live appearance too.
                 window.settings["appearance"] = "light"
                 window._apply_restored_settings_to_ui()
                 self.assertEqual(tokens.active_mode(), "light")
                 self.assertEqual(self.app.styleSheet(), LIGHT_STYLESHEET)
-                self.assertTrue(window.appearance_buttons["light"].isChecked())
+                self.assertTrue(window.header_appearance_buttons["light"].isChecked())
             finally:
                 self.app.setStyleSheet(DARK_STYLESHEET)
                 with patch.object(window, "show_toast"):
@@ -533,8 +521,7 @@ class UiRegressionTests(unittest.TestCase):
             self.assertEqual(title.text(), title.text().upper())
             self.assertNotEqual(title.text(), window.tr_key("grp_shuffle"))
             self.assertEqual(title.font().letterSpacing(), 2.0)
-            self.assertTrue(window.appearance_buttons["retro"].isChecked())
-            # The header icon group also reflects the saved mode at startup.
+            # The header icon group reflects the saved mode at startup.
             self.assertTrue(window.header_appearance_buttons["retro"].isChecked())
             self.assertFalse(window.header_appearance_buttons["dark"].isChecked())
         finally:
@@ -814,7 +801,6 @@ class UiRegressionTests(unittest.TestCase):
                     window.view_tab_buttons[PAGE_LIBRARY].click()
                     with patch.object(window, "show_toast"):
                         window._on_appearance_selected(mode)
-                    self.assertTrue(window.appearance_buttons[mode].isChecked())
                     self.assertTrue(window.header_appearance_buttons[mode].isChecked())
                     palette = tokens.palette()
                     expected = QColor(palette.accent_fg)
@@ -858,30 +844,36 @@ class UiRegressionTests(unittest.TestCase):
         finally:
             self._close_appearance_window(window)
 
-    def test_appearance_card_leads_settings_page(self) -> None:
-        """Appearance leads Settings; scheduler controls remain on Automation."""
-        from cursor_shuffle.ui import DARK_STYLESHEET
+    def test_header_holds_the_theme_switch_and_the_default_settings_button(self) -> None:
+        from cursor_shuffle.ui.views.sidebar import PAGE_AUTOMATION, PAGE_LIBRARY, PAGE_SETTINGS
 
-        self.app.setStyleSheet(DARK_STYLESHEET)
         window = self._make_appearance_window()
         try:
-            column = window.views.settings.column
-            selector_card = window.appearance_selector.parentWidget()
-            self.assertIsNotNone(selector_card)
-            self.assertLess(
-                column.indexOf(selector_card),
-                column.indexOf(window.views.settings.public_shortcuts.parentWidget()),
-            )
+            header = window.views.header
+            window.settings["active_theme"] = window.current_id = "a-very-long-theme-name-" * 6
+            window._update_status_indicator()
+            window.show()
+            window.resize(900, 620)
+            for page in (PAGE_AUTOMATION, PAGE_SETTINGS):
+                window._on_view_switched(page)
+                self.app.processEvents()
+                self.assertEqual(window.width(), 900)
+                row = [
+                    header.appearance_selector, header.title_lbl, header.active_badge,
+                    window.header_random_btn, header.default_settings_btn,
+                ]
+                for left, right in zip(row, row[1:]):
+                    self.assertLess(left.geometry().right(), right.x())
+                self.assertLess(row[-1].geometry().right(), header.width())
+            window._on_view_switched(PAGE_LIBRARY)
+            self.assertFalse(header.default_settings_btn.isVisible())
+            # Nothing is left to switch or to save on the pages themselves.
+            for page in (window.views.settings.page, window.views.auto.page):
+                self.assertFalse(page.findChildren(QPushButton, "segBtn"))
+                self.assertFalse(page.findChildren(QPushButton, "primaryBtn"))
             self.assertTrue(window.views.auto.page.isAncestorOf(window.trigger_checks["timer"]))
-            self.assertTrue(window.views.settings.page.isAncestorOf(window.appearance_selector))
             self.assertIs(window.views.auto.public_shortcuts, window.views.settings.public_shortcuts)
-            self.assertIs(window.views.auto.btn_update_gnome, window.views.settings.btn_update_gnome)
             self.assertIs(window.views.auto.cli_hint, window.views.settings.cli_hint)
-            self.assertEqual(
-                set(window.appearance_buttons),
-                {"dark", "light", "corporate", "retro", "system"},
-            )
-            self.assertEqual(window.appearance_buttons["retro"].text(), "Retro")
         finally:
             self._close_appearance_window(window)
 
@@ -1118,32 +1110,7 @@ class UiRegressionTests(unittest.TestCase):
         finally:
             canvas.deleteLater()
 
-    def test_language_selection_waits_for_save(self) -> None:
-        from cursor_shuffle.core.i18n import get_translator, set_default_language
-        from cursor_shuffle.core.randomizer import default_settings
-
-        settings = default_settings()
-        settings.update({"language": "en", "random_included_initialized": True})
-        with (
-            patch("cursor_shuffle.ui.load_settings_file", return_value=settings),
-            patch("cursor_shuffle.ui.save_settings_file") as save_file,
-            patch.object(MainWindow, "refresh"),
-        ):
-            window = MainWindow(start_hidden=True)
-            try:
-                window.lang_combo.setCurrentIndex(window.lang_combo.findData("vi"))
-                self.assertEqual(window.lang_combo.currentData(), "vi")
-                self.assertEqual(window.settings["language"], "en")
-                self.assertEqual(window.i18n.lang, "en")
-                self.assertEqual(get_translator().lang, "en")
-                save_file.assert_not_called()
-            finally:
-                window._quitting = True
-                window.close()
-                window.deleteLater()
-                set_default_language("auto")
-
-    def test_save_language_retranslates_existing_ui_and_restore_updates_translator(self) -> None:
+    def test_language_choice_retranslates_existing_ui_and_restore_updates_translator(self) -> None:
         from cursor_shuffle.core.i18n import get_translator, set_default_language
         from cursor_shuffle.core.randomizer import default_settings, load_settings_file, save_settings_file
 
@@ -1167,22 +1134,21 @@ class UiRegressionTests(unittest.TestCase):
                         self.assertIsInstance(spin, SettingsSpinBox)
 
                     central_widget = window.centralWidget()
-                    save_button = window.save_btn
+                    default_button = window.views.header.default_settings_btn
                     self.assertEqual(window.view_tab_buttons[0].text(), "Library")
-                    self.assertEqual(window.save_btn.text(), "Save Settings")
+                    self.assertEqual(default_button.text(), "Default settings")
                     self.assertEqual(window.preview.title_lbl.text(), "Preview")
                     self.assertEqual(window.search.placeholderText(), "Search themes...")
 
-                    window.lang_combo.setCurrentIndex(window.lang_combo.findData("vi"))
                     with patch.object(window, "show_toast") as toast:
-                        window.save_preferences()
+                        window.lang_combo.setCurrentIndex(window.lang_combo.findData("vi"))
+                    window._flush_settings()
                     self.assertEqual(load_settings_file(config)["language"], "vi")
                     self.assertEqual(window.settings["language"], "vi")
                     self.assertEqual(window.lang_combo.currentData(), "vi")
                     self.assertEqual(window.i18n.lang, "vi")
                     self.assertEqual(get_translator().lang, "vi")
                     self.assertEqual(window.centralWidget(), central_widget)
-                    self.assertIs(window.save_btn, save_button)
 
                     self.assertEqual(window.view_tab_buttons[0].text(), "Thư viện")
                     self.assertEqual(window.view_tab_buttons[1].text(), "Tự động")
@@ -1190,7 +1156,7 @@ class UiRegressionTests(unittest.TestCase):
                     self.assertEqual(window.view_tab_buttons[3].text(), "Editor")
                     self.assertEqual(window.view_tab_buttons[4].text(), "Cài đặt")
                     self.assertEqual(window.view_tab_buttons[5].text(), "Thông tin")
-                    self.assertEqual(window.save_btn.text(), "Lưu thiết lập")
+                    self.assertEqual(default_button.text(), "Cài đặt mặc định")
                     self.assertEqual(window.default_cursor_btn.text(), "Mặc định hệ thống")
                     self.assertEqual(window.preview.title_lbl.text(), "Xem trước")
                     if not window.themes:
@@ -1200,22 +1166,16 @@ class UiRegressionTests(unittest.TestCase):
                     self.assertEqual(window.close_behavior_combo.itemText(0), "Tự động (khay nếu có, nếu không thu nhỏ)")
                     self.assertEqual(window.pool_mode_combo.itemText(0), "Theme đã tick")
                     self.assertEqual(window.pin_combos["default"].itemText(0), "— Không ghim —")
-                    self.assertEqual(window.interval.suffix(), " phút")
+                    self.assertEqual(window.interval.suffix(), "")
                     self.assertIn("Nền tảng:", window.status_right_lbl.text())
-                    self.assertIn("Lưu thiết lập", window.save_btn.text())
                     self.assertEqual(Translator(load_settings_file(config)["language"]).lang, "vi")
-                    self.assertEqual(toast.call_args.args[0].split(":", 1)[0], "Đã lưu")
-
-                    # A second save without changing language remains successful.
-                    with patch.object(window, "show_toast") as toast:
-                        window.save_preferences()
-                        toast.assert_called_once()
+                    self.assertEqual(toast.call_args.args[0], "Đã áp dụng ngôn ngữ giao diện.")
 
                     window.settings["language"] = "en"
                     window._apply_restored_settings_to_ui()
                     self.assertEqual(window.i18n.lang, "en")
                     self.assertEqual(get_translator().lang, "en")
-                    self.assertEqual(window.save_btn.text(), "Save Settings")
+                    self.assertEqual(default_button.text(), "Default settings")
                 finally:
                     window._quitting = True
                     window.close()

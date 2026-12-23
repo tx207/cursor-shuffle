@@ -19,10 +19,10 @@ try:  # pragma: no cover - environment probe
 except ImportError as qt_error:  # pragma: no cover
     pytest.skip(f"Qt GUI stack unavailable: {qt_error}", allow_module_level=True)
 
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QAction
+from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtGui import QAction, QFocusEvent, QKeyEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QComboBox, QMenu, QWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QMenu, QMessageBox, QSpinBox, QWidget
 
 import cursor_shuffle.ui
 from cursor_shuffle.core.i18n import Translator
@@ -33,6 +33,8 @@ from cursor_shuffle.cursors.xcursor import load_theme_info
 from cursor_shuffle.platforms.linux import GlobalMouseClickListener
 from cursor_shuffle.ui import MainWindow
 from cursor_shuffle.ui.components.library_list import ROLE_ACTIVE, ROLE_ID
+from cursor_shuffle.ui.main_window import AUTOMATION_SETTINGS, SAVE_DEBOUNCE_MS
+from cursor_shuffle.ui.views.sidebar import PAGE_AUTOMATION, PAGE_SETTINGS
 
 MIXED_ID = "CursorShuffleMixed-test"
 _LISTENER_START, _LISTENER_STOP = GlobalMouseClickListener.start, GlobalMouseClickListener.stop
@@ -322,7 +324,6 @@ class LanguageTests(_WindowTestCase):
     def test_switching_the_language_leaves_nothing_behind(self) -> None:
         window = self.window
         window.lang_combo.setCurrentIndex(window.lang_combo.findData("vi"))
-        window.save_preferences()
         switched = self._texts(window)
         self._close()
         self.settings.update(language="vi", active_theme="A")
@@ -379,25 +380,174 @@ class MouseClickTests(_WindowTestCase):
 
 
 class PreferencesTests(_WindowTestCase):
-    def test_values_that_would_never_work_are_pointed_out(self) -> None:
-        window = self.window
-        window.hotkey.setText("F6")
-        window.schedule_times_edit.setText(" 7:30 , 18:00")
-        window.save_preferences()
-        self.assertEqual(self.toast.call_args.kwargs["kind"], "success")
-        self.assertEqual((self.settings["hotkey"], self.settings["schedule_times"]), ("F6", "7:30,18:00"))
+    def setUp(self) -> None:
+        super().setUp()
+        self._patch_ui("supports_global_shortcut", return_value=True)
+        self.register = self._patch_ui("register_gnome_custom_shortcut", return_value=(True, "ok"))
+        self.window._flush_settings()
+        self.saves.clear()
 
-        window.hotkey.setText("Ctr+R")
-        window.schedule_times_edit.setText("7:30,25:00,noon")
-        window.save_preferences()
-        message = self.toast.call_args.args[0]
-        for wrong in ("Ctr+R", "25:00, noon"):
-            self.assertIn(wrong, message)
+    def _press(self, field, key, modifiers=Qt.KeyboardModifier.NoModifier) -> None:
+        field.setFocus(Qt.FocusReason.MouseFocusReason)
+        QApplication.sendEvent(field, QFocusEvent(QEvent.Type.FocusIn, Qt.FocusReason.MouseFocusReason))
+        self.assertTrue(field.is_listening())
+        QTest.keyClick(field, key, modifiers)
+
+    def test_changes_apply_at_once_and_are_written_once(self) -> None:
+        window = self.window
+        window.trigger_checks["timer"].setChecked(True)
+        for value in range(31, 46):
+            window.interval.setValue(value)
+        window.idle_minutes_spin.setValue(9)
+        window.per_role_avoid_check.setChecked(False)
+        window.pool_mode_combo.setCurrentIndex(window.pool_mode_combo.findData("all"))
+        window.close_behavior_combo.setCurrentIndex(window.close_behavior_combo.findData("quit"))
+        self.assertEqual(
+            [self.settings[key] for key in (
+                "interval_minutes", "idle_minutes", "per_role_avoid_last", "random_pool_mode", "close_behavior",
+            )],
+            [45, 9, False, "all", "quit"],
+        )
+        self.assertIn("timer", self.settings["shuffle_triggers"])
+        self.assertTrue(self.settings["random_enabled"])
+        self.assertGreater(window.timer.remainingTime(), 44 * 60 * 1000)
+        self.assertEqual(self.saves, [])  # no disk access while the user is at it
+        QTest.qWait(SAVE_DEBOUNCE_MS + 150)
+        self.assertEqual(len(self.saves), 1)
+        window.interval.setValue(45)
+        self.assertFalse(window._save_timer.isActive())
+
+    def test_waiting_changes_are_written_before_the_window_goes(self) -> None:
+        self.window.trigger_checks["schedule"].setChecked(True)
+        self.window.interval.setValue(77)
+        self.window.schedule_times_edit.setFocus()
+        self.window.schedule_times_edit.setText("")
+        QTest.keyClicks(self.window.schedule_times_edit, "9 21h15")
+        self.window._quitting = True
+        self.window.close()
+        self.assertTrue(self.saves)
+        self.assertEqual((self.settings["interval_minutes"], self.settings["schedule_times"]), (77, "09:00,21:15"))
+
+    def test_number_fields_hold_nothing_but_the_number(self) -> None:
+        for spin in self.window.views.auto.page.findChildren(QSpinBox):
+            self.assertEqual((spin.prefix(), spin.suffix(), spin.text()), ("", "", str(spin.value())))
+
+    def test_schedule_times_are_tidied_up_and_wrong_ones_pointed_out(self) -> None:
+        window, field = self.window, self.window.schedule_times_edit
+        window.trigger_checks["schedule"].setChecked(True)
+        field.clear()
+        QTest.keyClicks(field, "18:00, 7:30")
+        self.assertEqual(self.settings["schedule_times"], "07:30,18:00")
+        self.assertEqual(field.text(), "18:00, 7:30")  # not rewritten under the cursor
+        QTest.keyClick(field, Qt.Key.Key_Return)
+        self.assertEqual(field.text(), "07:30, 18:00")
+        self.toast.reset_mock()
+        field.clear()
+        QTest.keyClicks(field, "7:30,25:00,noon")
+        QTest.keyClick(field, Qt.Key.Key_Return)
+        self.assertIn("25:00, noon", self.toast.call_args.args[0])
+        self.assertEqual((self.settings["schedule_times"], field.text()), ("07:30", "07:30"))
+
+    def test_hotkey_is_pressed_rather_than_typed(self) -> None:
+        window, field = self.window, self.window.hotkey
+        ctrl, alt, shift = (
+            Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.AltModifier, Qt.KeyboardModifier.ShiftModifier,
+        )
+        shuffle = self._patch_window("randomize")
+        window.show()
+        # The shortcut in use must reach the field, not shuffle.
+        self._press(field, Qt.Key.Key_R, ctrl | alt)
+        shuffle.assert_not_called()
+        self.assertEqual(self.settings["hotkey"], "Ctrl+Alt+R")
+        self.assertFalse(field.is_listening())
+
+        self._press(field, Qt.Key.Key_K, ctrl | shift)
+        self.assertEqual((self.settings["hotkey"], field.text()), ("Ctrl+Shift+K", "Ctrl+Shift+K"))
+        self.assertEqual(window.shortcut.key().toString(), "Ctrl+Shift+K")
+        self.assertIn("Ctrl+Shift+K", window.random_btn.text())
+        self.assertIn("Ctrl+Shift+K", window.status_right_lbl.text())
+        self._press(field, Qt.Key.Key_Tab, ctrl)
+        self.assertEqual(self.settings["hotkey"], "Ctrl+Tab")
+
+        self._press(field, Qt.Key.Key_F6)
+        self.assertEqual(self.settings["hotkey"], "F6")
+        self.toast.reset_mock()
+        self._press(field, Qt.Key.Key_A)  # would make "a" impossible to type
         self.assertEqual(self.toast.call_args.kwargs["kind"], "error")
-        self.assertEqual((self.settings["hotkey"], self.settings["schedule_times"]), ("F6", "7:30"))
-        # The fields show what is in force.
-        self.assertEqual((window.hotkey.text(), window.schedule_times_edit.text()), ("F6", "7:30"))
-        self.assertEqual(window.shortcut.key().toString(), "F6")
+        self.assertTrue(field.is_listening())
+        QTest.keyClick(field, Qt.Key.Key_Escape)
+        self.assertEqual((self.settings["hotkey"], field.text()), ("F6", "F6"))
+
+    def test_hotkey_field_shows_the_modifiers_held(self) -> None:
+        field = self.window.hotkey
+        self._press(field, Qt.Key.Key_CapsLock)
+        self.assertEqual(field.text(), "")
+        QTest.keyPress(field, Qt.Key.Key_Control)
+        self.assertEqual(field.text(), "Ctrl+")
+        QTest.keyPress(field, Qt.Key.Key_Alt, Qt.KeyboardModifier.ControlModifier)
+        self.assertEqual(field.text(), "Ctrl+Alt+")
+        # QTest would let go of Ctrl as well.
+        both = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+        QApplication.sendEvent(field, QKeyEvent(QEvent.Type.KeyRelease, Qt.Key.Key_Alt, both))
+        self.assertEqual(field.text(), "Ctrl+")
+        QTest.keyRelease(field, Qt.Key.Key_Control)
+        self.assertEqual(field.text(), "")
+
+    def test_gnome_shortcut_is_registered_off_the_gui_thread(self) -> None:
+        window, ctrl = self.window, Qt.KeyboardModifier.ControlModifier
+        self.assertEqual(window.gnome_accel.text(), "Ctrl+Alt+R")  # stored as <Primary><Alt>r
+        self._press(window.gnome_accel, Qt.Key.Key_J, ctrl)
+        self.register.assert_not_called()  # the shortcut is switched off
+        threads = []
+        self.register.side_effect = lambda accel: (threads.append(threading.current_thread()), (True, accel))[1]
+        window.gnome_shortcut_toggle.setChecked(True)
+        window._on_triggers_changed()
+        self.assertFalse(window.gnome_shortcut_toggle.isEnabled())
+        self._finish_background_work()
+        self.assertTrue(window.gnome_shortcut_toggle.isEnabled())
+        self.register.assert_called_once_with("Ctrl+J")
+        self.assertIsNot(threads[0], threading.main_thread())
+
+        self.register.side_effect = None
+        self.register.return_value = (False, "taken")
+        with patch(UI + "QMessageBox") as box:
+            self._press(window.gnome_accel, Qt.Key.Key_L, ctrl)
+            self._finish_background_work()
+        box.warning.assert_called_once()
+        self.assertEqual((self.settings["gnome_shortcut"], window.gnome_accel.text()), ("Ctrl+J", "Ctrl+J"))
+        self.assertTrue(window.gnome_shortcut_toggle.isChecked())
+
+    def _restore_defaults(self, page: int, answer: str = "Yes") -> None:
+        self.window._on_view_switched(page)
+        with patch(UI + "QMessageBox.question", return_value=getattr(QMessageBox.StandardButton, answer)):
+            self.window.views.header.default_settings_btn.click()
+
+    def test_default_settings_only_touch_the_tab_in_view(self) -> None:
+        window, defaults = self.window, default_settings()
+        window.interval.setValue(99)
+        window.trigger_checks["schedule"].setChecked(True)
+        window.pool_mode_combo.setCurrentIndex(window.pool_mode_combo.findData("all"))
+        window._set_pin("pointer", "B")
+        window._rebuild_pin_combos()
+        pool = list(self.settings["random_included"])
+        self._press(window.hotkey, Qt.Key.Key_F7)
+        window.close_behavior_combo.setCurrentIndex(window.close_behavior_combo.findData("quit"))
+
+        self._restore_defaults(PAGE_AUTOMATION, answer="No")
+        self.assertEqual(self.settings["interval_minutes"], 99)
+        self._restore_defaults(PAGE_AUTOMATION)
+        for key in ("shuffle_triggers", *AUTOMATION_SETTINGS):
+            self.assertEqual(self.settings[key], defaults[key], key)
+        self.assertEqual(window.interval.value(), defaults["interval_minutes"])
+        self.assertFalse(window.trigger_checks["schedule"].isChecked())
+        self.assertEqual(window.pin_combos["pointer"].currentData(), "")
+        self.assertEqual((self.settings["random_included"], self.settings["hotkey"]), (pool, "F7"))
+
+        self._restore_defaults(PAGE_SETTINGS)
+        self._finish_background_work()
+        for key in ("hotkey", "close_behavior", "language"):
+            self.assertEqual(self.settings[key], defaults[key], key)
+        self.assertEqual((window.hotkey.text(), window.gnome_accel.text()), ("Ctrl+Alt+R", "Ctrl+Alt+R"))
 
 
 class ActivePackTests(_WindowTestCase):

@@ -56,6 +56,20 @@ _GNOME_KEYS = {
 }
 _GNOME_KEYS.update({name.lower(): name for name in _GNOME_KEYS.values()})
 
+
+
+def readable_shortcut(shortcut: str) -> str:
+    """``<Primary><Alt>r`` as ``Ctrl+Alt+R``; the reverse of GNOME's notation."""
+    if "<" not in shortcut:
+        return shortcut
+    names = {"primary": "Ctrl", "control": "Ctrl", "ctrl": "Ctrl", "alt": "Alt", "shift": "Shift", "super": "Meta"}
+    modifiers = [names.get(name.lower(), name) for name in re.findall(r"<([^>]+)>", shortcut)]
+    key = re.sub(r"<[^>]+>", "", shortcut)
+    # The first spelling in the table is the one Qt uses too.
+    key = next((name for name, gnome in _GNOME_KEYS.items() if gnome == key), key)
+    return "+".join([*modifiers, key[:1].upper() + key[1:]])
+
+
 # Cursor loaders split ``Inherits`` at these, so it cannot name a theme that has
 # one of them in its own name.
 _NAME_SEPARATORS = re.compile(r"[\s,;:]+")

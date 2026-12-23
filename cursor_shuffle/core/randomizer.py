@@ -278,6 +278,23 @@ def parse_schedule_times(raw: object) -> list[tuple[int, int]]:
     return sorted(out)
 
 
+_LOOSE_TIME_RE = re.compile(r"^(\d{1,2})(?:[:.hH]?(\d{2})|[:.hH])?$")
+
+
+def normalize_schedule_times(text: str) -> tuple[str, list[str]]:
+    """Turn typed times ("8, 12h30 1800") into "08:00,12:30,18:00" plus what is no time."""
+    times: set[str] = set()
+    wrong: list[str] = []
+    for part in re.split(r"[,;\s]+", text.strip()):
+        match = _LOOSE_TIME_RE.match(part)
+        time_text = f"{int(match[1]):02d}:{match[2] or '00'}" if match else part
+        if parse_schedule_times(time_text):
+            times.add(time_text)
+        elif part:
+            wrong.append(part)
+    return ",".join(sorted(times)), wrong
+
+
 def _next_schedule_datetime(now: float | None = None, raw_times: object = None) -> datetime | None:
     import time as _time
 

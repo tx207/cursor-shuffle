@@ -1,10 +1,9 @@
-"""Application preferences, appearance and desktop integration."""
+"""Application preferences and desktop integration."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QButtonGroup,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -15,11 +14,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..theme import tokens
+from ...platforms.linux import readable_shortcut
 from ..deps import dep
-from ..theme.icons import icon as svg_icon
 from ..theme.tokens import AUTO_VIEW_MAX_WIDTH
-from ..components.widgets import SettingsComboBox, make_card
+from ..components.widgets import HotkeyEdit, SettingsComboBox, make_card
 
 
 class SettingsView:
@@ -27,10 +25,9 @@ class SettingsView:
         self._window = window
         self._global_shortcut_supported = dep("sys").platform != "win32"
         self.page, self.column = self._make_scroll()
-        self._build_appearance_card()
         self._build_hotkey_card()
         self._build_startup_tray_card()
-        self._build_save_row()
+        self.column.addStretch()
 
     @staticmethod
     def _make_scroll() -> tuple[QScrollArea, QVBoxLayout]:
@@ -58,58 +55,20 @@ class SettingsView:
         scroll.setWidget(outer)
         return scroll, column
 
-    def _build_appearance_card(self) -> None:
+    def _make_hotkey_edit(self, shortcut: str, on_captured) -> HotkeyEdit:
         window = self._window
-        self.section_title = window._translated_section_title("lbl_appearance")
-        self.column.addWidget(self.section_title)
-        card = make_card()
-        self.appearance_card = card
-        form = QFormLayout(card)
-        form.setContentsMargins(16, 14, 16, 14)
-        form.setHorizontalSpacing(14)
-        form.setVerticalSpacing(10)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
-
-        window.appearance_selector = QFrame()
-        window.appearance_selector.setObjectName("segmentedControl")
-        appearance_row = QHBoxLayout(window.appearance_selector)
-        appearance_row.setContentsMargins(3, 3, 3, 3)
-        appearance_row.setSpacing(2)
-        window._appearance_group = QButtonGroup(window.appearance_selector)
-        window._appearance_group.setExclusive(True)
-        window.appearance_buttons = {}
-        current_appearance = dep("sanitize_appearance")(window.settings.get("appearance", "dark"))
-        pal = tokens.palette()
-        for idx, (value, icon_name, label_key, hint_key) in enumerate(
-            (
-                ("dark", "moon", "appearance_dark", "appearance_dark_hint"),
-                ("light", "sun", "appearance_light", "appearance_light_hint"),
-                ("corporate", "briefcase", "appearance_corporate", "appearance_corporate_hint"),
-                ("retro", "book", "appearance_retro", "appearance_retro_hint"),
-                ("system", "monitor", "appearance_system", "appearance_system_hint"),
-            )
-        ):
-            btn = window._translated_button(label_key)
-            btn.setObjectName("segBtn")
-            btn.setCheckable(True)
-            btn.setChecked(value == current_appearance)
-            btn.setIcon(svg_icon(icon_name, pal.accent_fg if value == current_appearance else pal.text_secondary, 14))
-            btn.setIconSize(QSize(14, 14))
-            btn.setProperty("_iconName", icon_name)
-            btn.setProperty("_appearanceValue", value)
-            btn.setToolTip(window.tr_key(hint_key))
-            window._bind_translation(btn, hint_key, setter="setToolTip")
-            btn.clicked.connect(lambda _checked=False, mode=value: window._on_appearance_selected(mode))
-            window._appearance_group.addButton(btn, idx)
-            window.appearance_buttons[value] = btn
-            appearance_row.addWidget(btn)
-
-        window._add_translated_form_row(form, "lbl_appearance", window.appearance_selector)
-        self.column.addWidget(card)
+        edit = HotkeyEdit(shortcut)
+        for key, setter in (("hotkey_press_hint", "setPlaceholderText"), ("hotkey_edit_hint", "setToolTip")):
+            getattr(edit, setter)(window.tr_key(key))
+            window._bind_translation(edit, key, setter=setter)
+        edit.captured.connect(on_captured)
+        edit.rejected.connect(window._on_hotkey_rejected)
+        return edit
 
     def _build_hotkey_card(self) -> None:
         window = self._window
-        self.column.addWidget(window._translated_section_title("grp_toggles"))
+        self.section_title = window._translated_section_title("grp_toggles")
+        self.column.addWidget(self.section_title)
         card = make_card()
         form = QFormLayout(card)
         form.setContentsMargins(16, 14, 16, 14)
@@ -120,28 +79,18 @@ class SettingsView:
         window.gnome_shortcut_toggle = window._translated_checkbox("chk_global_shortcut")
         window.gnome_shortcut_toggle.toggled.connect(window._on_gnome_shortcut_toggled)
 
-        gnome_sc_row = QHBoxLayout()
-        gnome_sc_row.setSpacing(6)
-        gnome_sc_row.setContentsMargins(0, 0, 0, 0)
-        window.gnome_accel = QLineEdit(window.settings.get("gnome_shortcut", "<Primary><Alt>r"))
-        window.gnome_accel.setPlaceholderText("<Primary><Alt>r")
-        window.gnome_accel.setObjectName("monoEdit")
-        self.btn_update_gnome = window._translated_button("btn_update_accel")
-        self.btn_update_gnome.setObjectName("accentGhostBtn")
-        self.btn_update_gnome.clicked.connect(window._on_update_gnome_accel)
-        gnome_sc_row.addWidget(window.gnome_accel, 1)
-        gnome_sc_row.addWidget(self.btn_update_gnome)
-        # QFormLayout hides labels and fields separately.
-        window.gnome_accel_row = QWidget()
-        window.gnome_accel_row.setLayout(gnome_sc_row)
+        window.gnome_accel = self._make_hotkey_edit(
+            readable_shortcut(window.settings.get("gnome_shortcut", "<Primary><Alt>r")),
+            window._on_gnome_accel_captured,
+        )
 
         window.flatpak_override_toggle = window._translated_checkbox("chk_flatpak_override")
         window.flatpak_override_toggle.setEnabled(dep("is_flatpak_override_supported")())
         window.flatpak_override_toggle.toggled.connect(window._on_flatpak_override_toggled)
 
-        window.hotkey = QLineEdit(window.settings.get("hotkey", "Ctrl+Alt+R"))
-        window.hotkey.setPlaceholderText("Ctrl+Alt+R")
-        window.hotkey.setObjectName("monoEdit")
+        window.hotkey = self._make_hotkey_edit(
+            window.settings.get("hotkey", "Ctrl+Alt+R"), window._on_hotkey_captured
+        )
 
         cli_row = QHBoxLayout()
         cli_row.setSpacing(6)
@@ -159,10 +108,10 @@ class SettingsView:
 
         form.addRow(window.gnome_shortcut_toggle)
         window._gnome_accel_label = window._add_translated_form_row(
-            form, "lbl_gnome_accel", window.gnome_accel_row
+            form, "lbl_gnome_accel", window.gnome_accel
         )
         if not self._global_shortcut_supported:
-            for widget in (window.gnome_shortcut_toggle, window._gnome_accel_label, window.gnome_accel_row):
+            for widget in (window.gnome_shortcut_toggle, window._gnome_accel_label, window.gnome_accel):
                 widget.setVisible(False)
         form.addRow(window.flatpak_override_toggle)
         window._add_translated_form_row(form, "lbl_app_hotkey", window.hotkey)
@@ -202,6 +151,9 @@ class SettingsView:
         cb_idx = window.close_behavior_combo.findData(window.settings.get("close_behavior", "auto"))
         if cb_idx >= 0:
             window.close_behavior_combo.setCurrentIndex(cb_idx)
+        window.close_behavior_combo.currentIndexChanged.connect(
+            lambda _i: window._change_setting("close_behavior", window.close_behavior_combo.currentData())
+        )
 
         window.lang_combo = SettingsComboBox()
         window.lang_combo.addItem(window.tr_key("lang_auto"), "auto")
@@ -211,33 +163,13 @@ class SettingsView:
         l_idx = window.lang_combo.findData(window.settings.get("language", "auto"))
         if l_idx >= 0:
             window.lang_combo.setCurrentIndex(l_idx)
+        window.lang_combo.currentIndexChanged.connect(lambda _i: window._on_language_selected())
 
         form.addRow(window.autostart_toggle)
         form.addRow(window.tray_info_lbl)
         window._add_translated_form_row(form, "lbl_close_action", window.close_behavior_combo)
         window._add_translated_form_row(form, "lbl_language", window.lang_combo)
         self.column.addWidget(card)
-
-    def _build_save_row(self) -> None:
-        window = self._window
-        save_row = QHBoxLayout()
-        save_row.addStretch()
-        window.save_btn = window._translated_button("btn_save_all")
-        window.save_btn.setObjectName("primaryBtn")
-        window.save_btn.setMinimumHeight(38)
-        window.save_btn.setMinimumWidth(150)
-        window.save_btn.clicked.connect(window.save_preferences)
-        save_row.addWidget(window.save_btn)
-        self.column.addLayout(save_row)
-        self.column.addStretch()
-
-    def refresh_appearance_icons(self) -> None:
-        buttons = getattr(self._window, "appearance_buttons", {})
-        pal = tokens.palette()
-        for button in buttons.values():
-            icon_name = str(button.property("_iconName") or "sun")
-            color = pal.accent_fg if button.isChecked() else pal.text_secondary
-            button.setIcon(svg_icon(icon_name, color, 14))
 
 
 __all__ = ["SettingsView"]

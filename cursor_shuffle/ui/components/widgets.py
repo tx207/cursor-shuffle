@@ -11,14 +11,15 @@ from __future__ import annotations
 
 import sys
 
-from PySide6.QtCore import QEasingCurve, QEvent, QObject, QRectF, QSize, Qt, QVariantAnimation
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QRectF, QSize, Qt, QVariantAnimation, Signal
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QBoxLayout,
     QCheckBox,
     QComboBox,
     QFrame,
     QLabel,
+    QLineEdit,
     QPushButton,
     QSizePolicy,
     QSlider,
@@ -89,6 +90,145 @@ class SettingsSpinBox(QSpinBox):
         painter.end()
 
 
+_MODIFIER_KEYS = {
+    Qt.Key.Key_Meta: Qt.KeyboardModifier.MetaModifier,
+    Qt.Key.Key_Super_L: Qt.KeyboardModifier.MetaModifier,
+    Qt.Key.Key_Super_R: Qt.KeyboardModifier.MetaModifier,
+    Qt.Key.Key_Control: Qt.KeyboardModifier.ControlModifier,
+    Qt.Key.Key_Alt: Qt.KeyboardModifier.AltModifier,
+    Qt.Key.Key_Shift: Qt.KeyboardModifier.ShiftModifier,
+}
+# In the order in which QKeySequence writes them.
+_MODIFIER_NAMES = (
+    (Qt.KeyboardModifier.MetaModifier, "Meta"),
+    (Qt.KeyboardModifier.ControlModifier, "Ctrl"),
+    (Qt.KeyboardModifier.AltModifier, "Alt"),
+    (Qt.KeyboardModifier.ShiftModifier, "Shift"),
+)
+_NO_KEYS = (
+    0, Qt.Key.Key_unknown, Qt.Key.Key_AltGr, Qt.Key.Key_CapsLock, Qt.Key.Key_NumLock, Qt.Key.Key_ScrollLock,
+)
+
+
+class HotkeyEdit(QLineEdit):
+    """Shortcut field that is filled in by pressing the shortcut, not by typing it.
+
+    Focusing it (or Enter/Space/a click while it has the focus) starts
+    listening. The next shortcut is taken, Esc keeps the old one. It stops
+    listening after that, so the new shortcut can be tried straight away.
+    """
+
+    captured = Signal(str)
+    rejected = Signal(str)  # would take a key away from typing
+
+    def __init__(self, shortcut: str = "", parent: QWidget | None = None):
+        super().__init__(parent)
+        self._shortcut = ""
+        self._listening = False
+        self.setObjectName("monoEdit")
+        self.setReadOnly(True)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.set_shortcut(shortcut)
+
+    def shortcut(self) -> str:
+        return self._shortcut
+
+    def set_shortcut(self, shortcut: str) -> None:
+        self._shortcut = QKeySequence(shortcut).toString(QKeySequence.SequenceFormat.PortableText) or shortcut
+        self._stop_listening()
+
+    def is_listening(self) -> bool:
+        return self._listening
+
+    def _start_listening(self) -> None:
+        self._listening = True
+        self.clear()  # shows the "press a shortcut" placeholder
+
+    def _stop_listening(self) -> None:
+        self._listening = False
+        self.setText(self._shortcut)
+
+    def focusInEvent(self, event) -> None:
+        super().focusInEvent(event)
+        if event.reason() not in (Qt.FocusReason.ActiveWindowFocusReason, Qt.FocusReason.PopupFocusReason):
+            self._start_listening()
+
+    def focusOutEvent(self, event) -> None:
+        super().focusOutEvent(event)
+        self._stop_listening()
+
+    def mousePressEvent(self, event) -> None:
+        super().mousePressEvent(event)
+        self._start_listening()
+
+    def event(self, event) -> bool:
+        if self._listening:
+            if event.type() == QEvent.Type.ShortcutOverride:
+                event.accept()  # the app's own shortcuts must not run now
+                return True
+            if event.type() == QEvent.Type.KeyPress:
+                # Before QWidget takes Tab; only a plain Tab moves the focus.
+                held = event.modifiers() & ~Qt.KeyboardModifier.ShiftModifier
+                if event.key() not in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab) or held:
+                    self.keyPressEvent(event)
+                    return True
+        return super().event(event)
+
+    def keyPressEvent(self, event) -> None:
+        if not self._listening:
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+                self._start_listening()
+            else:
+                super().keyPressEvent(event)
+            return
+        event.accept()
+        key = event.key()
+        modifiers = event.modifiers()
+        if key in _MODIFIER_KEYS:
+            self._show_held(modifiers | _MODIFIER_KEYS[key])
+            return
+        if event.isAutoRepeat() or key in _NO_KEYS:
+            return
+        if key == Qt.Key.Key_Escape and modifiers == Qt.KeyboardModifier.NoModifier:
+            self._stop_listening()
+            return
+        if key == Qt.Key.Key_Backtab:
+            key = Qt.Key.Key_Tab
+        elif modifiers & Qt.KeyboardModifier.ShiftModifier:
+            key = self._unshifted_digit(event) or key
+        bits = sum(flag.value for flag, _name in _MODIFIER_NAMES if modifiers & flag)
+        shortcut = QKeySequence(bits | int(key)).toString(QKeySequence.SequenceFormat.PortableText)
+        if not shortcut:
+            return
+        types_text = not bits & ~Qt.KeyboardModifier.ShiftModifier.value
+        if types_text and not (
+            Qt.Key.Key_F1 <= key <= Qt.Key.Key_F35 or key in (Qt.Key.Key_Print, Qt.Key.Key_Pause)
+        ):
+            self.clear()
+            self.rejected.emit(shortcut)
+            return
+        self.set_shortcut(shortcut)
+        self.captured.emit(self._shortcut)
+
+    def keyReleaseEvent(self, event) -> None:
+        if self._listening and event.key() in _MODIFIER_KEYS:
+            self._show_held(event.modifiers() & ~_MODIFIER_KEYS[event.key()])
+        super().keyReleaseEvent(event)
+
+    def _show_held(self, modifiers) -> None:
+        self.setText("".join(f"{name}+" for flag, name in _MODIFIER_NAMES if modifiers & flag))
+
+    @staticmethod
+    def _unshifted_digit(event) -> int:
+        """Shift+1 arrives as "!", which GNOME cannot bind; return the "1" behind it."""
+        if sys.platform == "win32":
+            code = event.nativeVirtualKey()
+            return code if 0x30 <= code <= 0x39 else 0
+        code = event.nativeScanCode()
+        return Qt.Key.Key_0 + (code - 9) % 10 if 10 <= code <= 19 else 0
+
+
 class ElidedLabel(QLabel):
     """One-line label that ends in "…" instead of widening its layout.
 
@@ -101,6 +241,7 @@ class ElidedLabel(QLabel):
     def paintEvent(self, event) -> None:
         rect = self.contentsRect()
         painter = QPainter(self)
+        self.drawFrame(painter)  # the background and border of the stylesheet
         painter.setPen(self.palette().color(self.foregroundRole()))
         painter.drawText(
             rect,
@@ -577,6 +718,7 @@ def is_windows() -> bool:
 __all__ = [
     "ButtonFeedbackController",
     "ElidedLabel",
+    "HotkeyEdit",
     "ReflowRow",
     "SettingsComboBox",
     "SettingsSpinBox",

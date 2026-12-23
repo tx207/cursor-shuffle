@@ -30,6 +30,7 @@ from cursor_shuffle.core.randomizer import (
     load_settings_file,
     migrate_triggers,
     next_schedule_time,
+    normalize_schedule_times,
     parse_schedule_times,
     plan_mixed_shuffle,
     plan_shuffle,
@@ -114,6 +115,15 @@ class HeadlessCliTests(unittest.TestCase):
 
 
 class ScheduleTests(unittest.TestCase):
+    def test_typed_times_are_normalized(self) -> None:
+        for typed, times, wrong in (
+            ("18:00, 7:30,18:00", "07:30,18:00", []),
+            ("8 12h30;1800 9h 730", "07:30,08:00,09:00,12:30,18:00", []),
+            ("8:00, 25:00, noon, 7:5", "08:00", ["25:00", "noon", "7:5"]),
+            (" , ", "", []),
+        ):
+            self.assertEqual(normalize_schedule_times(typed), (times, wrong), typed)
+
     def test_parser_and_next_day_rollover(self) -> None:
         self.assertEqual(parse_schedule_times("08:00, 18:30,25:99,foo,7:05"), [(7, 5), (8, 0), (18, 30)])
         now = datetime(2026, 1, 1, 23, 50).timestamp()

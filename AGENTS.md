@@ -98,7 +98,11 @@ Conventions:
   (imports, scans, backups, update checks) or the bounded `QThreadPool` decode
   helpers (previews, thumbnails). Results return through signals to the GUI thread.
 - State lives in `self.settings` (owned by the GUI thread) and is written with
-  `self.save_settings()`. Workers receive plain values, never `self.settings`.
+  `self.save_settings()`. There is no save button: a preference control applies at
+  once through `self._change_setting()`, which delays only the file write;
+  `_flush_settings()` writes it before the window hides, quits or hands over. Workers receive plain values, never `self.settings`.
+- Anything that starts a subprocess for a toggle goes through
+  `_run_system_change()`, off the GUI thread.
 - Impossible/short states use `show_toast()` and `_pulse_button()`; blocking
   dialogs are reserved for destructive or unrecoverable operations.
 - Every visible string goes through `self.tr_key()`; add the key to both

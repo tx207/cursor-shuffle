@@ -411,6 +411,15 @@ class GnomeShortcutTests(unittest.TestCase):
         ):
             self.assertEqual(pb.LinuxBackend._gnome_shortcut(written), expected, written)
 
+    def test_stored_shortcuts_are_shown_the_way_they_are_pressed(self) -> None:
+        for stored, shown in (
+            ("<Primary><Alt>r", "Ctrl+Alt+R"), ("<Super>F5", "Meta+F5"), ("Ctrl+Alt+R", "Ctrl+Alt+R"),
+            ("<Control><Shift>Page_Up", "Ctrl+Shift+PgUp"), ("<Alt>plus", "Alt++"), ("<Alt>space", "Alt+Space"),
+        ):
+            # The field that shows it adjusts the case.
+            self.assertEqual(pb.readable_shortcut(stored).lower(), shown.lower())
+            self.assertTrue(pb.LinuxBackend._gnome_shortcut(shown))
+
     def test_nothing_is_registered_for_a_shortcut_with_a_mistake(self) -> None:
         with linux_session("gnome", "gsettings") as (backend, calls, _):
             ok, message = backend.set_global_shortcut("Ctr+R")

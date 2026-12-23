@@ -16,10 +16,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ...core.randomizer import CANONICAL_ROLES, idle_supported
+from ...core.randomizer import (
+    CANONICAL_ROLES,
+    default_settings,
+    idle_supported,
+    normalize_schedule_times,
+)
 from ..deps import dep
 from ..theme.tokens import AUTO_VIEW_MAX_WIDTH
 from ..components.widgets import SettingsComboBox, SettingsSpinBox, make_card
+
+_NUMBER_WIDTH = 120
+
 
 class AutoView:
     """Builds the Automation page. All behaviour lives on ``MainWindow``."""
@@ -27,12 +35,11 @@ class AutoView:
     def __init__(self, window):
         self._window = window
         self.public_shortcuts = None
-        self.btn_update_gnome = None
         self.cli_hint = None
         self.page, self.column = self._make_scroll()
         self._build_scheduler_card()
         self._build_pin_card()
-        self._build_save_row()
+        self.column.addStretch()
 
     @staticmethod
     def _make_scroll() -> tuple[QScrollArea, QVBoxLayout]:
@@ -61,6 +68,16 @@ class AutoView:
         scroll.setWidget(outer)
         return scroll, col_vbox
 
+    def _number_box(self, key: str, minimum: int, maximum: int) -> SettingsSpinBox:
+        """A plain number that is saved as it changes; its label names the unit."""
+        window = self._window
+        spin = SettingsSpinBox()
+        spin.setRange(minimum, maximum)
+        spin.setFixedWidth(_NUMBER_WIDTH)
+        spin.setValue(int(window.settings.get(key, default_settings()[key])))
+        spin.valueChanged.connect(lambda value: window._change_setting(key, value))
+        return spin
+
     def _build_scheduler_card(self) -> None:
         window = self._window
         trigs = dep("sanitize_triggers")(window.settings.get("shuffle_triggers"))
@@ -83,7 +100,7 @@ class AutoView:
             chk = window._translated_checkbox(label_key)
             if trig_id in trigs:
                 chk.setChecked(True)
-            chk.toggled.connect(lambda _on, _tid=trig_id: window._on_triggers_changed())
+            chk.toggled.connect(lambda _on: window._on_trigger_toggled())
             window.trigger_checks[trig_id] = chk
             return chk
 
@@ -96,12 +113,8 @@ class AutoView:
 
         interval_row = QHBoxLayout()
         interval_row.setSpacing(10)
-        window.interval = SettingsSpinBox()
-        window.interval.setRange(1, 1440)
-        window.interval.setSuffix(window.tr_key("suffix_minutes"))
-        window._bind_translation(window.interval, "suffix_minutes", setter="setSuffix")
-        window.interval.setValue(max(1, int(window.settings.get("interval_minutes", 30))))
-        window.interval.valueChanged.connect(lambda _v: window._on_triggers_changed())
+        window.interval = self._number_box("interval_minutes", 1, 1440)
+        window.interval.valueChanged.connect(lambda _v: window._on_interval_changed())
         window.countdown_lbl = QLabel(window.tr_key("status_off"))
         window.countdown_lbl.setObjectName("infoPill")
         interval_row.addWidget(window.interval)
@@ -110,9 +123,7 @@ class AutoView:
 
         clicks_row = QHBoxLayout()
         clicks_row.setSpacing(10)
-        window.clicks_per_shuffle = SettingsSpinBox()
-        window.clicks_per_shuffle.setRange(1, 100)
-        window.clicks_per_shuffle.setValue(max(1, int(window.settings.get("clicks_per_shuffle", 5))))
+        window.clicks_per_shuffle = self._number_box("clicks_per_shuffle", 1, 100)
         window.clicks_per_shuffle.valueChanged.connect(lambda _v: window._on_triggers_changed())
         window.click_counter_lbl = QLabel("")
         window.click_counter_lbl.setObjectName("mutedText")
@@ -127,57 +138,40 @@ class AutoView:
 
         schedule_row = QHBoxLayout()
         schedule_row.setSpacing(10)
-        window.schedule_times_edit = QLineEdit(
-            str(window.settings.get("schedule_times", "08:00,12:00,18:00"))
-        )
-        window.schedule_times_edit.setPlaceholderText("08:00,12:00,18:00")
+        times, _wrong = normalize_schedule_times(str(window.settings.get("schedule_times", "")))
+        window.schedule_times_edit = QLineEdit(times.replace(",", ", "))
+        window.schedule_times_edit.setPlaceholderText("08:00, 12:00, 18:00")
         window.schedule_times_edit.setObjectName("monoEdit")
+        window.schedule_times_edit.textEdited.connect(window._on_schedule_times_typed)
+        window.schedule_times_edit.editingFinished.connect(window._commit_schedule_times)
         schedule_row.addWidget(window.schedule_times_edit, 1)
 
         idle_row = QHBoxLayout()
         idle_row.setSpacing(10)
-        window.idle_minutes_spin = SettingsSpinBox()
-        window.idle_minutes_spin.setRange(1, 480)
-        window.idle_minutes_spin.setSuffix(window.tr_key("suffix_minutes"))
-        window._bind_translation(window.idle_minutes_spin, "suffix_minutes", setter="setSuffix")
-        window.idle_minutes_spin.setValue(max(1, int(window.settings.get("idle_minutes", 5))))
+        window.idle_minutes_spin = self._number_box("idle_minutes", 1, 480)
         idle_row.addWidget(window.idle_minutes_spin)
         idle_row.addStretch()
 
         startup_delay_row = QHBoxLayout()
         startup_delay_row.setSpacing(10)
-        window.startup_delay_spin = SettingsSpinBox()
-        window.startup_delay_spin.setRange(0, 60)
-        window.startup_delay_spin.setSuffix(window.tr_key("suffix_seconds"))
-        window._bind_translation(window.startup_delay_spin, "suffix_seconds", setter="setSuffix")
-        window.startup_delay_spin.setValue(
-            max(0, min(60, int(window.settings.get("startup_delay_seconds", 1))))
-        )
+        window.startup_delay_spin = self._number_box("startup_delay_seconds", 0, 60)
         startup_delay_row.addWidget(window.startup_delay_spin)
         startup_delay_row.addStretch()
 
         per_role_row = QHBoxLayout()
         per_role_row.setSpacing(10)
-        window.per_role_percent_spin = SettingsSpinBox()
-        window.per_role_percent_spin.setRange(10, 100)
-        window.per_role_percent_spin.setSuffix(" %")
-        window.per_role_percent_spin.setValue(
-            max(10, min(100, int(window.settings.get("per_role_random_percent", 100))))
-        )
+        window.per_role_percent_spin = self._number_box("per_role_random_percent", 10, 100)
         per_role_row.addWidget(window.per_role_percent_spin)
         per_role_row.addStretch()
         window.per_role_avoid_check = window._translated_checkbox("chk_per_role_avoid_last")
         window.per_role_avoid_check.setChecked(bool(window.settings.get("per_role_avoid_last", True)))
+        window.per_role_avoid_check.toggled.connect(
+            lambda checked: window._change_setting("per_role_avoid_last", checked)
+        )
 
         cooldown_row = QHBoxLayout()
         cooldown_row.setSpacing(10)
-        window.auto_cooldown_spin = SettingsSpinBox()
-        window.auto_cooldown_spin.setRange(0, 600)
-        window.auto_cooldown_spin.setSuffix(window.tr_key("suffix_seconds"))
-        window._bind_translation(window.auto_cooldown_spin, "suffix_seconds", setter="setSuffix")
-        window.auto_cooldown_spin.setValue(
-            max(0, min(600, int(window.settings.get("auto_cooldown_seconds", 20))))
-        )
+        window.auto_cooldown_spin = self._number_box("auto_cooldown_seconds", 0, 600)
         cooldown_row.addWidget(window.auto_cooldown_spin)
         cooldown_row.addStretch()
 
@@ -229,6 +223,7 @@ class AutoView:
         idx_mode = window.pool_mode_combo.findData(saved_mode)
         if idx_mode >= 0:
             window.pool_mode_combo.setCurrentIndex(idx_mode)
+        window.pool_mode_combo.currentIndexChanged.connect(lambda _i: window._on_pool_mode_changed())
 
         bag_row = QHBoxLayout()
         bag_row.setSpacing(8)
@@ -244,6 +239,9 @@ class AutoView:
         window.reset_on_manual_check = window._translated_checkbox("chk_reset_manual")
         window.reset_on_manual_check.setChecked(
             bool(window.settings.get("reset_timer_on_manual", True))
+        )
+        window.reset_on_manual_check.toggled.connect(
+            lambda checked: window._change_setting("reset_timer_on_manual", checked)
         )
 
         window._add_translated_form_row(form, "lbl_pool_source", window.pool_mode_combo)
@@ -288,19 +286,6 @@ class AutoView:
         self.pin_card = card
         self.column.addWidget(card)
         window._on_triggers_changed()
-
-    def _build_save_row(self) -> None:
-        window = self._window
-        save_row = QHBoxLayout()
-        save_row.addStretch()
-        window.automation_save_btn = window._translated_button("btn_save_all")
-        window.automation_save_btn.setObjectName("primaryBtn")
-        window.automation_save_btn.setMinimumHeight(38)
-        window.automation_save_btn.setMinimumWidth(150)
-        window.automation_save_btn.clicked.connect(window.save_preferences)
-        save_row.addWidget(window.automation_save_btn)
-        self.column.addLayout(save_row)
-        self.column.addStretch()
 
     def set_bag_status(self, text: str) -> None:
         window = self._window
