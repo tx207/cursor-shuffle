@@ -126,8 +126,8 @@ def _decode_rare_dib(payload: bytes, xhot: int, yhot: int) -> CursorFrame | None
     """A DIB with bit fields, which only the converter reads; anything else is refused."""
     from PySide6.QtGui import QImage
 
-    from .wincursor.decode import decode_dib
-    from .wincursor.models import ConvertOptions, CursorFormatError
+    from cursor_engines.wincursor.decode import decode_dib
+    from cursor_engines.wincursor.models import ConvertOptions, CursorFormatError
 
     try:
         rgba, width, height = decode_dib(payload, ConvertOptions())

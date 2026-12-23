@@ -9,7 +9,7 @@ from pathlib import Path
 
 from cursor_shuffle.cursors import cur_image
 from cursor_shuffle.cursors.cur_image import validate_windows_cursor_bytes
-from cursor_shuffle.cursors.windows_cursor import validate_windows_cursor_bytes as reexported
+from cursor_engines.windows_pack import validate_windows_cursor_bytes as reexported
 
 
 def _dib(width: int = 4, height: int = 4, bpp: int = 24) -> bytes:

@@ -25,13 +25,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt "pytest>=8.2" pytest-timeout pytest-cov ruff pyyaml
       - name: Lint with ruff
-        run: ruff check cursor_shuffle tests main.py
+        run: ruff check cursor_shuffle cursor_engines tests main.py
       - name: Run headless test suite
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
           set -o pipefail
-          python -m compileall -q main.py cursor_shuffle tests
+          python -m compileall -q main.py cursor_shuffle cursor_engines tests
           python -m pytest tests/ -q --timeout=120 -l --tb=short --cov=cursor_shuffle --cov-report=term-missing 2>&1 | tee pytest.log
       # Job logs are not always reachable from outside GitHub; a PR comment
       # keeps the failure text where the contributor can actually read it.

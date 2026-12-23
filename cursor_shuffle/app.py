@@ -32,16 +32,16 @@ from .core.randomizer import (
 )
 
 
-_VALUE_FLAGS = ("--apply", "--size", "--set-triggers", "--set-mode", "--trigger")
+_VALUE_FLAGS = ("--apply", "--size", "--set-triggers", "--set-mode", "--trigger", "--engine")
 _BOOL_FLAGS = (
     "--version", "-v", "--status", "--random", "--shuffle-force",
     "--list-triggers", "--default", "--quit", "--background",
-    "--check-update", "--show-update", "--help", "-h",
+    "--check-update", "--show-update", "--help", "-h", "--engine-ping",
 )
 # Commands that change what a running tray agent shows or schedules.
 _WRITING_FLAGS = (
     "--random", "--shuffle-force", "--apply", "--default", "--size",
-    "--set-triggers", "--set-mode",
+    "--set-triggers", "--set-mode", "--engine", "--engine-ping",
 )
 # What --trigger accepts: the changes that happen on their own.
 _AUTOMATIC_TRIGGERS = ("timer", "schedule", "startup", "idle")
@@ -49,6 +49,7 @@ _AUTOMATIC_TRIGGERS = ("timer", "schedule", "startup", "idle")
 _ACTIONS = (
     "--quit", "--default", "--status", "--set-triggers", "--set-mode",
     "--random", "--shuffle-force", "--apply", "--check-update",
+    "--engine", "--engine-ping",
 )
 
 _USAGE = f"""{APP_NAME} {APP_VERSION}
@@ -70,6 +71,11 @@ Automation
   --list-triggers                  List trigger ids
   --set-triggers <id,id,...>       Replace the enabled triggers ("" for none)
   --set-mode <legacy-mode-id>      Compat shim for 2.0 mode ids
+
+Engines (for other apps; no window is opened)
+  --engine <json>       Run one cursor_engines request {{"action":..., "params":{{...}}}}
+                        on the running instance (tray included), JSON reply on stdout
+  --engine-ping         Ping the running instance (answers headless when there is none)
 
 Window
   --background          Start hidden (tray / background mode)
@@ -131,6 +137,60 @@ def _print_reply(resp: str) -> int:
         return 1
     print(resp)
     return 0
+
+
+def _write_line_utf8(text: str, *, error: bool = False) -> None:
+    """Write one line as UTF-8 bytes, whatever the console code page is.
+
+    Windows consoles default to a local code page that cannot represent
+    e.g. Vietnamese theme names; engine JSON goes out as raw UTF-8 instead.
+    Falls back to plain ``print`` where there is no binary buffer (tests).
+    """
+    stream = sys.stderr if error else sys.stdout
+    buffer = getattr(stream, "buffer", None)
+    if buffer is not None:
+        try:
+            buffer.write(text.encode("utf-8", "surrogateescape") + b"\n")
+            buffer.flush()
+            return
+        except (OSError, ValueError):
+            pass
+    print(text, file=stream)
+
+
+def _print_engine_reply(resp: str) -> int:
+    """Print an engine IPC reply (JSON); a failed request exits non-zero."""
+    if not resp:
+        _write_line_utf8("NO_REPLY", error=True)
+        return 1
+    try:
+        ok = bool(json.loads(resp).get("ok"))
+    except ValueError:
+        ok = False
+    _write_line_utf8(resp, error=not ok)
+    return 0 if ok else 1
+
+
+def _headless_engine_context():
+    """EngineContext backed only by the settings file (no window resident)."""
+    from cursor_engines.service import EngineContext
+
+    def get_pack_folders() -> dict:
+        return load_settings_file().get("pack_folders") or {}
+
+    def set_pack_folders(data) -> dict:
+        from cursor_engines.folder_tree import FolderTree
+
+        settings = load_settings_file()
+        tree = FolderTree.from_dict(data)
+        settings["pack_folders"] = tree.to_dict()
+        save_settings_file(settings)
+        return tree.to_dict()
+
+    return EngineContext(
+        mode="headless", version=APP_VERSION,
+        get_pack_folders=get_pack_folders, set_pack_folders=set_pack_folders
+    )
 
 
 def _find_theme(theme_id: str) -> dict | None:
@@ -229,6 +289,33 @@ def run_headless_cli(args: list[str]) -> int:
             time.sleep(0.2)
         print("Timed out waiting for Cursor Shuffle to close", file=sys.stderr)
         return 1
+
+    if "--engine-ping" in args or "--engine" in args:
+        if "--engine-ping" in args:
+            raw_request = '{"action": "ping", "params": {}}'
+        else:
+            idx = args.index("--engine") + 1
+            if idx >= len(args):
+                print("Missing JSON request after --engine", file=sys.stderr)
+                return 2
+            raw_request = args[idx]
+        # The resident instance (window hidden in the tray included) serves
+        # the request itself; without one, run it right here, still with no
+        # window — this is also the path taken while only the Rust tray
+        # agent is resident.
+        sent, resp = send_ipc_command("ENGINE:" + raw_request)
+        if sent:
+            return _print_engine_reply(resp)
+        try:
+            request = json.loads(raw_request)
+        except ValueError as exc:
+            print(f"Invalid JSON after --engine: {exc}", file=sys.stderr)
+            return 2
+        from cursor_engines.service import handle_engine_request
+
+        reply = handle_engine_request(request, _headless_engine_context())
+        _write_line_utf8(json.dumps(reply, ensure_ascii=False))
+        return 0 if reply.get("ok") else 1
 
     if "--default" in args:
         sent, resp = send_ipc_command("DEFAULT")

@@ -2,13 +2,27 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QThreadPool, QTimer, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QMimeData,
+    QObject,
+    QPoint,
+    QPointF,
+    QRectF,
+    QSize,
+    Qt,
+    QThreadPool,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QColor,
     QCursor,
+    QDrag,
     QEnterEvent,
     QIcon,
     QImage,
@@ -25,15 +39,23 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
+    QMenu,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
+from cursor_engines.folder_tree import ROOT_ID, FolderTree
 from ...core.i18n import Translator
-from ...cursors.xcursor import resolve_theme_inheritance_chain
+from ...cursors.xcursor import (
+    CursorFileGroup,
+    cursor_role_for_filename,
+    group_cursor_files,
+    resolve_theme_inheritance_chain,
+)
 from ..theme import tokens
 from ..deps import dep
 from ..theme.icons import pixmap as svg_pixmap
@@ -166,6 +188,26 @@ def _cursor_stem(name: str) -> str:
     stem, _dot, suffix = name.rpartition(".")
     return stem if stem and suffix.lower() in ("cur", "ani") else name
 
+
+# Mime type for dragging a cursor tile / folder inside the preview grid.
+CURSOR_DRAG_MIME = "application/x-cursor-shuffle-cursor"
+
+# Roles shown in the collapsed strip (the cursors a user recognizes at a
+# glance), in strip order.  At most this many tiles are ever shown there.
+MAIN_STRIP_ROLES: tuple[str, ...] = (
+    "default",
+    "pointer",
+    "text",
+    "wait",
+    "progress",
+    "help",
+    "crosshair",
+    "not-allowed",
+    "fleur",
+    "size_ver",
+    "size_hor",
+)
+MAIN_STRIP_LIMIT = 8
 
 # Height shared by every control in the preview header row.
 _HEADER_CONTROL_HEIGHT = 28
@@ -377,6 +419,134 @@ class CheckerboardCanvas(QLabel):
         painter.end()
 
 
+class _DropHighlightWidget(QWidget):
+    """Base for preview tiles/headers: forwards drag events to the preview."""
+
+    _drop_highlight = False
+
+    def _set_drop_highlight(self, active: bool) -> None:
+        if self._drop_highlight != active:
+            self._drop_highlight = active
+            self.update()
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self._drop_highlight:
+            pal = tokens.palette()
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(QPen(QColor(pal.accent), 2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(self.rect().adjusted(1, 1, -1, -1), 6, 6)
+            painter.end()
+
+
+class _PreviewTile(_DropHighlightWidget):
+    """One cursor tile; drags delegate to :class:`CursorPreviewWidget`."""
+
+    def __init__(self, owner, cursor_name: str):
+        super().__init__()
+        self._owner = owner
+        self.cursor_name = cursor_name
+        self.setAcceptDrops(True)
+
+    def dragEnterEvent(self, event) -> None:
+        if self._owner._preview_drag_enter(self, event):
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event) -> None:
+        if self._owner._preview_drag_move(self, event):
+            event.acceptProposedAction()
+
+    def dragLeaveEvent(self, event) -> None:
+        self._owner._preview_drag_leave(self)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event) -> None:
+        if self._owner._preview_drop(self, event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+
+class _FolderHeader(_DropHighlightWidget):
+    """A collapsible folder heading above its cursor tiles."""
+
+    def __init__(self, owner, folder_id: str):
+        super().__init__()
+        self._owner = owner
+        self.folder_id = folder_id
+        self.setAcceptDrops(True)
+        self.setFixedHeight(30)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(6, 0, 8, 0)
+        row.setSpacing(6)
+        self.chevron_lbl = QLabel()
+        self.chevron_lbl.setFixedWidth(16)
+        self.chevron_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.icon_lbl = QLabel()
+        self.icon_lbl.setFixedSize(18, 18)
+        self.name_lbl = ElidedLabel("")
+        self.count_lbl = QLabel("")
+        self.count_lbl.setObjectName("subtleText")
+        row.addWidget(self.chevron_lbl)
+        row.addWidget(self.icon_lbl)
+        row.addWidget(self.name_lbl, 1)
+        row.addWidget(self.count_lbl)
+
+    def refresh(self, *, name: str, collapsed: bool, count_text: str) -> None:
+        pal = tokens.palette()
+        self.chevron_lbl.setPixmap(
+            svg_pixmap("chevron-right" if collapsed else "chevron-down", pal.text_secondary, 12)
+        )
+        self.name_lbl.setText(name)
+        self.count_lbl.setText(count_text)
+        pal = tokens.palette()
+        self.icon_lbl.setPixmap(svg_pixmap("folder", pal.accent_fg, 16))
+        self.setToolTip(name)
+
+    def dragEnterEvent(self, event) -> None:
+        if self._owner._preview_drag_enter(self, event):
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event) -> None:
+        if self._owner._preview_drag_move(self, event):
+            event.acceptProposedAction()
+
+    def dragLeaveEvent(self, event) -> None:
+        self._owner._preview_drag_leave(self)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event) -> None:
+        if self._owner._preview_drop(self, event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+
+class _PreviewCanvas(QWidget):
+    """Empty preview background: dropping here appends to the top level."""
+
+    def __init__(self, owner):
+        super().__init__()
+        self._owner = owner
+        self.setAcceptDrops(True)
+
+    def dragEnterEvent(self, event) -> None:
+        if self._owner._preview_drag_enter(self, event):
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event) -> None:
+        if self._owner._preview_drag_move(self, event):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:
+        if self._owner._preview_drop(self, event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+
 class _TileScrollArea(QScrollArea):
     """Scroll area that reports the width its tiles may use.
 
@@ -408,8 +578,18 @@ class CursorPreviewWidget(QFrame):
     restoreRequested = Signal()
     previewCursorActivated = Signal(str)
     previewCursorReleased = Signal()
+    # (theme key, FolderTree snapshot) whenever the user regroups cursors.
+    foldersChanged = Signal(str, dict)
+    collapsedChanged = Signal(bool)
 
-    def __init__(self, i18n: Translator, inherit_enabled: bool = True):
+    def __init__(
+        self,
+        i18n: Translator,
+        inherit_enabled: bool = True,
+        *,
+        collapsed: bool = False,
+        folder_layouts: dict[str, dict] | None = None,
+    ):
         super().__init__()
         self.setObjectName("card")
         self.i18n = i18n
@@ -422,6 +602,16 @@ class CursorPreviewWidget(QFrame):
         self._tile_columns = 0
         self._tile_cursor_names: list[str] = []
         self._cursor_files: dict[str, tuple[Path, str]] = {}
+        self._cursor_groups: list[CursorFileGroup] = []
+        self._group_by_member: dict[str, CursorFileGroup] = {}
+        self._group_by_rep: dict[str, CursorFileGroup] = {}
+        self._folder_layouts: dict[str, dict] = {
+            str(key): FolderTree.sanitize_data(value)
+            for key, value in (folder_layouts or {}).items()
+        }
+        self._folder_tree = FolderTree()
+        self._folder_theme_key = ""
+        self._folder_headers: dict[str, _FolderHeader] = {}
         self._mappings: dict[str, str] = {}
         self._animations: list[tuple[int, list[tuple[QPixmap, int, int, int]]]] = []
         self._frame_idx = 0
@@ -447,6 +637,9 @@ class CursorPreviewWidget(QFrame):
         self._decode_pool = QThreadPool(self)
         self._decode_pool.setMaxThreadCount(2)
         self._compact_mode = False
+        self._collapsed_mode = False
+        self._press_pending: dict | None = None
+        self._press_dragging = False
         self._preview_cursor_active = False
         self._active_tile_index: int | None = None
         self._override_applied = False
@@ -523,12 +716,39 @@ class CursorPreviewWidget(QFrame):
         self.restore_btn.setAccessibleName(i18n.tr("preview_restore"))
         self.restore_btn.clicked.connect(self.restore_original)
 
+        # Collapse swaps the whole grid for a one-row strip of main cursors.
+        self.btn_collapse = QPushButton()
+        self.btn_collapse.setObjectName("iconBtn")
+        self.btn_collapse.setCheckable(True)
+        self.btn_collapse.setFixedSize(_HEADER_CONTROL_HEIGHT, _HEADER_CONTROL_HEIGHT)
+        self.btn_collapse.setToolTip(i18n.tr("btn_preview_collapse_hint"))
+        self.btn_collapse.setAccessibleName(i18n.tr("btn_preview_collapse"))
+        self.btn_collapse.toggled.connect(lambda checked: self.set_collapsed(checked))
+
+        # Folder menu: group the cursors of this pack, or reset the grouping.
+        self.btn_new_folder = make_icon_button(
+            "folder", i18n.tr("preview_new_folder_hint"), size=_HEADER_CONTROL_HEIGHT
+        )
+        self.btn_new_folder.setObjectName("iconBtn")
+        self.btn_new_folder.setAccessibleName(i18n.tr("preview_new_folder_hint"))
+        self.btn_new_folder.setFixedSize(_HEADER_CONTROL_HEIGHT, _HEADER_CONTROL_HEIGHT)
+        folder_menu = QMenu(self.btn_new_folder)
+        self._act_new_cursor_folder = folder_menu.addAction(
+            i18n.tr("folder_new"), lambda: self._prompt_new_folder()
+        )
+        self._act_reset_cursor_layout = folder_menu.addAction(
+            i18n.tr("preview_reset_layout"), self.reset_cursor_layout
+        )
+        self.btn_new_folder.setMenu(folder_menu)
+
         title_group = QHBoxLayout()
         title_group.addWidget(self.title_lbl)
         title_group.addWidget(self.btn_play)
         title_group.addStretch()
         display_group = QHBoxLayout()
         display_group.addWidget(self.restore_btn)
+        display_group.addWidget(self.btn_collapse)
+        display_group.addWidget(self.btn_new_folder)
         display_group.addWidget(bg_seg)
         display_group.addWidget(self.btn_zoom)
         display_group.addWidget(self.inherit_toggle)
@@ -637,7 +857,7 @@ class CursorPreviewWidget(QFrame):
         selection_row.layout().setContentsMargins(8, 8, 8, 4)
         well_lay.addWidget(selection_row)
 
-        self._preview_content = QWidget()
+        self._preview_content = _PreviewCanvas(self)
         self._preview_grid = QGridLayout(self._preview_content)
         self._preview_grid.setContentsMargins(8, 8, 8, 8)
         self._preview_grid.setSpacing(12)
@@ -653,6 +873,15 @@ class CursorPreviewWidget(QFrame):
             lambda _value: self._drain_deferred_decodes()
         )
         well_lay.addWidget(self._preview_scroll, 1)
+
+        # Collapsed strip: only the main cursors, in one row beside the header.
+        self._strip_widget = _PreviewCanvas(self)
+        self._strip_layout = QHBoxLayout(self._strip_widget)
+        self._strip_layout.setContentsMargins(6, 4, 6, 4)
+        self._strip_layout.setSpacing(8)
+        self._strip_layout.addStretch(1)
+        self._strip_widget.setVisible(False)
+        well_lay.addWidget(self._strip_widget)
 
         self.hint_lbl = QLabel(i18n.tr("preview_hint"))
         self.hint_lbl.setObjectName("subtleText")
@@ -674,6 +903,8 @@ class CursorPreviewWidget(QFrame):
         self._feedback = ButtonFeedbackController(self)
         self._feedback.attach(self)
         self._refresh_icon_buttons()
+        if collapsed:
+            self.set_collapsed(True, emit=False)
 
     # --- Header helpers ----------------------------------------------------
     def _background_buttons(self) -> tuple[tuple[QPushButton, str, str, str], ...]:
@@ -694,6 +925,13 @@ class CursorPreviewWidget(QFrame):
         for button, mode, _name_key, _hint_key in self._background_buttons():
             button.setIcon(_swatch_icon(mode))
         refresh_button_icon(self.restore_btn)
+        self.btn_collapse.setIcon(
+            _toggle_icon(
+                ("sidebar-collapse", pal.text_secondary),
+                ("sidebar-expand", pal.text_secondary),
+            )
+        )
+        refresh_button_icon(self.btn_new_folder)
 
     def refresh_theme_icons(self) -> None:
         """Legacy alias used by retranslation/tests."""
@@ -725,6 +963,15 @@ class CursorPreviewWidget(QFrame):
         self.source_selector.lineEdit().setPlaceholderText(self.i18n.tr("preview_search"))
         self.default_btn.setText(self.i18n.tr("preview_default"))
         self.default_btn.setToolTip(self.i18n.tr("preview_default_hint"))
+        self.btn_collapse.setToolTip(self.i18n.tr("btn_preview_collapse_hint"))
+        self.btn_collapse.setAccessibleName(
+            self.i18n.tr("btn_preview_expand" if self._collapsed_mode else "btn_preview_collapse")
+        )
+        self.btn_new_folder.setToolTip(self.i18n.tr("preview_new_folder_hint"))
+        self.btn_new_folder.setAccessibleName(self.i18n.tr("preview_new_folder_hint"))
+        self._act_new_cursor_folder.setText(self.i18n.tr("folder_new"))
+        self._act_reset_cursor_layout.setText(self.i18n.tr("preview_reset_layout"))
+        self._arrange_preview_tiles()
 
         for selector in (self.target_selector, self.source_selector):
             current_data = selector.currentData()
@@ -750,6 +997,9 @@ class CursorPreviewWidget(QFrame):
             label.setText(self._cursor_option_label(name))
 
     # --- Layout -----------------------------------------------------------
+    def _visible_rep_set(self) -> set[str]:
+        return {group.representative for group in self._visible_groups()}
+
     def _columns_that_fit(self) -> int:
         """Return how many tiles fit side by side in the preview viewport."""
         if not self._tile_area_width:
@@ -758,25 +1008,124 @@ class CursorPreviewWidget(QFrame):
         spacing = self._preview_grid.horizontalSpacing()
         width = self._tile_area_width - margins.left() - margins.right()
         columns = (width + spacing) // (_TILE_MIN_WIDTH + spacing)
-        return max(1, min(columns, len(self._tile_widgets)))
+        visible = len(self._visible_rep_set()) if self._cursor_groups else len(self._tile_widgets)
+        return max(1, min(columns, visible or columns))
 
     def _on_tile_area_width_changed(self, width: int) -> None:
         self._tile_area_width = width
         if self._tile_widgets and self._columns_that_fit() != self._tile_columns:
             self._arrange_preview_tiles()
 
+    def _tile_widget_for(self, name: str) -> QWidget | None:
+        try:
+            index = self._tile_cursor_names.index(name)
+        except ValueError:
+            return None
+        return self._tile_widgets[index]
+
     def _arrange_preview_tiles(self) -> None:
-        """Wrap tiles for the available preview width without losing widgets."""
+        """Place tiles (and folder headings) for the current width/mode.
+
+        Expanded: folder headings span the grid and their tiles flow below,
+        exactly like a file-manager grouping.  Collapsed: the same tile
+        widgets move into the one-row main-cursor strip instead.
+        """
+        if getattr(self, "_collapsed_mode", False):
+            self._arrange_strip_tiles()
+            return
         while self._preview_grid.count():
-            self._preview_grid.takeAt(0)
+            item = self._preview_grid.takeAt(0)
+            if item.widget() is not None:
+                item.widget().setVisible(False)
         self._tile_columns = columns = self._columns_that_fit()
         # Equal stretch spreads the tiles over the whole width; columns left
         # over from a wider layout must not keep a share of it.
         for column in range(max(columns, self._preview_grid.columnCount())):
             self._preview_grid.setColumnStretch(column, 1 if column < columns else 0)
-        for index, tile in enumerate(self._tile_widgets):
-            self._preview_grid.addWidget(tile, index // columns, index % columns)
+        visible = self._visible_rep_set()
+        rows = self._folder_tree.flatten() if self._cursor_groups else []
+        placed_headers: set[str] = set()
+        if rows:
+            row = col = 0
+            for entry in rows:
+                if entry.kind == "folder":
+                    header = self._folder_headers.get(entry.node_id)
+                    if header is None:
+                        continue
+                    if entry.item_count and not (
+                        visible & set(self._folder_tree.descendant_item_ids(entry.node_id))
+                    ):
+                        continue
+                    if col:
+                        row += 1
+                        col = 0
+                    header.refresh(
+                        name=entry.name,
+                        collapsed=entry.collapsed,
+                        count_text=self.i18n.tr("folder_items", count=entry.item_count),
+                    )
+                    self._preview_grid.addWidget(header, row, 0, 1, columns)
+                    header.setVisible(True)
+                    placed_headers.add(entry.node_id)
+                    row += 1
+                    continue
+                if entry.node_id not in visible:
+                    continue
+                tile = self._tile_widget_for(entry.node_id)
+                if tile is None:
+                    continue
+                self._preview_grid.addWidget(tile, row, col)
+                tile.setVisible(True)
+                col += 1
+                if col >= columns:
+                    col = 0
+                    row += 1
+        else:
+            for index, tile in enumerate(self._tile_widgets):
+                tile.setVisible(True)
+                self._preview_grid.addWidget(tile, index // columns, index % columns)
+        for folder_id, header in self._folder_headers.items():
+            if folder_id not in placed_headers:
+                header.setVisible(False)
         QTimer.singleShot(0, self._drain_deferred_decodes)
+
+    def _main_strip_groups(self) -> list[CursorFileGroup]:
+        """The groups shown in the collapsed strip: main roles, at most 8."""
+        visible = self._visible_groups() if self._cursor_groups else []
+        by_role = {}
+        for group in visible:
+            if group.role is not None and group.role not in by_role:
+                by_role[group.role] = group
+        chosen = [by_role[role] for role in MAIN_STRIP_ROLES if role in by_role]
+        if not chosen:
+            chosen = list(visible)
+        return chosen[:MAIN_STRIP_LIMIT]
+
+    def _arrange_strip_tiles(self) -> None:
+        """Move tile widgets into the collapsed main-cursor strip."""
+        while self._strip_layout.count():
+            item = self._strip_layout.takeAt(0)
+            if item.widget() is not None:
+                item.widget().setVisible(False)
+        self._strip_layout.addStretch(1)
+        for header in self._folder_headers.values():
+            header.setVisible(False)
+        while self._preview_grid.count():
+            item = self._preview_grid.takeAt(0)
+            if item.widget() is not None:
+                item.widget().setVisible(False)
+        strip_names = {group.representative for group in self._main_strip_groups()}
+        for name in self._tile_cursor_names:
+            if name not in strip_names:
+                tile = self._tile_widget_for(name)
+                if tile is not None:
+                    tile.setVisible(False)
+        for group in self._main_strip_groups():
+            tile = self._tile_widget_for(group.representative)
+            if tile is None:
+                continue
+            self._strip_layout.insertWidget(self._strip_layout.count() - 1, tile)
+            tile.setVisible(True)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -792,11 +1141,55 @@ class CursorPreviewWidget(QFrame):
         super().resizeEvent(event)
         QTimer.singleShot(0, self._drain_deferred_decodes)
 
+    def _apply_collapsed_height(self) -> None:
+        """Minimum/maximum height for the expanded vs collapsed preview."""
+        if self._collapsed_mode:
+            self.setMinimumHeight(150)
+            self.setMaximumHeight(210)
+            self._preview_scroll.setMinimumHeight(0)
+        else:
+            self.setMinimumHeight(250 if self._compact_mode else 280)
+            self.setMaximumHeight(16_777_215)
+            self._preview_scroll.setMinimumHeight(90 if self._compact_mode else 120)
+
+    def set_collapsed(self, collapsed: bool, *, emit: bool = True) -> None:
+        """Shrink the preview to a strip holding only the main cursors.
+
+        The mapping selectors and hint hide with the grid; expanding brings
+        the full folder-organized grid back.  Emits :signal:`collapsedChanged`
+        so the owner can persist the choice (and give the freed room to the
+        pack library next to the preview).
+        """
+        collapsed = bool(collapsed)
+        if collapsed == self._collapsed_mode and hasattr(self, "_strip_widget"):
+            self.btn_collapse.blockSignals(True)
+            self.btn_collapse.setChecked(collapsed)
+            self.btn_collapse.blockSignals(False)
+            self._apply_collapsed_height()
+            return
+        self._collapsed_mode = collapsed
+        blocked = self.btn_collapse.blockSignals(True)
+        self.btn_collapse.setChecked(collapsed)
+        self.btn_collapse.blockSignals(blocked)
+        self.btn_collapse.setAccessibleName(
+            self.i18n.tr("btn_preview_expand" if collapsed else "btn_preview_collapse")
+        )
+        self._preview_scroll.setVisible(not collapsed)
+        self._strip_widget.setVisible(collapsed)
+        self._selection_row.setVisible(not collapsed)
+        self.hint_lbl.setVisible(not collapsed)
+        self._apply_collapsed_height()
+        self._arrange_preview_tiles()
+        if emit:
+            self.collapsedChanged.emit(collapsed)
+
+    def is_collapsed(self) -> bool:
+        return bool(getattr(self, "_collapsed_mode", False))
+
     def set_compact_density(self, compact: bool) -> None:
         """Use a shorter preview and tighter inner spacing in narrow windows."""
         self._compact_mode = compact
-        self.setMinimumHeight(250 if compact else 280)
-        self._preview_scroll.setMinimumHeight(90 if compact else 120)
+        self._apply_collapsed_height()
 
         outer_margins = (12, 10, 12, 8) if compact else (16, 14, 16, 12)
         well_margins = (6, 6, 6, 6) if compact else (10, 10, 10, 10)
@@ -852,17 +1245,178 @@ class CursorPreviewWidget(QFrame):
             force=True,
         )
 
-    def _visible_tile_names(self) -> list[str]:
-        names = sorted(self._cursor_files)
+    def _visible_groups(self) -> list[CursorFileGroup]:
+        """Distinct cursor groups for the current Essential/All mode."""
+        if not self._cursor_groups:
+            return [
+                CursorFileGroup(name, (name,), cursor_role_for_filename(name), path)
+                for name, (path, _theme) in sorted(self._cursor_files.items())
+            ]
         if self._mode != "essential":
-            return names
-        by_stem = {_cursor_stem(name): name for name in names}
-        preferred = [by_stem[stem] for stem in ESSENTIAL_CURSOR_NAMES if stem in by_stem]
-        rest = [
-            name for name in names
-            if name not in preferred and _cursor_stem(name) in CURSOR_FRIENDLY_NAMES
+            return list(self._cursor_groups)
+        essential_roles = {
+            role
+            for role in (cursor_role_for_filename(n) for n in ESSENTIAL_CURSOR_NAMES)
+            if role is not None
+        }
+        return [
+            group for group in self._cursor_groups
+            if group.role in essential_roles
+            or _cursor_stem(group.representative) in ESSENTIAL_CURSOR_NAMES
+            or _cursor_stem(group.representative) in CURSOR_FRIENDLY_NAMES
         ]
-        return preferred + rest
+
+    def _visible_tile_names(self) -> list[str]:
+        return [group.representative for group in self._visible_groups()]
+
+    # --- Cursor folders (FolderTree-backed) --------------------------------
+
+    def folder_layout(self, theme_key: str | None = None) -> dict:
+        """The persisted folder snapshot for a theme (defaults to the shown one)."""
+        key = theme_key or self._folder_theme_key
+        if key == self._folder_theme_key and self._folder_tree is not None:
+            return self._folder_tree.to_dict()
+        return self._folder_layouts.get(key, {})
+
+    def set_folder_layouts(self, layouts: dict[str, dict] | None) -> None:
+        """Replace every stored per-theme cursor layout (owner persists these)."""
+        self._folder_layouts = {
+            str(key): FolderTree.sanitize_data(value)
+            for key, value in (layouts or {}).items()
+        }
+
+    def set_folder_layout(self, theme_key: str, data: dict | None) -> None:
+        """Store one theme's layout; re-arrange immediately if it is shown."""
+        self._folder_layouts[str(theme_key)] = FolderTree.sanitize_data(data or {})
+        if str(theme_key) == self._folder_theme_key:
+            reps = [g.representative for g in self._cursor_groups]
+            self._folder_tree = FolderTree.from_dict(
+                self._folder_layouts[str(theme_key)], known_ids=reps
+            )
+            self._folder_tree.reconcile(reps)
+            self._sync_folder_headers()
+            self._arrange_preview_tiles()
+
+    def _emit_folder_layout(self) -> None:
+        if not self._folder_theme_key:
+            return
+        data = self._folder_tree.to_dict()
+        self._folder_layouts[self._folder_theme_key] = data
+        self.foldersChanged.emit(self._folder_theme_key, data)
+
+    def _expand_folder_ancestors(self, node_id: str) -> None:
+        parent = self._folder_tree.parent_of(node_id) or ROOT_ID
+        while parent:
+            self._folder_tree.set_collapsed(parent, False)
+            parent = self._folder_tree.parent_of(parent) or ROOT_ID
+
+    def create_cursor_folder(self, name: str, parent_id: str = ROOT_ID) -> str:
+        """Create a cursor folder; returns its id (``""`` if it cannot)."""
+        folder_id = self._folder_tree.create_folder(name or "", parent_id=parent_id)
+        if folder_id:
+            self._expand_folder_ancestors(folder_id)
+            self._sync_folder_headers()
+            self._emit_folder_layout()
+            self._arrange_preview_tiles()
+        return folder_id
+
+    def rename_cursor_folder(self, folder_id: str, name: str) -> bool:
+        if self._folder_tree.rename_folder(folder_id, name):
+            self._emit_folder_layout()
+            self._arrange_preview_tiles()
+            return True
+        return False
+
+    def ungroup_cursor_folder(self, folder_id: str) -> bool:
+        if self._folder_tree.delete_folder(folder_id):
+            self._sync_folder_headers()
+            self._emit_folder_layout()
+            self._arrange_preview_tiles()
+            return True
+        return False
+
+    def toggle_cursor_folder(self, folder_id: str) -> bool:
+        collapsed = self._folder_tree.toggle_collapsed(folder_id)
+        self._emit_folder_layout()
+        self._arrange_preview_tiles()
+        return collapsed
+
+    def move_cursor(
+        self, node_id: str, parent_id: str = ROOT_ID, index: int | None = None
+    ) -> bool:
+        """Move a cursor/folder to ``index`` in ``parent_id`` (drag & drop)."""
+        if self._folder_tree.move(node_id, parent_id=parent_id, index=index):
+            self._expand_folder_ancestors(node_id)
+            self._sync_folder_headers()
+            self._emit_folder_layout()
+            self._arrange_preview_tiles()
+            return True
+        return False
+
+    def move_cursor_before(self, node_id: str, target_id: str, *, after: bool = False) -> bool:
+        if self._folder_tree.move_before(node_id, target_id, after=after):
+            self._expand_folder_ancestors(node_id)
+            self._sync_folder_headers()
+            self._emit_folder_layout()
+            self._arrange_preview_tiles()
+            return True
+        return False
+
+    def reset_cursor_layout(self) -> None:
+        """Drop all folders/order for this theme back to the default order."""
+        reps = [group.representative for group in self._cursor_groups]
+        self._folder_tree = FolderTree()
+        self._folder_tree.reconcile(reps)
+        for header in self._folder_headers.values():
+            header.deleteLater()
+        self._folder_headers.clear()
+        self._emit_folder_layout()
+        self._arrange_preview_tiles()
+
+    def _prompt_new_folder(self, parent_id: str = ROOT_ID, with_item: str | None = None) -> str:
+        name, ok = QInputDialog.getText(
+            self,
+            self.i18n.tr("preview_folder_prompt_title"),
+            self.i18n.tr("folder_name_prompt"),
+        )
+        if not ok or not name.strip():
+            return ""
+        folder_id = self.create_cursor_folder(name, parent_id=parent_id)
+        if folder_id and with_item:
+            self._folder_tree.move_into(with_item, folder_id)
+            self._emit_folder_layout()
+            self._arrange_preview_tiles()
+        return folder_id
+
+    def _prompt_rename_folder(self, folder_id: str) -> None:
+        current = self._folder_tree.folder_name(folder_id)
+        name, ok = QInputDialog.getText(
+            self,
+            self.i18n.tr("folder_rename"),
+            self.i18n.tr("folder_name_prompt"),
+            text=current,
+        )
+        if ok and name.strip():
+            self.rename_cursor_folder(folder_id, name)
+
+    def _sync_folder_headers(self) -> None:
+        """Create header widgets for folders that contain visible cursors."""
+        visible = self._visible_rep_set()
+        wanted: dict[str, str] = {}
+        for row in self._folder_tree.flatten(include_collapsed=True):
+            if row.kind != "folder":
+                continue
+            descendants = set(self._folder_tree.descendant_item_ids(row.node_id))
+            if visible & descendants:
+                wanted[row.node_id] = row.name
+        for folder_id in list(self._folder_headers):
+            if folder_id not in wanted:
+                self._folder_headers.pop(folder_id).deleteLater()
+        for folder_id in wanted:
+            if folder_id not in self._folder_headers:
+                header = _FolderHeader(self, folder_id)
+                header.setParent(self._preview_content)
+                self._folder_headers[folder_id] = header
 
     # --- Click-driven preview cursor ---------------------------------------
     def is_preview_cursor_active(self) -> bool:
@@ -952,40 +1506,285 @@ class CursorPreviewWidget(QFrame):
         if was_active:
             self.previewCursorReleased.emit()
 
+    def _folder_id_for(self, widget: QWidget | None) -> str | None:
+        node = widget
+        while node is not None:
+            if isinstance(node, _FolderHeader):
+                return node.folder_id
+            node = node.parentWidget()
+        return None
+
+    def _click_tile(self, index: int) -> bool:
+        """The click half of the press/release pair (see :meth:`eventFilter`)."""
+        if self._preview_cursor_active:
+            if index == self._active_tile_index:
+                self.dismiss_preview_cursor()
+            else:
+                self.activate_preview_cursor(index)
+            return True
+        return self.activate_preview_cursor(index)
+
+    def _drag_payload(self, kind: str, node_id: str) -> QMimeData:
+        mime = QMimeData()
+        mime.setData(
+            CURSOR_DRAG_MIME,
+            json.dumps({"kind": kind, "id": node_id}).encode("utf-8"),
+        )
+        mime.setText(node_id)
+        return mime
+
+    def _parse_drag_mime(self, mime) -> tuple[str, str] | None:
+        if mime is None:
+            return None
+        if mime.hasFormat(CURSOR_DRAG_MIME):
+            try:
+                payload = json.loads(bytes(mime.data(CURSOR_DRAG_MIME)).decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                return None
+            kind, node_id = str(payload.get("kind") or ""), str(payload.get("id") or "")
+            return (kind, node_id) if kind in ("cursor", "folder") and node_id else None
+        text = mime.text() if mime.hasText() else ""
+        if text in self._group_by_rep:
+            return ("cursor", text)
+        if text and self._folder_tree.is_folder(text):
+            return ("folder", text)
+        return None
+
+    def _start_tile_drag(self, pending: dict) -> None:
+        source = pending.get("widget")
+        if source is None:
+            return
+        drag = QDrag(source)
+        drag.setMimeData(self._drag_payload(pending["kind"], pending["id"]))
+        pixmap = source.grab()
+        if not pixmap.isNull():
+            drag.setPixmap(pixmap)
+            point = pending.get("pos")
+            if point is not None:
+                hot = source.mapFromGlobal(point)
+                drag.setHotSpot(QPoint(max(0, hot.x()), max(0, hot.y())))
+        self._press_dragging = True
+        drag.exec(Qt.DropAction.MoveAction)
+        self._press_dragging = False
+        self._press_pending = None
+        self._swallow_release = True
+
+    def _preview_drag_enter(self, widget, event) -> bool:
+        if self._parse_drag_mime(event.mimeData()) is None:
+            return False
+        self._clear_drop_highlights()
+        if isinstance(widget, _DropHighlightWidget):
+            widget._set_drop_highlight(True)
+        return True
+
+    def _preview_drag_move(self, widget, event) -> bool:
+        return self._parse_drag_mime(event.mimeData()) is not None
+
+    def _preview_drag_leave(self, widget) -> None:
+        self._clear_drop_highlights()
+
+    def _clear_drop_highlights(self) -> None:
+        for tile in self._tile_widgets:
+            if isinstance(tile, _PreviewTile):
+                tile._set_drop_highlight(False)
+        for header in self._folder_headers.values():
+            header._set_drop_highlight(False)
+
+    def _preview_drop(self, widget, event) -> bool:
+        parsed = self._parse_drag_mime(event.mimeData())
+        self._clear_drop_highlights()
+        if parsed is None:
+            return False
+        kind, node_id = parsed
+        tree = self._folder_tree
+        if isinstance(widget, _FolderHeader):
+            folder_id = widget.folder_id
+            if not tree.move_into(node_id, folder_id):
+                return False
+            tree.set_collapsed(folder_id, False)
+            self._expand_folder_ancestors(node_id)
+        elif isinstance(widget, _PreviewTile):
+            after = False
+            position = event.position() if hasattr(event, "position") else None
+            if position is not None:
+                after = position.x() > widget.width() / 2
+            if not tree.move_before(node_id, widget.cursor_name, after=after):
+                return False
+            self._expand_folder_ancestors(node_id)
+        else:  # preview background: back to the top level, at the end
+            if not tree.move_into(node_id, ROOT_ID):
+                return False
+        self._sync_folder_headers()
+        self._emit_folder_layout()
+        self._arrange_preview_tiles()
+        return True
+
+    def _show_tile_context_menu(self, name: str, global_pos: QPoint) -> None:
+        menu = QMenu(self)
+        if name in self._tile_cursor_names:
+            menu.addAction(
+                name,
+                lambda: self._click_tile(self._tile_cursor_names.index(name)),
+            )
+        menu.addSeparator()
+        move_menu = menu.addMenu(self.i18n.tr("move_to_folder"))
+        parent = self._folder_tree.parent_of(name)
+        if parent:
+            move_menu.addAction(
+                self.i18n.tr("move_to_top_level"),
+                lambda: self.move_cursor(name, ROOT_ID),
+            )
+        folder_rows = [
+            row for row in self._folder_tree.flatten(include_collapsed=True)
+            if row.kind == "folder" and row.node_id != parent
+        ]
+        for row in folder_rows:
+            label = "    " * row.depth + row.name
+            move_menu.addAction(
+                label, lambda _fid=row.node_id, n=name: self.move_cursor(n, _fid)
+            )
+        move_menu.addAction(
+            self.i18n.tr("new_folder_with_item"),
+            lambda: self._prompt_new_folder(with_item=name),
+        )
+        menu.exec(global_pos)
+
+    def _show_folder_context_menu(self, folder_id: str, global_pos: QPoint) -> None:
+        menu = QMenu(self)
+        folder = next(
+            (r for r in self._folder_tree.flatten(include_collapsed=True)
+             if r.kind == "folder" and r.node_id == folder_id),
+            None,
+        )
+        if folder is not None and folder.collapsed:
+            menu.addAction(self.i18n.tr("folder_expand"), lambda: self.toggle_cursor_folder(folder_id))
+        else:
+            menu.addAction(self.i18n.tr("folder_collapse_action"), lambda: self.toggle_cursor_folder(folder_id))
+        menu.addAction(self.i18n.tr("folder_rename"), lambda: self._prompt_rename_folder(folder_id))
+        menu.addAction(
+            self.i18n.tr("folder_new"),
+            lambda: self._prompt_new_folder(parent_id=folder_id),
+        )
+        menu.addSeparator()
+        menu.addAction(self.i18n.tr("folder_ungroup"), lambda: self.ungroup_cursor_folder(folder_id))
+        menu.exec(global_pos)
+
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         """Turn preview clicks into app-wide cursor preview without extra UI.
 
         Clicks land here before any widget sees them, so a click that only
         dismisses (or starts) the preview never triggers the widget underneath.
+        A press that *moves* past Qt's drag distance instead starts a
+        drag & drop of the tile/folder (activation waits for the release,
+        so a plain click behaves exactly as before), and a right-click
+        opens the folder menu for the tile/header.
         """
         etype = event.type()
         if etype == QEvent.Type.KeyPress:
             key = event.key() if hasattr(event, "key") else None
+            if key == Qt.Key.Key_Escape:
+                self._press_pending = None
+                self._press_dragging = False
             if self._preview_cursor_active and key == Qt.Key.Key_Escape:
                 self.dismiss_preview_cursor()
                 return True
             return False
-        if etype in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick):
+        if etype == QEvent.Type.MouseMove:
+            pending = self._press_pending
+            if pending is not None and not self._press_dragging:
+                buttons = event.buttons() if hasattr(event, "buttons") else Qt.MouseButton.NoButton
+                if buttons & Qt.MouseButton.LeftButton:
+                    global_pos = (
+                        event.globalPosition().toPoint()
+                        if hasattr(event, "globalPosition")
+                        else pending["pos"]
+                    )
+                    distance = QApplication.startDragDistance()
+                    if (global_pos - pending["pos"]).manhattanLength() > distance:
+                        self._start_tile_drag(pending)
+                        return True
+            return False
+        if etype == QEvent.Type.MouseButtonPress:
             widget = watched if isinstance(watched, QWidget) else None
             if widget is None:
                 return False
+            folder_id = self._folder_id_for(widget)
+            index = self._tile_index_for(widget)
+            button = event.button() if hasattr(event, "button") else Qt.MouseButton.NoButton
+            global_pos = (
+                event.globalPosition().toPoint()
+                if hasattr(event, "globalPosition")
+                else widget.mapToGlobal(QPoint(0, 0))
+            )
+            if button == Qt.MouseButton.RightButton:
+                if folder_id is not None:
+                    self._show_folder_context_menu(folder_id, global_pos)
+                    return True
+                if index is not None:
+                    self._show_tile_context_menu(self._tile_cursor_names[index], global_pos)
+                    return True
+                return False
+            if button != Qt.MouseButton.LeftButton:
+                return False
+            if folder_id is not None:
+                self._press_pending = {
+                    "kind": "folder", "id": folder_id, "pos": global_pos, "widget": widget,
+                }
+                self._press_dragging = False
+                self._swallow_release = True
+                return True
+            if index is not None:
+                self._press_pending = {
+                    "kind": "cursor",
+                    "id": self._tile_cursor_names[index],
+                    "pos": global_pos,
+                    "widget": widget,
+                    "index": index,
+                }
+                self._press_dragging = False
+                self._swallow_release = True
+                return True
+            if self._preview_cursor_active:
+                # Any other click removes the preview.
+                self.dismiss_preview_cursor()
+                self._swallow_release = True
+                return True
+            return False
+        if etype == QEvent.Type.MouseButtonRelease:
+            pending, self._press_pending = self._press_pending, None
+            if pending is not None:
+                was_dragging, self._press_dragging = self._press_dragging, False
+                if was_dragging:
+                    self._swallow_release = False
+                    return True
+                if pending["kind"] == "folder":
+                    self.toggle_cursor_folder(pending["id"])
+                    self._swallow_release = False
+                    return True
+                self._swallow_release = False
+                return self._click_tile(pending["index"])
+            if self._swallow_release:
+                self._swallow_release = False
+                return True
+            return False
+        if etype == QEvent.Type.MouseButtonDblClick:
+            widget = watched if isinstance(watched, QWidget) else None
+            if widget is None or not hasattr(event, "button"):
+                return False
+            if event.button() != Qt.MouseButton.LeftButton:
+                return False
             index = self._tile_index_for(widget)
             if self._preview_cursor_active:
-                # Any click removes the preview; a click on a different tile
-                # switches to that tile's cursor in the same gesture.
                 if index is None or index == self._active_tile_index:
                     self.dismiss_preview_cursor()
                 else:
                     self.activate_preview_cursor(index)
-                self._swallow_release = event.button() == Qt.MouseButton.LeftButton
+                self._swallow_release = True
                 return True
-            if index is not None and event.button() == Qt.MouseButton.LeftButton:
+            if index is not None:
                 self._swallow_release = self.activate_preview_cursor(index)
                 return self._swallow_release
             return False
-        if etype == QEvent.Type.MouseButtonRelease and self._swallow_release:
-            self._swallow_release = False
-            return True
         return False
 
     def _on_inherit_toggled(self, checked: bool) -> None:
@@ -1004,17 +1803,27 @@ class CursorPreviewWidget(QFrame):
 
     def clear_preview(self) -> None:
         self.dismiss_preview_cursor()
+        self._press_pending = None
+        self._press_dragging = False
         self._generation += 1
         self._cancel_pending_decodes()
         self._loaded_key = None
         self._anim_timer.stop()
         self._animations.clear()
         self.btn_play.setVisible(False)
+        for tile in self._tile_widgets:
+            tile.deleteLater()
+        for header in self._folder_headers.values():
+            header.deleteLater()
+        self._folder_headers.clear()
+        self._cursor_groups = []
+        self._group_by_member = {}
+        self._group_by_rep = {}
         while self._preview_grid.count():
-            item = self._preview_grid.takeAt(0)
-            tile = item.widget()
-            if tile is not None:
-                tile.deleteLater()
+            self._preview_grid.takeAt(0)
+        while self._strip_layout.count():
+            self._strip_layout.takeAt(0)
+        self._strip_layout.addStretch(1)
         self._tiles.clear()
         self._tile_widgets.clear()
         self._tile_cursor_names.clear()
@@ -1130,22 +1939,58 @@ class CursorPreviewWidget(QFrame):
                         path.name, (path, "" if dir_idx == 0 else theme_dir.name)
                     )
 
-        self._mappings = {
-            target: source
-            for target, source in self._mappings.items()
-            if target in self._cursor_files and source in self._cursor_files and target != source
+        # One tile per distinct cursor: alias names (left_ptr/arrow/X_cursor/
+        # hash files…) collapse into their canonical-role group, so a Linux
+        # pack no longer floods the preview with the same image dozens of
+        # times.  Mappings normalize to group representatives on both sides.
+        self._cursor_groups = group_cursor_files(self._cursor_files)
+        self._group_by_member = {
+            member: group for group in self._cursor_groups for member in group.members
         }
-        if not isinstance(selected_target, str) or selected_target not in self._cursor_files:
-            selected_target = next(iter(sorted(self._cursor_files)), None)
+        self._group_by_rep = {group.representative: group for group in self._cursor_groups}
+
+        def _rep_of(name: object) -> str | None:
+            if not isinstance(name, str):
+                return None
+            group = self._group_by_member.get(name)
+            return group.representative if group is not None else None
+
+        normalized: dict[str, str] = {}
+        for target_name, source_name in self._mappings.items():
+            target_rep, source_rep = _rep_of(target_name), _rep_of(source_name)
+            if target_rep and source_rep and target_rep != source_rep:
+                normalized[target_rep] = source_rep
+        self._mappings = normalized
+
+        if _rep_of(selected_target) is None:
+            selected_target = self._cursor_groups[0].representative if self._cursor_groups else None
+        else:
+            selected_target = _rep_of(selected_target)
         selected_source = (
             self._mappings.get(selected_target, selected_target)
             if isinstance(selected_target, str)
             else None
         )
 
-        tile_names = self._visible_tile_names()
-        for index, name in enumerate(tile_names):
-            tile = QWidget()
+        # Folder layout for this theme (persisted via foldersChanged).
+        self._folder_theme_key = theme_path.name
+        stored_layout = self._folder_layouts.get(self._folder_theme_key)
+        reps = [group.representative for group in self._cursor_groups]
+        self._folder_tree = FolderTree.from_dict(stored_layout, known_ids=reps)
+        layout_changed = self._folder_tree.reconcile(reps)
+        visible_reps = self._visible_rep_set()
+        self._sync_folder_headers()
+
+        # Create tiles in folder order so folder headers can span the grid.
+        ordered_reps: list[str] = []
+        for entry in self._folder_tree.flatten(include_collapsed=True):
+            if entry.kind == "item" and entry.node_id in visible_reps:
+                ordered_reps.append(entry.node_id)
+        for rep in reps:  # safety net; reconcile already placed every rep
+            if rep in visible_reps and rep not in ordered_reps:
+                ordered_reps.append(rep)
+        for index, name in enumerate(ordered_reps):
+            tile = _PreviewTile(self, name)
             cell = QVBoxLayout(tile)
             cell.setContentsMargins(4, 4, 4, 4)
             cell.setSpacing(4)
@@ -1170,10 +2015,13 @@ class CursorPreviewWidget(QFrame):
             else:
                 self._deferred_decodes.append((index, name, source))
         self._arrange_preview_tiles()
+        if stored_layout is not None and layout_changed:
+            self._emit_folder_layout()
         QTimer.singleShot(0, self._drain_deferred_decodes)
         self.target_selector.blockSignals(True)
         self.source_selector.blockSignals(True)
-        for name in sorted(self._cursor_files):
+        for group in self._cursor_groups:
+            name = group.representative
             option = self._cursor_option_label(name)
             self.target_selector.addItem(option, name)
             self.source_selector.addItem(option, name)
@@ -1190,7 +2038,7 @@ class CursorPreviewWidget(QFrame):
         self.target_selector.setEnabled(bool(self._cursor_files))
         self.source_selector.setEnabled(bool(self._cursor_files))
         self.default_btn.setEnabled(bool(self._cursor_files))
-        self.mode_selector.setVisible(len(self._cursor_files) > len(ESSENTIAL_CURSOR_NAMES) // 2)
+        self.mode_selector.setVisible(len(self._cursor_groups) > len(ESSENTIAL_CURSOR_NAMES) // 2)
         self._restart_animation()
 
     def _cursor_option_label(self, name: str) -> str:
@@ -1221,6 +2069,14 @@ class CursorPreviewWidget(QFrame):
             self._on_mapping_changed(target, source)
 
     def _on_mapping_changed(self, target: str, source: str) -> None:
+        # Normalize alias names to their group representative: the stored
+        # mapping (and the generated theme) works per distinct cursor.
+        target_group = self._group_by_member.get(target)
+        if target_group is not None:
+            target = target_group.representative
+        source_group = self._group_by_member.get(source)
+        if source_group is not None:
+            source = source_group.representative
         if source == target:
             self._mappings.pop(target, None)
         else:
@@ -1297,6 +2153,10 @@ class CursorPreviewWidget(QFrame):
         if index == self._active_tile_index:
             self.refresh_preview_cursor()
         tip = self._tile_tooltip(name, source, pix, inherited_from)
+        group = self._group_by_rep.get(name)
+        if group is not None and len(group.members) > 1:
+            aliases = ", ".join(m for m in group.members if m != name)
+            tip += f"\n{self.i18n.tr('preview_aliases_tooltip', count=len(group.members) - 1, names=aliases)}"
         canvas.setToolTip(tip)
         label.setToolTip(tip)
         if len(frames) > 1:
@@ -1384,6 +2244,17 @@ class CursorPreviewWidget(QFrame):
             return True
         if index < 0 or index >= len(self._tile_widgets):
             return False
+        if index < len(self._tile_cursor_names):
+            parent = self._folder_tree.parent_of(self._tile_cursor_names[index]) or ROOT_ID
+            while parent:
+                row = next(
+                    (r for r in self._folder_tree.flatten(include_collapsed=True)
+                     if r.kind == "folder" and r.node_id == parent),
+                    None,
+                )
+                if row is not None and row.collapsed:
+                    return False  # hidden until the folder expands
+                parent = self._folder_tree.parent_of(parent) or ROOT_ID
         viewport = self._preview_scroll.viewport()
         # Before the first layout there is no useful geometry.  Decode a small
         # initial batch so async previews still populate as soon as shown.
@@ -1477,9 +2348,11 @@ class CursorPreviewWidget(QFrame):
 
 
 __all__ = [
+    "CURSOR_DRAG_MIME",
     "CURSOR_FRIENDLY_NAMES",
     "CURSOR_FRIENDLY_TRANSLATION_KEYS",
     "CheckerboardCanvas",
     "CursorPreviewWidget",
     "ESSENTIAL_CURSOR_NAMES",
+    "MAIN_STRIP_ROLES",
 ]

@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
 from .. import APP_VERSION
-from ..core.archive_safe import check_theme_link, create_links
-from ..core.i18n import tr
-from ..core.randomizer import (
+from cursor_shuffle.core.archive_safe import check_theme_link, create_links
+from cursor_shuffle.core.i18n import tr
+from cursor_shuffle.core.randomizer import (
     canonical_role_assignments,
     default_settings,
     get_config_dir,
@@ -57,7 +57,8 @@ MAX_BACKUP_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
 PORTABLE_SETTINGS_KEYS = {
     "size", "interval_minutes", "random_pool_mode", "random_included",
     "reset_timer_on_manual", "hotkey", "gnome_shortcut", "close_behavior",
-    "preview_inherit_parent", "instant_size_apply", "language", "appearance",
+    "preview_inherit_parent", "preview_collapsed", "pack_folders",
+    "preview_cursor_folders", "instant_size_apply", "language", "appearance",
     "shuffle_triggers", "clicks_per_shuffle", "startup_delay_seconds",
     "schedule_times", "idle_minutes", "per_role_random_percent",
     "per_role_avoid_last", "auto_cooldown_seconds", "pinned_roles",

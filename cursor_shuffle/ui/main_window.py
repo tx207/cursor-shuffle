@@ -75,17 +75,18 @@ from ..cursors.cursor_customization import (
     mixed_theme_sources,
     remove_custom_cursor_theme,
 )
-from ..cursors.windows_cursor import (
+from cursor_engines.windows_pack import (
     install_theme,
     looks_like_windows_pack,
     theme_dirname,
     usable_themes,
 )
-from ..core.archive_safe import find_themes, is_archive
+from cursor_shuffle.core.archive_safe import find_themes, is_archive
 from ..core import agent
-from ..core.i18n import Translator, set_default_language
+from cursor_engines.folder_tree import ROOT_ID, FolderTree
+from cursor_shuffle.core.i18n import Translator, set_default_language
 from ..platforms.linux import IPC_SERVER_NAME, readable_shortcut, update_ini_section
-from ..core.randomizer import (
+from cursor_shuffle.core.randomizer import (
     CANONICAL_ROLES,
     CONFIG_DIR,
     LEGACY_MODE_TO_TRIGGERS,
@@ -130,19 +131,26 @@ from .components.dialogs import BlzGuideDialog, MissingCursorImportDialog
 from .components.library_list import (
     ROLE_ACTIVE,
     ROLE_ACTIVE_TAG,
+    ROLE_COLLAPSED,
     ROLE_COUNT,
+    ROLE_DEPTH,
+    ROLE_FOLDER_ID,
     ROLE_GENERATED,
     ROLE_ID,
+    ROLE_KIND,
     ROLE_MISSING_ROLES,
     ROLE_MISSING_TAG,
     ROLE_MIXED,
     ROLE_MIXED_TAG,
+    ROLE_PARENT_FOLDER,
     ROLE_PATH,
     ROLE_POOL_TAG,
     ROLE_SUBTITLE,
+    ROLE_UNDER_COLLAPSED,
     ROLE_USER,
     ROLE_VIRTUAL,
 )
+from .theme.icons import icon as svg_icon
 from .state import UiState, apply_window_state
 from .views.about import AboutView
 from .views.auto import AutoView
@@ -238,6 +246,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(*WINDOW_MIN_SIZE)
 
         self.themes: list[dict] = []
+        self._pack_tree = FolderTree.from_dict(self.settings.get("pack_folders"))
         self._default_mode = bool(self.settings.get("default_mode", False))
         saved_theme = self.settings.get("active_theme", "")
         # ``current_id`` always describes a cursor actually applied by the app.
@@ -310,6 +319,9 @@ class MainWindow(QMainWindow):
         self.countdown_ticker.start()
 
         self.build_ui()
+        library_view = getattr(getattr(self, "views", None), "library", None)
+        if library_view is not None:
+            library_view.set_preview_collapsed(bool(self.settings.get("preview_collapsed", False)))
         # A crash or force-quit during a desktop preview would otherwise leave
         # the throwaway theme applied; clean that up before anything else.
         self._cleanup_interrupted_desktop_preview()
@@ -942,7 +954,7 @@ class MainWindow(QMainWindow):
     def _select_theme_by_id(self, theme_id: str) -> bool:
         """Show a pack.  Unlike a click on it, this does not choose the shuffle mode."""
         for i in range(self.list.count()):
-            if self.list.item(i).data(ROLE_ID) == theme_id:
+            if theme_id and self.list.item(i).data(ROLE_ID) == theme_id:
                 blocked = self.list.blockSignals(True)
                 try:
                     self.list.setCurrentRow(i)
@@ -1035,6 +1047,11 @@ class MainWindow(QMainWindow):
                 continue
             sock.waitForReadyRead(200)
             cmd = bytes(sock.readAll()).decode("utf-8", errors="surrogateescape").strip()
+            if cmd.startswith("ENGINE:"):
+                # cursor_engines request from another app: answered (possibly
+                # asynchronously) by _handle_engine_ipc, which owns the socket.
+                self._handle_engine_ipc(sock, cmd.split(":", 1)[1].strip())
+                continue
             reply = "ERROR:unknown-command"
             if cmd == "DEFAULT":
                 reply = "DEFAULT" if self.apply_default_cursor() else "DEFAULT_ERROR"
@@ -1130,6 +1147,96 @@ class MainWindow(QMainWindow):
             sock.write(reply.encode("utf-8", "surrogateescape"))
             sock.flush()
             sock.disconnectFromServer()
+
+    # --- cursor_engines requests over IPC (other-app calling surface) -------
+    def _engine_context(self):
+        """The live capabilities handed to ``cursor_engines.service``."""
+        from cursor_engines.service import EngineContext
+
+        return EngineContext(
+            mode="window",
+            version=APP_VERSION,
+            window_visible=self.isVisible(),
+            get_pack_folders=lambda: dict(self.settings.get("pack_folders") or {}),
+            set_pack_folders=self._engine_set_pack_folders,
+        )
+
+    def _engine_set_pack_folders(self, data) -> dict:
+        """Replace the library's pack folders from an engine request."""
+        tree = FolderTree.from_dict(data)
+        self._pack_tree = tree
+        tree.reconcile([theme["id"] for theme in self.themes])
+        self.settings["pack_folders"] = tree.to_dict()
+        self.save_settings()
+        self._refresh_library_rows()
+        return tree.to_dict()
+
+    @staticmethod
+    def _write_engine_reply(sock, reply: dict) -> None:
+        try:
+            sock.write(json.dumps(reply, ensure_ascii=False).encode("utf-8", "surrogateescape"))
+            sock.flush()
+        except (RuntimeError, OSError):
+            pass  # the caller went away; nothing left to answer to
+        try:
+            sock.disconnectFromServer()
+        except (RuntimeError, OSError):
+            pass
+
+    def _handle_engine_ipc(self, sock, payload: str) -> None:
+        """Serve one ``ENGINE:<json>`` request without opening (or blocking) the UI.
+
+        Folder transforms and pack-folder writes run here on the GUI thread;
+        pack conversions run on a background task and the reply is written
+        when they finish, so a hidden tray window stays responsive and other
+        IPC commands keep flowing meanwhile.
+        """
+        from cursor_engines.service import handle_engine_request, is_slow_engine_action
+
+        try:
+            request = json.loads(payload)
+        except ValueError as exc:
+            self._write_engine_reply(sock, {
+                "id": None, "ok": False,
+                "error": {"code": "bad_request", "message": f"ENGINE payload is not valid JSON: {exc}"},
+            })
+            return
+        try:
+            context = self._engine_context()
+        except Exception:
+            from cursor_engines.service import EngineContext
+
+            context = EngineContext(
+                mode="window", version=APP_VERSION, window_visible=self.isVisible()
+            )
+        action = request.get("action") if isinstance(request, dict) else None
+        if not is_slow_engine_action(action):
+            self._write_engine_reply(sock, handle_engine_request(request, context))
+            return
+        request_id = request.get("id") if isinstance(request, dict) else None
+        task = _BackgroundTask(
+            lambda progress: handle_engine_request(request, context, progress=progress), self
+        )
+        self._background_tasks.append(task)
+
+        def _finish(reply: dict) -> None:
+            if task in self._background_tasks:
+                self._background_tasks.remove(task)
+            self._write_engine_reply(sock, reply)
+            task.deleteLater()
+
+        def _failed(message: str) -> None:
+            _finish({"id": request_id, "ok": False,
+                     "error": {"code": "engine_error", "message": message}})
+
+        def _cancelled() -> None:
+            _finish({"id": request_id, "ok": False,
+                     "error": {"code": "cancelled", "message": "Engine request cancelled"}})
+
+        task.succeeded.connect(_finish)
+        task.failed.connect(_failed)
+        task.cancelled.connect(_cancelled)
+        task.start()
 
     # --- UI Construction -----------------------------------------------------
     def build_ui(self) -> None:
@@ -1836,7 +1943,10 @@ class MainWindow(QMainWindow):
         visible_rows = 0
         if hasattr(self, "list"):
             visible_rows = sum(
-                1 for i in range(self.list.count()) if not self.list.item(i).isHidden()
+                1
+                for i in range(self.list.count())
+                if not self.list.item(i).isHidden()
+                and self.list.item(i).data(ROLE_KIND) != "folder"
             )
         filter_active = bool(
             hasattr(self, "search") and self.search.text().strip()
@@ -2489,38 +2599,33 @@ class MainWindow(QMainWindow):
         if ensure_pool_initialized(self.settings, self.themes):
             self.save_settings()
 
-        included_set = set(self.settings.get("random_included", []))
+        self._reconcile_pack_tree()
+        self._fill_library_rows()
 
-        from PySide6.QtWidgets import QListWidgetItem
-
-        self._populating_list = True
-        # Do not let list.clear()/setCurrentRow() trigger a transient empty
-        # details panel and a second preview decode.  Details are synchronized
-        # explicitly once after the new row has been selected.
+        # Selection below must not fire currentItemChanged: details (and the
+        # shuffle-mode sync only a real click should trigger) run explicitly.
         signals_were_blocked = self.list.blockSignals(True)
-        self.list.clear()
-        for t in self.themes:
-            item = QListWidgetItem()
-            self._fill_library_item(item, t, included_set)
-            self.list.addItem(item)
-        self._populating_list = False
-
-        self.filter_themes(self.search.text())
-        selected_row = -1
-        preferred_id = library_current_id
-        if preferred_id not in {theme["id"] for theme in self.themes}:
-            preferred_id = (
-                "" if self._default_mode else self.settings.get("custom_cursor_base_id", "")
-            )
-        for i in range(self.list.count()):
-            if self.list.item(i).data(ROLE_ID) == preferred_id:
-                selected_row = i
-                break
-        if selected_row >= 0:
-            self.list.setCurrentRow(selected_row)
-        elif self.list.count() > 0:
-            self.list.setCurrentRow(0)
-        self.list.blockSignals(signals_were_blocked)
+        try:
+            self.filter_themes(self.search.text())
+            selected_row = -1
+            preferred_id = library_current_id
+            if preferred_id not in {theme["id"] for theme in self.themes}:
+                preferred_id = (
+                    "" if self._default_mode else self.settings.get("custom_cursor_base_id", "")
+                )
+            for i in range(self.list.count()):
+                row_id = self.list.item(i).data(ROLE_ID)
+                if row_id and row_id == preferred_id:
+                    selected_row = i
+                    break
+            if selected_row >= 0:
+                self.list.setCurrentRow(selected_row)
+            else:
+                first_pack = self._first_pack_row()
+                if first_pack >= 0:
+                    self.list.setCurrentRow(first_pack)
+        finally:
+            self.list.blockSignals(signals_were_blocked)
         self.show_details(self.list.currentItem(), force_preview=preview_force)
         if not self.themes:
             self.info.setText(self.tr_key("no_themes_found"))
@@ -2529,7 +2634,232 @@ class MainWindow(QMainWindow):
         self._update_status_indicator()
         self._prime_thumbnails_async(self.themes)
 
-    def _fill_library_item(self, item, t: dict, included_set: set) -> None:
+    # --- Pack folders (FolderTree-backed library grouping) ------------------
+
+    def _reconcile_pack_tree(self) -> None:
+        """Reload the persisted pack tree and sync it with the scanned packs."""
+        self._pack_tree = FolderTree.from_dict(self.settings.get("pack_folders"))
+        had_stored = bool(self.settings.get("pack_folders"))
+        if self._pack_tree.reconcile([theme["id"] for theme in self.themes]) and had_stored:
+            self._save_pack_tree()
+
+    def _save_pack_tree(self) -> None:
+        self.settings["pack_folders"] = self._pack_tree.to_dict()
+        self.save_settings()
+
+    def _expand_pack_ancestors(self, node_id: str) -> None:
+        parent = self._pack_tree.parent_of(node_id) or ROOT_ID
+        while parent:
+            self._pack_tree.set_collapsed(parent, False)
+            parent = self._pack_tree.parent_of(parent) or ROOT_ID
+
+    def _first_pack_row(self) -> int:
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            if item is not None and not item.isHidden() and item.data(ROLE_KIND) != "folder":
+                return i
+        return -1
+
+    def _fill_library_rows(self) -> None:
+        """Rebuild list rows from the pack tree without emitting signals."""
+        from PySide6.QtWidgets import QListWidgetItem
+
+        included_set = set(self.settings.get("random_included", []))
+        by_id = {theme["id"]: theme for theme in self.themes}
+        self._populating_list = True
+        # Do not let list.clear()/setCurrentRow() trigger a transient empty
+        # details panel and a second preview decode.  Details are synchronized
+        # explicitly once after the new row has been selected.
+        signals_were_blocked = self.list.blockSignals(True)
+        try:
+            self.list.clear()
+            for row in self._pack_tree.flatten(include_collapsed=True):
+                item = QListWidgetItem()
+                if row.kind == "folder":
+                    self._fill_library_folder_item(item, row)
+                else:
+                    theme = by_id.get(row.node_id)
+                    if theme is None:
+                        continue
+                    self._fill_library_item(item, theme, included_set, row)
+                self.list.addItem(item)
+        finally:
+            self.list.blockSignals(signals_were_blocked)
+            self._populating_list = False
+
+    def _fill_library_folder_item(self, item, row) -> None:
+        item.setText(row.name)
+        item.setToolTip(self.tr_key("folder_items", count=row.item_count))
+        item.setIcon(svg_icon("folder", tokens.palette().accent_fg, 18))
+        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        item.setCheckState(Qt.CheckState.Unchecked)
+        item.setData(ROLE_ID, "")
+        item.setData(ROLE_KIND, "folder")
+        item.setData(ROLE_FOLDER_ID, row.node_id)
+        item.setData(ROLE_DEPTH, row.depth)
+        item.setData(ROLE_COLLAPSED, bool(row.collapsed))
+        item.setData(ROLE_PARENT_FOLDER, row.parent_id)
+        item.setData(ROLE_UNDER_COLLAPSED, bool(row.under_collapsed))
+        item.setData(ROLE_COUNT, row.item_count)
+        item.setData(ROLE_USER, False)
+        item.setData(ROLE_MIXED, False)
+        item.setData(ROLE_PATH, "")
+        item.setData(ROLE_GENERATED, False)
+        item.setData(ROLE_SUBTITLE, self.tr_key("folder_items", count=row.item_count))
+
+    def _refresh_library_rows(self, preserve_id: str | None = None) -> None:
+        """Re-row the library after a folder change, keeping the selection."""
+        if preserve_id is None:
+            current = self.selected()
+            preserve_id = current["id"] if current else ""
+        self._fill_library_rows()
+        self.filter_themes(self.search.text())
+        target_row = -1
+        if preserve_id:
+            for i in range(self.list.count()):
+                if self.list.item(i).data(ROLE_ID) == preserve_id:
+                    target_row = i
+                    break
+        if target_row < 0:
+            target_row = self._first_pack_row()
+        if target_row >= 0:
+            blocked = self.list.blockSignals(True)
+            try:
+                self.list.setCurrentRow(target_row)
+            finally:
+                self.list.blockSignals(blocked)
+        self.list.viewport().update()
+
+    def _prompt_new_pack_folder(self, parent_id: str = ROOT_ID, with_item: str | None = None) -> str:
+        name, ok = QInputDialog.getText(
+            self, self.tr_key("folder_new"), self.tr_key("folder_name_prompt")
+        )
+        if not ok or not name.strip():
+            return ""
+        folder_id = self._pack_tree.create_folder(name, parent_id=parent_id)
+        if not folder_id:
+            return ""
+        self._expand_pack_ancestors(folder_id)
+        if with_item:
+            self._pack_tree.move_into(with_item, folder_id)
+            self._expand_pack_ancestors(with_item)
+        self._save_pack_tree()
+        self._refresh_library_rows(preserve_id=with_item or None)
+        return folder_id
+
+    def _prompt_rename_pack_folder(self, folder_id: str) -> None:
+        name, ok = QInputDialog.getText(
+            self,
+            self.tr_key("folder_rename"),
+            self.tr_key("folder_name_prompt"),
+            text=self._pack_tree.folder_name(folder_id),
+        )
+        if ok and name.strip() and self._pack_tree.rename_folder(folder_id, name):
+            self._save_pack_tree()
+            self._refresh_library_rows()
+
+    def _on_pack_folder_toggled(self, folder_id: str) -> None:
+        if self._pack_tree.toggle_collapsed(folder_id) is not None and self._pack_tree.is_folder(folder_id):
+            self._save_pack_tree()
+            self._refresh_library_rows()
+
+    def _on_pack_node_dropped(self, dragged_id: str, target_id: str, after: bool, into: bool) -> None:
+        if not dragged_id or not target_id or dragged_id == target_id:
+            return
+        if into:
+            moved = self._pack_tree.move_into(dragged_id, target_id)
+            if moved:
+                self._pack_tree.set_collapsed(target_id, False)
+        else:
+            moved = self._pack_tree.move_before(dragged_id, target_id, after=bool(after))
+        if not moved:
+            return
+        self._expand_pack_ancestors(dragged_id)
+        self._save_pack_tree()
+        self._refresh_library_rows(
+            preserve_id=dragged_id if not self._pack_tree.is_folder(dragged_id) else None
+        )
+
+    def _on_pack_folder_context(self, folder_id: str, pos) -> None:
+        row = next(
+            (r for r in self._pack_tree.flatten(include_collapsed=True)
+             if r.kind == "folder" and r.node_id == folder_id),
+            None,
+        )
+        if row is None:
+            return
+        menu = QMenu(self)
+        if row.collapsed:
+            menu.addAction(self.tr_key("folder_expand"), lambda: self._on_pack_folder_toggled(folder_id))
+        else:
+            menu.addAction(self.tr_key("folder_collapse_action"), lambda: self._on_pack_folder_toggled(folder_id))
+        menu.addAction(self.tr_key("folder_rename"), lambda: self._prompt_rename_pack_folder(folder_id))
+        menu.addAction(
+            self.tr_key("folder_new"),
+            lambda: self._prompt_new_pack_folder(parent_id=folder_id),
+        )
+        menu.addSeparator()
+        menu.addAction(
+            self.tr_key("folder_ungroup"),
+            lambda: self._ungroup_pack_folder(folder_id),
+        )
+        menu.exec(pos)
+
+    def _ungroup_pack_folder(self, folder_id: str) -> None:
+        if self._pack_tree.delete_folder(folder_id):
+            self._save_pack_tree()
+            self._refresh_library_rows()
+
+    def _on_pack_context(self, theme_id: str, pos) -> None:
+        theme = next((t for t in self.themes if t["id"] == theme_id), None)
+        if theme is None:
+            return
+        menu = QMenu(self)
+        move_menu = menu.addMenu(self.tr_key("move_to_folder"))
+        parent = self._pack_tree.parent_of(theme_id)
+        if parent:
+            move_menu.addAction(
+                self.tr_key("move_to_top_level"),
+                lambda: self._move_pack_to(theme_id, ROOT_ID),
+            )
+        for row in self._pack_tree.flatten(include_collapsed=True):
+            if row.kind == "folder" and row.node_id != parent:
+                move_menu.addAction(
+                    "    " * row.depth + row.name,
+                    lambda _fid=row.node_id, tid=theme_id: self._move_pack_to(tid, _fid),
+                )
+        move_menu.addAction(
+            self.tr_key("new_folder_with_item"),
+            lambda: self._prompt_new_pack_folder(with_item=theme_id),
+        )
+        menu.exec(pos)
+
+    def _move_pack_to(self, theme_id: str, parent_id: str) -> None:
+        if self._pack_tree.move_into(theme_id, parent_id):
+            self._expand_pack_ancestors(theme_id)
+            if parent_id:
+                self._pack_tree.set_collapsed(parent_id, False)
+            self._save_pack_tree()
+            self._refresh_library_rows(preserve_id=theme_id)
+
+    # --- Preview folder/collapse persistence ---------------------------------
+
+    def _on_preview_folders_changed(self, theme_key: str, layout: dict) -> None:
+        all_layouts = self.settings.get("preview_cursor_folders")
+        if not isinstance(all_layouts, dict):
+            all_layouts = {}
+            self.settings["preview_cursor_folders"] = all_layouts
+        all_layouts[str(theme_key)] = layout
+        self.save_settings()
+
+    def _on_preview_collapsed_changed(self, collapsed: bool) -> None:
+        self.settings["preview_collapsed"] = bool(collapsed)
+        self.save_settings()
+        library_view = getattr(getattr(self, "views", None), "library", None)
+        if library_view is not None:
+            library_view.set_preview_collapsed(bool(collapsed))
+
+    def _fill_library_item(self, item, t: dict, included_set: set, row=None) -> None:
         is_mixed = is_mixed_theme(t)
         is_virtual = bool(t.get("virtual"))
         missing_roles = [str(role) for role in (t.get("missing_roles") or [])]
@@ -2570,6 +2900,12 @@ class MainWindow(QMainWindow):
         )
         item.setData(ROLE_VIRTUAL, is_virtual)
         item.setData(ROLE_GENERATED, is_generated_theme(t))
+        item.setData(ROLE_KIND, "pack")
+        item.setData(ROLE_FOLDER_ID, "")
+        item.setData(ROLE_DEPTH, int(row.depth) if row is not None else 0)
+        item.setData(ROLE_COLLAPSED, False)
+        item.setData(ROLE_PARENT_FOLDER, row.parent_id if row is not None else ROOT_ID)
+        item.setData(ROLE_UNDER_COLLAPSED, bool(row.under_collapsed) if row is not None else False)
         item.setData(
             ROLE_SUBTITLE,
             self.tr_key(
@@ -2607,6 +2943,8 @@ class MainWindow(QMainWindow):
         self._populating_list = True
         for i in range(self.list.count()):
             it = self.list.item(i)
+            if it.data(ROLE_KIND) == "folder":
+                continue
             theme_id = it.data(ROLE_ID)
             if bool(it.data(ROLE_GENERATED)) or is_generated_theme_id(theme_id):
                 it.setCheckState(Qt.CheckState.Unchecked)
@@ -2627,6 +2965,8 @@ class MainWindow(QMainWindow):
         included: list[str] = []
         for i in range(self.list.count()):
             it = self.list.item(i)
+            if it.data(ROLE_KIND) == "folder":
+                continue
             checked = wanted(it)
             it.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
             if checked:
@@ -2660,8 +3000,13 @@ class MainWindow(QMainWindow):
     def filter_themes(self, text: str) -> None:
         q = text.lower().strip()
         mode = self.source_filter.currentIndex()
+        filter_active = bool(q or mode != 0)
+        matches: dict[int, bool] = {}
+        matching_ids: set[str] = set()
         for i in range(self.list.count()):
             item = self.list.item(i)
+            if item.data(ROLE_KIND) == "folder":
+                continue
             # Mixed is generated by the app, not a user-imported pack.
             is_mixed = bool(item.data(ROLE_MIXED))
             is_user = bool(item.data(ROLE_USER)) and not is_mixed
@@ -2673,7 +3018,35 @@ class MainWindow(QMainWindow):
                 or (mode == 3 and is_checked)
             )
             match_text = q in item.text().lower() or q in str(item.data(ROLE_ID) or "").lower()
-            item.setHidden(not (match_source and match_text))
+            matches[i] = bool(match_source and match_text)
+            if matches[i] and item.data(ROLE_ID):
+                matching_ids.add(str(item.data(ROLE_ID)))
+        if q:
+            # Searching a folder's name finds the packs grouped inside it.
+            for i in range(self.list.count()):
+                item = self.list.item(i)
+                if item.data(ROLE_KIND) == "folder" and q in item.text().lower():
+                    matching_ids.update(
+                        self._pack_tree.descendant_item_ids(str(item.data(ROLE_FOLDER_ID) or ""))
+                    )
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            if item.data(ROLE_KIND) == "folder":
+                folder_id = str(item.data(ROLE_FOLDER_ID) or "")
+                if filter_active:
+                    # While searching/filtering, a folder shows exactly when
+                    # a descendant pack matches (ancestors included).
+                    descendants = set(self._pack_tree.descendant_item_ids(folder_id))
+                    visible = bool(descendants & matching_ids)
+                else:
+                    visible = not bool(item.data(ROLE_UNDER_COLLAPSED))
+                item.setHidden(not visible)
+                continue
+            visible = (
+                matches.get(i, False)
+                or (q and str(item.data(ROLE_ID) or "") in matching_ids)
+            ) and (filter_active or not bool(item.data(ROLE_UNDER_COLLAPSED)))
+            item.setHidden(not visible)
         self._update_status_indicator()
 
     def selected(self) -> dict | None:
@@ -3866,6 +4239,13 @@ class MainWindow(QMainWindow):
         mappings = self.settings.get("cursor_mappings")
         if isinstance(mappings, dict):
             mappings.pop(theme_id, None)
+        # Folder organization: the pack leaves its folder (the next populate
+        # reconciles the tree), and its per-theme cursor layout goes with it.
+        self._pack_tree.reconcile([t["id"] for t in self.themes if t["id"] != theme_id])
+        self.settings["pack_folders"] = self._pack_tree.to_dict()
+        preview_folders = self.settings.get("preview_cursor_folders")
+        if isinstance(preview_folders, dict):
+            preview_folders.pop(theme_id, None)
         if self.settings.get("custom_cursor_base_id") == theme_id:
             self.settings["custom_cursor_base_id"] = ""
         for key in ("pinned_roles", "per_role_last_assignments"):

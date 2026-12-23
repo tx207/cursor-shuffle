@@ -14,6 +14,7 @@ import functools
 import os
 import re
 import shutil
+import struct
 import sys
 import tempfile
 import threading
@@ -23,11 +24,9 @@ import zipfile
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Any, Callable, Iterator
 
-from ..core.archive_safe import decode_unmarked, extract_archive_safely
-from ..core.i18n import tr
-from ..core.randomizer import CANONICAL_ROLES
+from cursor_engines.archive import decode_unmarked, extract_archive_safely
 
 __all__ = [
     "CANONICAL_ROLES",
@@ -36,28 +35,147 @@ __all__ = [
     "WindowsImportCancelled",
     "WindowsImportResult",
     "build_windows_theme",
+    "set_translator",
     "install_theme",
     "looks_like_windows_pack",
     "map_windows_filename",
     "parse_install_inf",
-    "parse_windows_cursor",
     "theme_dirname",
     "usable_themes",
     "validate_windows_cursor_bytes",
 ]
 
-def parse_windows_cursor(filepath: Path, preferred_size: int = 24):
-    """Lazy re-export of the native CUR/ANI preview decoder."""
-    from .cur_image import parse_windows_cursor as decoder
-
-    return decoder(Path(filepath), preferred_size)
-
-
 def validate_windows_cursor_bytes(data: bytes) -> bool:
-    """Lazy re-export of structural CUR/ANI validation."""
-    from .cur_image import validate_windows_cursor_bytes as validator
+    """Structural CUR/ANI validation (container bounds, image offsets).
 
-    return validator(data)
+    This is the engine's own byte-level check, kept in step with the app's
+    preview decoder.  It needs no Qt and no app package, so pack import
+    validation works headless.
+    """
+    if len(data) > MAX_CURSOR_FILE_SIZE:
+        return False
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"ACON":
+        riff_end = min(8 + _engine_u32(data, 4), len(data))
+        if riff_end < 12:
+            return False
+
+        def valid_chunks(start: int, end: int) -> tuple[bool, int]:
+            position = start
+            icons = 0
+            while position + 8 <= end:
+                size = _engine_chunk_size(data, position, end)
+                payload_start = position + 8
+                payload_end = payload_start + size
+                if payload_end > end:
+                    return False, icons
+                chunk_id = data[position:position + 4]
+                if chunk_id == b"icon":
+                    icons += 1
+                    if not _valid_cur_directory(data[payload_start:payload_end]):
+                        return False, icons
+                elif chunk_id == b"LIST" and size >= 4 and data[payload_start:payload_start + 4] == b"fram":
+                    valid, nested = valid_chunks(payload_start + 4, payload_end)
+                    if not valid:
+                        return False, icons
+                    icons += nested
+                position = payload_end + (size & 1)
+            return position in (end, end + 1), icons  # The last padding byte may be missing.
+
+        valid, icon_count = valid_chunks(12, riff_end)
+        return valid and icon_count > 0
+    return _valid_cur_directory(data)
+
+
+def _engine_u32(data: bytes, offset: int) -> int:
+    return struct.unpack_from("<I", data, offset)[0]
+
+
+def _engine_chunk_size(data: bytes, position: int, end: int) -> int:
+    size = _engine_u32(data, position + 4)
+    return min(size, end - position - 8) if data[position:position + 4] == b"LIST" else size
+
+
+def _valid_cur_directory(data: bytes) -> bool:
+    if len(data) < 22:
+        return False
+    reserved, kind, count = struct.unpack_from("<HHH", data, 0)
+    if reserved != 0 or kind not in (1, 2) or not 0 < count <= 256 or 6 + count * 16 > len(data):
+        return False
+    for index in range(count):
+        offset = 6 + index * 16
+        size, image_offset = struct.unpack_from("<II", data, offset + 8)
+        if size < 4 or image_offset < 6 + count * 16 or image_offset + size > len(data):
+            return False
+        payload = data[image_offset:image_offset + size]
+        if not payload.startswith(b"\x89PNG\r\n\x1a\n"):
+            if len(payload) < 40 or _engine_u32(payload, 0) < 40 or _engine_u32(payload, 0) > len(payload):
+                return False
+    return True
+
+
+# Canonical Xcursor roles, in the order used by the classic 15-role schemes.
+# The engine owns this table so it can be imported without the app package;
+# the app's settings layer imports it back from here.
+CANONICAL_ROLES: tuple[str, ...] = (
+    "default",
+    "help",
+    "progress",
+    "wait",
+    "crosshair",
+    "text",
+    "pencil",
+    "not-allowed",
+    "size_ver",
+    "size_hor",
+    "size_fdiag",
+    "size_bdiag",
+    "fleur",
+    "up-arrow",
+    "pointer",
+)
+
+# User-facing messages, English by default.  A host application may register a
+# translator with the same ``(key, **kwargs) -> str`` shape the app uses, to
+# keep its own localization; see :func:`set_translator`.
+_MESSAGES = {
+    "win_pack_no_cursors": "No .cur/.ani files found in pack",
+    "err_win_no_cursor_files": "This theme has no Windows cursor files (.cur/.ani): {name}",
+    "err_no_xcursor_theme": "No cursor theme found. A pack needs .cur/.ani files (in a ZIP or folder), or an index.theme beside a cursors/ folder.",
+    "import_source_missing": "Source not found: {path}",
+    "win_import_bad_source": "Invalid import source",
+    "win_inf_unsafe_path": "Unsafe path in {name}",
+    "win_import_unmapped": "Could not map any cursor files to roles",
+    "win_import_reading": "Reading Windows cursor pack…",
+    "win_import_converting": "Converting {name} → {role}…",
+    "win_import_making_index": "Creating index.theme…",
+    "win_import_installing": "Installing theme…",
+    "win_import_done": "Imported: {name}",
+    "win_import_comment": "Imported from Windows cursor pack",
+    "win_import_invalid_file": "Invalid or unsupported cursor file: {name}",
+    "win_import_missing_role": "Role '{role}' missing, falling back to '{fallback}'",
+}
+
+_translator: Callable[..., str] | None = None
+
+
+def set_translator(translator: Callable[..., str] | None) -> None:
+    """Register a ``(key, **kwargs) -> str`` message translator (app hook)."""
+    global _translator
+    _translator = translator
+
+
+def tr(key: str, **kwargs: Any) -> str:
+    """Translate ``key`` through the registered translator, else English."""
+    if _translator is not None:
+        return _translator(key, **kwargs)
+    template = _MESSAGES.get(key, key)
+    try:
+        return template.format(**kwargs)
+    except KeyError:
+        return template
+
+
+MAX_CURSOR_FILE_SIZE = 64 * 1024 * 1024
 
 
 class WindowsImportCancelled(Exception):

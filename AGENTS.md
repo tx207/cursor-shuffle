@@ -18,12 +18,19 @@ cursor_shuffle/
                          ipc (single-instance socket), agent (tray agent client),
                          host_env, archive_safe
   cursors/               xcursor (discovery/parsing), cur_image (CUR/ANI decoding),
-                         windows_cursor (install.inf, pack import), cursor_customization
-                         (remap/mixed themes), gnome_cursor_theme (scalable assets)
+                         cursor_customization (remap/mixed themes),
+                         gnome_cursor_theme (scalable assets)
   platforms/             factory (backend protocol and selection), linux, windows,
                          distro_info
   services/              backup (backup/restore, update snapshot), update_checker
   ui/                    PySide6 interface (see "UI Layering")
+cursor_engines/          importable engines, moved out of the app package:
+                         folder_tree, windows_pack + wincursor (Windows pack
+                         import/conversion), windows_to_xcursor,
+                         xcursor_to_windows, service/remote (tray IPC calling),
+                         archive (safe ZIP). Independent of the app: nothing
+                         here imports cursor_shuffle or Qt (the app registers
+                         its translator via set_translator hooks instead);
 tests/
   unit/                  run without a Qt GUI stack
   integration/           backends, themes, backup; need the Qt GUI libraries
@@ -43,6 +50,21 @@ site/                    GitHub Pages website; `python site/build.py` writes sit
 - A new OS integration: a method on the protocol in `platforms/factory.py`,
   implemented in both `platforms/linux.py` and `platforms/windows.py`.
 - A background feature that is neither cursor parsing nor OS integration: `services/`.
+- Reusable folder grouping/reordering for any item list: `cursor_engines/folder_tree.py`
+  (Qt-free; persist its `to_dict()`, reload with `from_dict` + `reconcile`).
+- Importable engines live in top-level `cursor_engines/` (the app imports them
+  from there; implementations moved out of `cursor_shuffle/`): folder tree,
+  Windows pack import/conversion (`windows_pack`, `wincursor`), both converters,
+  and the tray-IPC service/remote — guide in `cursor_engines/README.md`.
+  Keep it that way: engine modules must not import `cursor_shuffle` or Qt
+  (`tests/unit/test_engine_independence.py` enforces it in a subprocess);
+  `CANONICAL_ROLES` is owned by `windows_pack` and re-exported by
+  `core/randomizer`, and localized engine messages come from translators the
+  app registers in `set_default_language`.
+  Other apps reach them on the resident (tray-hidden) window via `ENGINE:<json>`
+  IPC commands (`cursor_engines/service.py` dispatch, `MainWindow._handle_engine_ipc`;
+  conversions run on `_BackgroundTask`), or headless via
+  `cursor-shuffle --engine '<json>'` when no window is resident.
 - A new screen: `ui/views/`; a reusable control or dialog: `ui/components/`;
   colours, spacing, icons or styles: `ui/theme/`.
 - A new distribution format: its own folder under `packaging/`.
@@ -86,8 +108,14 @@ The interface is a package so screens stay independently readable:
   `ui/__init__.py`.
 - `state.py` — immutable `UiState` snapshot plus the pure text builders.
 - `workers.py` — `_BackgroundTask` and the bounded decode pools.
-- `components/library_list.py` — theme list widget and its item delegate.
+- `components/library_list.py` — theme list widget and its item delegate, with
+  FolderTree folder rows (non-selectable headings, depth indent) and internal
+  pack drag & drop; external file drops still import.
 - `components/preview.py` — `CheckerboardCanvas` and `CursorPreviewWidget`.
+  Preview tiles are aliased-file groups (`group_cursor_files` in
+  `cursors/xcursor.py`: one tile per role/resolved file), can be dragged into
+  per-theme FolderTree folders, and the panel collapses to a main-cursor strip
+  (`collapsedChanged`; the library sidebar widens while collapsed).
 - `components/dialogs.py` — modal/non-modal dialogs (BLZ guide, missing
   import).
 - `views/` — one module per screen (`header`, `sidebar`, `toast`, `library`,

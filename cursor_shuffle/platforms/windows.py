@@ -22,10 +22,11 @@ except ImportError:  # Allows parser/unit tests on non-Windows hosts.
     winreg = None  # type: ignore[assignment]
 
 from .. import APP_ID, APP_NAME
-from ..core.i18n import tr
+from cursor_shuffle.core.i18n import tr
+from ..core.ipc import ipc_server_name_for_user
 from ..core.ipc import send_ipc_command as _send_ipc_command
 from .factory import PlatformBackend
-from ..core.randomizer import CANONICAL_ROLES
+from cursor_shuffle.core.randomizer import CANONICAL_ROLES
 
 
 # ---------------------------------------------------------------------------
@@ -106,7 +107,7 @@ class WindowsBackend(PlatformBackend):
     """Windows platform backend using Registry and Win32 APIs."""
 
     # Class attribute for IPC (matches Linux backend)
-    IPC_SERVER_NAME = f"cursor-shuffle-{getpass.getuser()}"
+    IPC_SERVER_NAME = ipc_server_name_for_user(getpass.getuser())
 
     def __init__(self) -> None:
         self._theme_dir = self._get_theme_dir()

@@ -23,7 +23,7 @@ def convert_cursor_file(source, destination, options=None):
 
 
 def convert_theme_dir(source, install_root, *, options=None, progress=None, theme_name=None):
-    from ..windows_cursor import build_windows_theme
+    from ..windows_pack import build_windows_theme
     return build_windows_theme(source, install_root, native=False, progress=progress,
                                theme_name=theme_name, options=options)
 

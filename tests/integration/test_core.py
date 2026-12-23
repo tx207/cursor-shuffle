@@ -177,7 +177,7 @@ class TestCursorShuffle(unittest.TestCase):
             pix, xhot, yhot, delay = frames[0]
             self.assertEqual((pix.width(), pix.height(), xhot, yhot, delay), (24, 24, 2, 2, 50))
 
-    def test_cursor_preview_shows_all_files_and_scrolls(self) -> None:
+    def test_cursor_preview_dedupes_aliases_and_scrolls(self) -> None:
         from cursor_shuffle.ui import CursorPreviewWidget
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -190,19 +190,23 @@ class TestCursorShuffle(unittest.TestCase):
             _symlink("cursor-00", cursors / "arrow")
             _symlink("cursor-00", cursors / "left_ptr")
 
-            # The widget must list every file in cursors/ as its own tile.
-            expected_roles = {path.name for path in cursors.iterdir()}
+            # arrow/left_ptr symlink to cursor-00: aliased names share one
+            # tile (the old behaviour flooded the grid with duplicate images).
+            expected_roles = {path.name for path in cursors.iterdir()} - {"arrow", "cursor-00"}
             preview = CursorPreviewWidget(Translator("en"), inherit_enabled=False)
             preview.resize(500, 400)
             try:
                 preview.load_theme(theme, preferred_size=16, blocking=True)
                 self.assertEqual(len(preview._tiles), len(expected_roles))
                 self.assertEqual(set(preview._tile_cursor_names), expected_roles)
+                grouped = next(g for g in preview._cursor_groups if g.role == "default")
+                self.assertEqual(grouped.representative, "left_ptr")
+                self.assertEqual(set(grouped.members), {"cursor-00", "arrow", "left_ptr"})
                 self.assertTrue(all(canvas._pixmap is not None for canvas, _label in preview._tiles))
                 # 6 tiles per row, wrapped in a scroll area.
                 self.assertIsNotNone(preview._preview_scroll.widget())
                 self.assertEqual(preview._preview_grid.count(), len(expected_roles))
-                ordered = sorted(expected_roles, key=str.lower)
+                ordered = ["left_ptr"] + [f"cursor-{idx:02d}" for idx in range(1, 30)]
                 for position, (canvas, _label) in enumerate(preview._tiles):
                     self.assertEqual(preview._tile_cursor_names[position], ordered[position])
                     placed = preview._preview_grid.itemAtPosition(position // 6, position % 6)

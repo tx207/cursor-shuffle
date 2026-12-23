@@ -20,8 +20,9 @@ from typing import Any
 
 from .. import APP_ID, APP_NAME
 from ..core.host_env import frozen_executable, host_env, user_dir
-from ..core.i18n import tr
+from cursor_shuffle.core.i18n import tr
 from ..core.ipc import IPC_SERVER_NAME as IPC_SERVER_NAME  # re-exported for the UI
+from ..core.ipc import ipc_server_name_for_user
 from ..core.ipc import send_ipc_command as _send_ipc_command
 from .factory import PlatformBackend
 from ..cursors.xcursor import (
@@ -140,7 +141,7 @@ def _without_cursor_resources(lines: list[str]) -> list[str]:
 class LinuxBackend(PlatformBackend):
     """Linux platform backend using GNOME/KDE/XFCE/Hyprland configs."""
 
-    IPC_SERVER_NAME = f"cursor-shuffle-{getpass.getuser()}"
+    IPC_SERVER_NAME = ipc_server_name_for_user(getpass.getuser())
     HOME = Path.home()
     XDG_CONFIG_HOME = user_dir("XDG_CONFIG_HOME", HOME / ".config")
     XDG_DATA_HOME = USER_XDG_DATA_HOME

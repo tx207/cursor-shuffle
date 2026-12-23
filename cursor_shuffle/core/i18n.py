@@ -482,6 +482,23 @@ EN_TRANSLATIONS: dict[str, str] = {
     "preview_pause_hint": "Pause animated cursors",
     "preview_mode_essential": "Essential",
     "preview_mode_all": "All",
+    "btn_preview_collapse": "Compact preview",
+    "btn_preview_expand": "Expand preview",
+    "btn_preview_collapse_hint": "Shrink the preview to the main cursors only, leaving more room for pack management",
+    "preview_new_folder_hint": "Create a folder for these cursors, or reset the arrangement",
+    "preview_folder_prompt_title": "New cursor folder",
+    "preview_reset_layout": "Reset arrangement",
+    "preview_aliases_tooltip": "{count} more name(s) point to this cursor: {names}",
+    "folder_new": "New folder…",
+    "folder_rename": "Rename folder…",
+    "folder_ungroup": "Ungroup (keep items)",
+    "folder_expand": "Expand",
+    "folder_collapse_action": "Collapse",
+    "folder_name_prompt": "Folder name:",
+    "folder_items": "{count} items",
+    "move_to_folder": "Move to folder",
+    "move_to_top_level": "Move to top level",
+    "new_folder_with_item": "New folder with this item",
 }
 
 
@@ -946,6 +963,23 @@ VI_TRANSLATIONS: dict[str, str] = {
     "preview_pause_hint": 'Tạm dừng con trỏ động',
     "preview_mode_essential": 'Cơ bản',
     "preview_mode_all": 'Tất cả',
+    "btn_preview_collapse": 'Thu gọn xem trước',
+    "btn_preview_expand": 'Mở rộng xem trước',
+    "btn_preview_collapse_hint": 'Thu gọn phần xem trước chỉ còn các cursor chính, dành thêm chỗ cho quản lý pack',
+    "preview_new_folder_hint": 'Tạo thư mục cho các cursor này, hoặc đặt lại cách sắp xếp',
+    "preview_folder_prompt_title": 'Thư mục cursor mới',
+    "preview_reset_layout": 'Đặt lại cách sắp xếp',
+    "preview_aliases_tooltip": '{count} tên khác cùng trỏ tới cursor này: {names}',
+    "folder_new": 'Thư mục mới…',
+    "folder_rename": 'Đổi tên thư mục…',
+    "folder_ungroup": 'Bỏ gom nhóm (giữ lại mục)',
+    "folder_expand": 'Mở rộng',
+    "folder_collapse_action": 'Thu gọn',
+    "folder_name_prompt": 'Tên thư mục:',
+    "folder_items": '{count} mục',
+    "move_to_folder": 'Chuyển vào thư mục',
+    "move_to_top_level": 'Chuyển lên cấp trên cùng',
+    "new_folder_with_item": 'Tạo thư mục mới với mục này',
 }
 
 
@@ -1007,7 +1041,16 @@ def set_translator(translator: Translator) -> None:
 
 def set_default_language(language: str) -> None:
     """Set the process-wide translator to ``language``."""
-    set_translator(Translator(language))
+    translator = Translator(language)
+    set_translator(translator)
+    # The importable engines carry their own (English) messages so they can be
+    # used without this package; point them at the app's translator to keep
+    # the localized wording when the app hosts them.
+    from cursor_engines import archive as _engine_archive
+    from cursor_engines import windows_pack as _engine_windows_pack
+
+    _engine_archive.set_translator(translator.tr)
+    _engine_windows_pack.set_translator(translator.tr)
 
 
 def tr(key: str, **kwargs: Any) -> str:

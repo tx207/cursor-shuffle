@@ -1452,8 +1452,9 @@ class UiRegressionTests(unittest.TestCase):
                 self.app.processEvents()
 
                 self.assertFalse(window.preview._suspended)
-                self.assertEqual(len(window.preview._tiles), 2)
-                self.assertEqual(window.preview._preview_grid.count(), 2)
+                # default + left_ptr are aliases of one role: a single tile.
+                self.assertEqual(len(window.preview._tiles), 1)
+                self.assertEqual(window.preview._preview_grid.count(), 1)
                 # Thumbnail priming must not be skipped because of the stale
                 # suspended flag; the window has been visible all along.
                 self.assertTrue(window._thumb_theme_paths)
@@ -1501,9 +1502,11 @@ class UiRegressionTests(unittest.TestCase):
             preview = CursorPreviewWidget(Translator("en"), inherit_enabled=False)
             preview.resize(500, 400)
             preview.load_theme(theme, preferred_size=16, blocking=True)
-            self.assertEqual(len(preview._tiles), 2)
+            # default and left_ptr alias the same role, so they share a tile.
+            self.assertEqual(len(preview._tiles), 1)
+            self.assertEqual(preview._tile_cursor_names, ["left_ptr"])
             self.assertIsNotNone(preview._preview_scroll.widget())
-            self.assertEqual(preview._preview_grid.count(), 2)
+            self.assertEqual(preview._preview_grid.count(), 1)
 
             preview.clear_preview()
             self.assertEqual(preview._tiles, [])
@@ -1532,6 +1535,104 @@ class UiRegressionTests(unittest.TestCase):
                 preview.set_compact_density(False)
                 self.assertEqual(preview.minimumHeight(), 280)
                 self.assertIsNotNone(preview._preview_grid.itemAtPosition(0, 5))
+            finally:
+                preview.close()
+                preview.deleteLater()
+
+    def test_preview_collapsed_strip_shows_only_main_cursors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            theme = Path(tmp) / "Demo"
+            (theme / "cursors").mkdir(parents=True)
+            (theme / "index.theme").write_text("[Icon Theme]\nName=Demo\n", encoding="utf-8")
+            for name in (
+                "default", "left_ptr", "hand2", "text", "wait", "help",
+                "crosshair", "not-allowed", "fleur", "pencil", "watch",
+            ):
+                (theme / "cursors" / name).write_bytes(b"not a real cursor")
+
+            preview = CursorPreviewWidget(Translator("en"), inherit_enabled=False)
+            emitted: list[bool] = []
+            preview.collapsedChanged.connect(emitted.append)
+            try:
+                preview.load_theme(theme, preferred_size=16, blocking=True)
+                total = len(preview._tiles)
+                self.assertGreater(total, 8)
+
+                preview.set_collapsed(True)
+                self.assertTrue(preview.is_collapsed())
+                self.assertEqual(emitted, [True])
+                self.assertTrue(preview._preview_scroll.isHidden())
+                self.assertFalse(preview._strip_widget.isHidden())
+                self.assertLessEqual(preview.maximumHeight(), 210)
+                visible_in_strip = [
+                    name for name, tile in zip(preview._tile_cursor_names, preview._tile_widgets)
+                    if not tile.isHidden()
+                ]
+                self.assertLessEqual(len(visible_in_strip), 8)
+                self.assertIn("left_ptr", visible_in_strip)  # the main cursor
+
+                preview.set_collapsed(False)
+                self.assertEqual(emitted, [True, False])
+                self.assertFalse(preview._preview_scroll.isHidden())
+                self.assertGreater(preview.maximumHeight(), 210)
+            finally:
+                preview.close()
+                preview.deleteLater()
+
+    def test_preview_cursor_folders_group_collapse_and_drop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            theme = Path(tmp) / "Demo"
+            (theme / "cursors").mkdir(parents=True)
+            (theme / "index.theme").write_text("[Icon Theme]\nName=Demo\n", encoding="utf-8")
+            for name in ("default", "hand2", "text", "wait"):
+                (theme / "cursors" / name).write_bytes(b"not a real cursor")
+
+            preview = CursorPreviewWidget(Translator("en"), inherit_enabled=False)
+            layouts: list[tuple[str, dict]] = []
+            preview.foldersChanged.connect(lambda key, data: layouts.append((key, data)))
+            try:
+                preview.load_theme(theme, preferred_size=16, blocking=True)
+                folder_id = preview.create_cursor_folder("Grouped")
+                self.assertTrue(folder_id)
+                self.assertTrue(preview.move_cursor("hand2", folder_id))
+                self.assertEqual(preview._folder_tree.parent_of("hand2"), folder_id)
+                self.assertIn(folder_id, preview._folder_headers)
+                self.assertFalse(preview._folder_headers[folder_id].isHidden())
+                # 4 tiles + 1 folder heading in the grid.
+                self.assertEqual(preview._preview_grid.count(), 5)
+                self.assertEqual(layouts[-1][0], "Demo")
+                self.assertEqual(layouts[-1][1], preview.folder_layout())
+
+                # Collapsing hides the grouped tile but keeps its heading.
+                preview.toggle_cursor_folder(folder_id)
+                hand_tile = preview._tile_widgets[preview._tile_cursor_names.index("hand2")]
+                self.assertTrue(hand_tile.isHidden())
+                self.assertEqual(preview._preview_grid.count(), 4)
+                preview.toggle_cursor_folder(folder_id)
+
+                # Dropping a tile payload onto the heading moves it inside.
+                from PySide6.QtCore import QPointF
+
+                class _Drop:
+                    def __init__(self, mime):
+                        self._mime = mime
+
+                    def mimeData(self):
+                        return self._mime
+
+                    def position(self):
+                        return QPointF(5, 5)
+
+                header = preview._folder_headers[folder_id]
+                mime = preview._drag_payload("cursor", "wait")
+                self.assertEqual(preview._parse_drag_mime(mime), ("cursor", "wait"))
+                self.assertTrue(preview._preview_drop(header, _Drop(mime)))
+                self.assertEqual(preview._folder_tree.parent_of("wait"), folder_id)
+
+                # Ungrouping promotes children back to the top level.
+                self.assertTrue(preview.ungroup_cursor_folder(folder_id))
+                self.assertEqual(preview._folder_tree.parent_of("hand2"), "")
+                self.assertNotIn(folder_id, preview._folder_headers)
             finally:
                 preview.close()
                 preview.deleteLater()
@@ -1606,6 +1707,200 @@ class UiRegressionTests(unittest.TestCase):
         finally:
             window.close()
             window.deleteLater()
+
+    def test_pack_folders_group_collapse_filter_and_persist(self) -> None:
+        from cursor_shuffle.ui.components.library_list import (
+            ROLE_FOLDER_ID,
+            ROLE_KIND,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            records = []
+            for pack_id in ("PackA", "PackB", "PackC"):
+                pack_path = Path(tmp) / pack_id
+                pack_path.mkdir()
+                records.append({
+                    "id": pack_id,
+                    "name": pack_id,
+                    "comment": "",
+                    "user": True,
+                    "count": 1,
+                    "path": str(pack_path),
+                    "inherits": "",
+                    "missing": False,
+                    "missing_roles": [],
+                })
+            settings = {
+                "random_included_initialized": True,
+                "random_included": [pack["id"] for pack in records],
+                "language": "en",
+                "hotkey": "",
+                "blz_guide_seen": True,
+                "shuffle_triggers": [],
+            }
+            with (
+                patch("cursor_shuffle.ui.load_settings_file", return_value=dict(settings)),
+                patch("cursor_shuffle.ui.save_settings_file"),
+                patch.object(MainWindow, "refresh", lambda self, *args, **kwargs: None),
+            ):
+                window = MainWindow(start_hidden=True)
+            try:
+                with patch.object(window.preview, "load_theme"):
+                    window._populate_themes([dict(r) for r in records])
+
+                def row_kinds():
+                    return [
+                        (
+                            window.list.item(i).data(ROLE_KIND),
+                            window.list.item(i).data(Qt.ItemDataRole.UserRole)
+                            or window.list.item(i).data(ROLE_FOLDER_ID),
+                        )
+                        for i in range(window.list.count())
+                    ]
+
+                self.assertEqual(
+                    row_kinds(),
+                    [
+                        ("pack", "CursorShuffleMixed"),
+                        ("pack", "PackA"),
+                        ("pack", "PackB"),
+                        ("pack", "PackC"),
+                    ],
+                )
+
+                folder_id = window._pack_tree.create_folder("Favorites")
+                window._on_pack_node_dropped("PackB", folder_id, False, True)
+                self.assertEqual(window._pack_tree.parent_of("PackB"), folder_id)
+                # The grouping persists into settings immediately.
+                self.assertEqual(
+                    window.settings["pack_folders"], window._pack_tree.to_dict()
+                )
+                self.assertEqual(
+                    row_kinds(),
+                    [
+                        ("pack", "CursorShuffleMixed"),
+                        ("pack", "PackA"),
+                        ("pack", "PackC"),
+                        ("folder", folder_id),
+                        ("pack", "PackB"),
+                    ],
+                )
+
+                # Collapsing hides the grouped pack but not its heading.
+                window._on_pack_folder_toggled(folder_id)
+                by_id = {
+                    window.list.item(i).data(Qt.ItemDataRole.UserRole)
+                    or window.list.item(i).data(ROLE_FOLDER_ID): window.list.item(i)
+                    for i in range(window.list.count())
+                }
+                self.assertFalse(by_id["PackA"].isHidden())
+                self.assertFalse(by_id[folder_id].isHidden())
+                self.assertTrue(by_id["PackB"].isHidden())
+
+                # Searching resurrects matches inside collapsed folders
+                # (with their ancestor headings) and hides the rest.
+                window.filter_themes("PackB")
+                self.assertTrue(by_id["PackB"].isHidden() is False)
+                self.assertFalse(by_id[folder_id].isHidden())
+                self.assertTrue(by_id["PackA"].isHidden())
+                window.filter_themes("")
+
+                # Pool bulk actions must never absorb a folder row.
+                window._select_all_user_in_pool()
+                self.assertEqual(
+                    sorted(window.settings["random_included"]),
+                    ["PackA", "PackB", "PackC"],
+                )
+
+                # Ungrouping promotes the pack back to the top level.
+                window._ungroup_pack_folder(folder_id)
+                self.assertEqual(window._pack_tree.parent_of("PackB"), "")
+                self.assertNotIn("folder", [kind for kind, _id in row_kinds()])
+            finally:
+                window._quitting = True
+                window.close()
+                window.deleteLater()
+
+    def test_engine_ipc_serves_hidden_window(self) -> None:
+        """Another app can drive the engines over IPC while the window is
+        hidden in the tray: ping answers at once, a conversion answers when
+        its background task finishes — and the window never shows."""
+        import json
+
+        class _Sock:
+            def __init__(self, command: str) -> None:
+                self.command = command.encode()
+                self.reply = b""
+
+            def waitForReadyRead(self, _ms: int) -> bool:
+                return True
+
+            def readAll(self) -> bytes:
+                return self.command
+
+            def write(self, data: bytes) -> None:
+                self.reply += data
+
+            def flush(self) -> None:
+                pass
+
+            def disconnectFromServer(self) -> None:
+                pass
+
+        def ipc(window, command: str) -> _Sock:
+            sock = _Sock(command)
+            pending = iter([True, False])
+            window.ipc_server = SimpleNamespace(
+                hasPendingConnections=lambda: next(pending),
+                nextPendingConnection=lambda: sock,
+            )
+            window._on_ipc_connection()
+            return sock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            theme = Path(tmp) / "Demo"
+            (theme / "cursors").mkdir(parents=True)
+            (theme / "index.theme").write_text("[Icon Theme]\nName=Demo\n", encoding="utf-8")
+            _write_solid_xcursor(theme / "cursors" / "left_ptr", b"\x00\x00\xff\xff")
+
+            settings = {
+                "random_included_initialized": True,
+                "language": "en",
+                "hotkey": "",
+                "blz_guide_seen": True,
+                "shuffle_triggers": [],
+            }
+            with (
+                patch("cursor_shuffle.ui.load_settings_file", return_value=dict(settings)),
+                patch("cursor_shuffle.ui.save_settings_file"),
+                patch.object(MainWindow, "refresh", lambda self, *args, **kwargs: None),
+            ):
+                window = MainWindow(start_hidden=True)
+            try:
+                self.assertFalse(window.isVisible())
+                reply = json.loads(ipc(window, 'ENGINE:{"action": "ping"}').reply)
+                self.assertTrue(reply["ok"], reply)
+                self.assertEqual(reply["result"]["mode"], "window")
+                self.assertFalse(reply["result"]["window_visible"])
+
+                request = json.dumps({"action": "convert.xcursor_to_windows", "params": {
+                    "source": str(theme), "install_root": str(Path(tmp) / "installed"),
+                }})
+                sock = ipc(window, "ENGINE:" + request)
+                for _ in range(200):
+                    self.app.processEvents()
+                    if sock.reply:
+                        break
+                    time.sleep(0.02)
+                reply = json.loads(sock.reply)
+                self.assertTrue(reply["ok"], reply)
+                converted = Path(reply["result"]["theme_path"]) / "cursors" / "Arrow.cur"
+                self.assertTrue(converted.is_file())
+                self.assertFalse(window.isVisible())
+            finally:
+                window._quitting = True
+                window.close()
+                window.deleteLater()
 
     def test_details_panel_is_concise_while_pack_info_keeps_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1730,8 +2025,15 @@ class MixedRotationPreviewTests(unittest.TestCase):
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
             self.app.processEvents()
-            if window.preview._current_theme_path == path and "default" in window.preview._tile_cursor_names:
-                index = window.preview._tile_cursor_names.index("default")
+            # The default role's tile may be represented by an alias name
+            # (left_ptr) after alias grouping; find it by role when possible.
+            names = window.preview._tile_cursor_names
+            default_group = next(
+                (g for g in window.preview._cursor_groups if g.role == "default"), None
+            )
+            default_name = default_group.representative if default_group else "default"
+            if window.preview._current_theme_path == path and default_name in names:
+                index = names.index(default_name)
                 pixmap = window.preview._tiles[index][0]._pixmap
                 if pixmap is not None and not pixmap.isNull():
                     if pixmap.toImage().pixelColor(8, 8).name() == color:
