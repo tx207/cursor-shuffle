@@ -16,17 +16,18 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
 from .. import APP_VERSION
-from ..core.archive_safe import check_theme_link
+from ..core.archive_safe import check_theme_link, create_links
 from ..core.i18n import tr
 from ..core.randomizer import (
     canonical_role_assignments,
     default_settings,
     get_config_dir,
     sanitize_pinned_roles,
+    sanitize_settings,
     sanitize_triggers,
     store_triggers,
 )
-from ..cursors.xcursor import load_theme_info
+from ..cursors.xcursor import PREVIEW_THEME_PREFIX, load_theme_info
 
 MANIFEST_VERSION = 1
 BACKUP_MANIFEST_NAME = "manifest.json"
@@ -77,9 +78,10 @@ def merge_restored_settings(current: dict, restored: dict) -> dict:
     for key in PORTABLE_SETTINGS_KEYS:
         if key in restored:
             current[key] = restored[key]
-    current["pinned_roles"] = sanitize_pinned_roles(current.get("pinned_roles", {}))
-    store_triggers(current, current.get("shuffle_triggers", []))
-    current["active_role_assignments"] = canonical_role_assignments(current.get("active_role_assignments", {}))
+    for key, value in default_settings().items():
+        current.setdefault(key, value)
+    store_triggers(current, current["shuffle_triggers"])
+    sanitize_settings(current)
     return current
 
 
@@ -97,15 +99,13 @@ def _safe_member_name(name: str) -> str:
 
 
 def _read_manifest(archive: zipfile.ZipFile) -> tuple[dict, str]:
-    manifests = [
-        name for name in archive.namelist()
-        if name.replace("\\", "/").strip("/").rsplit("/", 1)[-1] == BACKUP_MANIFEST_NAME
-    ]
+    # A theme can have a manifest.json of its own.
+    places = (BACKUP_MANIFEST_NAME, f"{BACKUP_ROOT_NAME}/{BACKUP_MANIFEST_NAME}")
+    manifests = [name for name in archive.namelist() if name.replace("\\", "/") in places]
     if not manifests:
         raise ValueError(tr("err_backup_no_manifest"))
     if len(manifests) > 1:
         raise ValueError(tr("err_backup_invalid"))
-    manifest_name = _safe_member_name(manifests[0])
     try:
         manifest = json.loads(archive.read(manifests[0]).decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -114,13 +114,13 @@ def _read_manifest(archive: zipfile.ZipFile) -> tuple[dict, str]:
         raise ValueError(tr("err_backup_invalid"))
     if manifest.get("version") != MANIFEST_VERSION:
         raise ValueError(tr("err_backup_unsupported", version=manifest.get("version")))
-    root = manifest_name.rsplit("/", 1)[0] if "/" in manifest_name else ""
-    if root not in ("", BACKUP_ROOT_NAME):
-        raise ValueError(tr("err_backup_invalid"))
+    root = "" if manifests[0] == BACKUP_MANIFEST_NAME else BACKUP_ROOT_NAME
     if not isinstance(manifest.get("settings", {}), dict) or not isinstance(manifest.get("links", []), list):
         raise ValueError(tr("err_backup_invalid"))
     themes = manifest.get("themes")
-    if not isinstance(themes, list) or not all(isinstance(item, str) and item and "/" not in item and item not in (".", "..") for item in themes):
+    if not isinstance(themes, list) or not all(
+        isinstance(item, str) and Path(item).name == item and item not in ("", "..") for item in themes
+    ):
         raise ValueError(tr("err_backup_invalid"))
     return manifest, root
 
@@ -218,16 +218,20 @@ def _extract_regular_files(archive: zipfile.ZipFile, root_name: str, destination
 
 
 def _validate_theme_tree(theme_dir: Path) -> list[tuple[str, str]]:
+    """Check a theme and return its links as ``(path, target)``, without those leading nowhere."""
     if theme_dir.is_symlink() or not theme_dir.is_dir() or not load_theme_info(theme_dir):
         raise ValueError(tr("err_theme_invalid", name=theme_dir.name))
-    root = theme_dir.resolve()
     links: list[tuple[str, str]] = []
     for path in theme_dir.rglob("*"):
         if not path.is_symlink():
             continue
         relative = path.relative_to(theme_dir).as_posix()
-        check_theme_link(path, root, f"{theme_dir.name}/{relative}")
-        links.append((relative, os.readlink(path)))
+        if check_theme_link(path, theme_dir, f"{theme_dir.name}/{relative}"):
+            target = os.readlink(path)
+            if os.path.isabs(target):
+                # Another computer has no such path.
+                target = os.path.relpath(path.resolve(), path.parent.resolve())
+            links.append((relative, target.replace(os.sep, "/")))
     return links
 
 
@@ -292,13 +296,18 @@ def create_backup(
     temporary_output = output_path.with_name(f".{output_path.name}.{os.getpid()}.tmp")
     budget = [0]
     try:
-        with zipfile.ZipFile(temporary_output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        with zipfile.ZipFile(
+            temporary_output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6,
+            strict_timestamps=False,  # ZIP knows no date before 1980
+        ) as archive:
             if icons_root.is_dir():
                 theme_dirs = sorted(icons_root.iterdir(), key=lambda path: path.name.lower())
                 for index, theme_dir in enumerate(theme_dirs):
                     if progress is not None:
                         progress(10 + 85 * index // len(theme_dirs), theme_dir.name)
-                    if theme_dir.is_symlink() or not theme_dir.is_dir() or theme_dir.name.startswith("CursorShuffle-"):
+                    if theme_dir.is_symlink() or not theme_dir.is_dir():
+                        continue
+                    if theme_dir.name.startswith(("CursorShuffle-", PREVIEW_THEME_PREFIX)):
                         continue
                     if not load_theme_info(theme_dir):
                         continue
@@ -360,34 +369,21 @@ def restore_backup(
         if theme_ids is not None:
             wanted = {str(theme_id) for theme_id in theme_ids}
             restored_themes = [theme_id for theme_id in restored_themes if theme_id in wanted]
-        for theme_id in restored_themes:
-            theme_dir = themes_dir / theme_id
-            _validate_theme_tree(theme_dir)
-
-        # Materialise validated links after all regular files exist.
+        # A partial restore leaves the other themes (and their links) alone.
+        links: dict[str, list[tuple[str, str]]] = {theme_id: [] for theme_id in restored_themes}
         for link in manifest.get("links", []):
-            if not isinstance(link, dict) or set(link) != {"theme", "path", "target"}:
+            if (
+                not isinstance(link, dict)
+                or set(link) != {"theme", "path", "target"}
+                or not all(isinstance(value, str) for value in link.values())
+            ):
                 raise ValueError(tr("err_backup_invalid"))
-            theme_id, relative, target_name = link["theme"], link["path"], link["target"]
-            if theme_id not in restored_themes:
-                # A partial restore leaves the other themes (and their links) alone.
-                continue
-            if not all(isinstance(value, str) for value in link.values()):
-                raise ValueError(tr("err_backup_invalid"))
-            relative_path = Path(_safe_member_name(relative))
-            theme_dir = themes_dir / theme_id
-            link_path = theme_dir / relative_path
-            target_path = (link_path.parent / target_name).resolve()
-            if not link_path.parent.is_relative_to(theme_dir) or not target_path.is_relative_to(theme_dir.resolve()) or not target_path.exists():
-                raise ValueError(tr("err_backup_unsafe_symlink", name=relative))
-            if link_path.exists() or link_path.is_symlink():
-                raise ValueError(tr("err_backup_invalid"))
-            try:
-                os.symlink(target_name, link_path)
-            except (OSError, NotImplementedError):
-                shutil.copy2(target_path, link_path)
-
+            if link["theme"] in links:
+                links[link["theme"]].append((link["path"], link["target"]))
+        # The links come after all regular files; only then is a theme complete.
         for theme_id in restored_themes:
+            if links[theme_id]:
+                create_links(links[theme_id], themes_dir / theme_id, MAX_BACKUP_TOTAL_BYTES)
             _validate_theme_tree(themes_dir / theme_id)
 
         icons_root.mkdir(parents=True, exist_ok=True)
@@ -497,7 +493,7 @@ def read_update_guard(guard_path: Path | None = None) -> dict | None:
     guard = update_guard_path() if guard_path is None else Path(guard_path)
     try:
         payload = json.loads(guard.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None
     if not isinstance(payload, dict):
         return None

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import re
+import sys
 from typing import Any
 
 
@@ -86,7 +88,7 @@ EN_TRANSLATIONS: dict[str, str] = {
     "blz_guide_title": "Download more BLZ cursor packs",
     "blz_guide_intro": "Cursor Shuffle ships without bundled themes. To grow your collection, download BLZ cursor packs from the official places below — then use Import in the app to add them to your library:",
     "blz_guide_ownership_note": "Note: The cursor packs and links in this section are not owned by Cursor Shuffle.",
-    "blz_howto": "Use Import → Windows cursors for a ZIP, folder, or .cur/.ani file. On Linux, use Xcursor themes for packs containing index.theme and a cursors folder. Tick the imported theme to add it to the shuffle pool.",
+    "blz_howto": "Use Import → ZIP file for a downloaded pack, or Import → Folder if you have extracted it. The cursor format is detected automatically. Tick the imported theme to add it to the shuffle pool.",
     "blz_section_official": "Official BLZ channels",
     "blz_section_kofi": "BLZ on Ko-fi",
     "blz_section_third_party": "Third-party aggregators (unofficial)",
@@ -123,6 +125,7 @@ EN_TRANSLATIONS: dict[str, str] = {
     "autostart_enabled": "Autostart enabled",
     "autostart_disabled": "Autostart disabled",
     "launcher_installed": "Launcher installed at {path}",
+    "err_launcher_failed": "Could not create the launcher {path}",
     "launcher_removed": "Launcher removed",
     "tray_available": "System tray available",
     "tray_unavailable": "System tray unavailable",
@@ -148,10 +151,9 @@ EN_TRANSLATIONS: dict[str, str] = {
     "error": "Error",
     "info": "Information",
     # Zip/tar extraction
-    "zip_unsafe_path": "Unsafe path in archive (path traversal)",
+    "win_inf_unsafe_path": "Unsafe path in {name}",
     "win_pack_no_cursors": "No .cur/.ani files found in pack",
     "win_import_unmapped": "Could not map any cursor files to roles",
-    "win_import_no_cursor_created": "No cursors were created",
     "win_import_missing_role": "Role '{role}' missing, falling back to '{fallback}'",
     "win_import_reading": "Reading Windows cursor pack…",
     "win_import_converting": "Converting {name} → {role}…",
@@ -162,7 +164,6 @@ EN_TRANSLATIONS: dict[str, str] = {
     "import_source_missing": "Source not found: {path}",
     "win_import_bad_source": "Invalid import source",
     "win_import_invalid_file": "Invalid or unsupported cursor file: {name}",
-    "win_pack_no_dirname": "Cannot generate unique theme directory for {base}",
     "app_subtitle": "Xcursor manager & shuffler for GNOME — import Windows cursors (.cur/.ani) natively",
     "btn_random_now": "Shuffle Now",
     "tray_open_app": "Open Cursor Shuffle",
@@ -223,10 +224,9 @@ EN_TRANSLATIONS: dict[str, str] = {
     "library_quick_kofi": "BLZ · Ko-fi ↗",
     "library_quick_zip": "Import cursor ZIP…",
     "btn_import": "Import ▾",
-    "import_section_xcursor": "Xcursor themes (Linux)",
-    "import_section_windows": "Windows cursors (.cur / .ani)",
-    "act_import_archive": "Xcursor archive (.zip / .tar)…",
-    "act_import_folder": "Xcursor theme folder…",
+    "act_import_archive": "ZIP file…",
+    "act_import_folder": "Folder…",
+    "import_archive_filter": "Cursor packs (*.zip *.tar *.tar.gz *.tgz *.tar.xz *.tar.bz2)",
     "btn_rename": "Rename",
     "btn_export": "Export ZIP",
     "btn_delete": "Delete",
@@ -297,17 +297,13 @@ EN_TRANSLATIONS: dict[str, str] = {
     "pin_cleared_toast": "Unpinned {role}.",
     "lbl_pin_role": "Cursor role",
     "lbl_pin_theme": "Fixed pack",
-    "act_import_windows_zip": "Windows ZIP pack…",
-    "act_import_windows_folder": "Folder with .cur / .ani…",
-    "act_import_windows_file": "Single .cur / .ani / .inf file…",
-    "import_windows_file_filter": "Windows cursor files (*.cur *.ani *.inf)",
-    "import_windows_zip_filter": "Windows cursor ZIP (*.zip)",
     "import_windows_title": "Import Windows cursor",
-    "import_windows_cancelled": "Windows cursor import cancelled.",
+    "import_windows_cancelled": "Cursor import cancelled.",
     "toast_applied": "Applied: {name}",
     "toast_size_applied": "Cursor size set to {size} px.",
     "toast_imported": "Imported theme “{name}” ({n} roles).",
-    "toast_imported_more_schemes": "Imported “{name}”. This pack has {count} more cursor scheme(s): to add one, extract the pack and import its .inf file.",
+    "toast_imported_themes": "Imported {n} themes.",
+    "toast_imported_more_schemes": "Imported “{name}”. This pack has {count} more cursor scheme(s): to add one, extract the pack and drop its .inf file onto the library.",
     "toast_shuffle_counted": "Press {n}/{total} registered — press again to rotate.",
     "toast_shuffled": "Cursor Shuffle: {name}",
     "toast_mixed_shuffled": "Mixed pack randomised.",
@@ -344,6 +340,7 @@ EN_TRANSLATIONS: dict[str, str] = {
     "how_it_works_btn": "How it works",
     "msg_saved_title": "Saved",
     "msg_saved_body": "Automation & system integration settings have been saved.",
+    "schedule_invalid": "Left out, as times look like 08:00: {times}",
     "msg_language_applied": "Interface language applied.",
     "msg_applied_title": "Cursor Pack Applied",
     "msg_applied_body": "Applied Xcursor theme for GNOME & desktop sessions.\nNote: Existing Flatpak or XWayland windows may need a restart to pick up size changes.",
@@ -366,7 +363,7 @@ EN_TRANSLATIONS: dict[str, str] = {
     "how_works_modes": "• Shuffle modes: Shuffle Bag (non-repeating), pure random, round-robin cycle, every-N-presses counter, per cursor-role mixing, least-used weighted random, and random avoiding recent repeats.",
     "how_works_import_header": "• Import: {detail}",
     "how_works_import": "Xcursor ZIP/TAR/folders and Windows cursor packs (.cur/.ani folders or ZIPs, following their .inf file when present) — Windows packs are converted in the background and installed to the platform's user cursor-theme directory.",
-    "how_works_import_windows": "Import a ZIP, a folder, or a single .cur/.ani/.inf file. Windows uses the original cursor files; no conversion tool is needed.",
+    "how_works_import_windows": "Import a ZIP or a folder, or drop a single .cur/.ani/.inf file onto the library. Windows uses the original cursor files; no conversion tool is needed.",
     "how_works_import_flatpak": "Xcursor ZIP/TAR/folders, Cursor Shuffle backups and Windows cursor packs (.cur/.ani).",
     "how_works_cli": "• CLI: --random / --shuffle-force, --set-mode <id>, --apply <id>, --size <px>, --status, --background (single-instance IPC).",
     "toast_bag_reshuffled": "Shuffle Bag reshuffled.",
@@ -376,7 +373,6 @@ EN_TRANSLATIONS: dict[str, str] = {
     "import_progress_installing_theme": "Installing theme {name}…",
     "import_progress_reading": "Reading theme pack…",
     "import_progress_extracting": "Extracting…",
-    "import_progress_installing": "Installing theme…",
     "import_progress_backup": "Creating backup…",
     "import_progress_restoring": "Restoring backup…",
     "act_backup_create": "Create backup (ZIP)…",
@@ -404,7 +400,9 @@ EN_TRANSLATIONS: dict[str, str] = {
     "about_flatpak_active": "Active (/.flatpak-info)",
     "about_host_native": "Host / Native",
     "gnome_gsettings_missing": "The gsettings command was not found on this system.",
+    "gnome_scalable_failed": "GNOME Shell may show another cursor than your apps: {detail}",
     "gnome_shortcut_unsupported": "This desktop does not act on GNOME keybindings. Add a shortcut in its keyboard settings that runs: {cmd}",
+    "gnome_shortcut_invalid": "“{accel}” cannot be a system shortcut. Write it like Ctrl+Alt+R or <Primary><Alt>r.",
     "gnome_shortcut_read_failed": "Could not read the GNOME shortcut configuration: {detail}",
     "gnome_shortcut_update_failed": "Could not update the GNOME shortcut list: {detail}",
     "gnome_shortcut_name": "Cursor Shuffle: Shuffle cursors",
@@ -422,7 +420,8 @@ EN_TRANSLATIONS: dict[str, str] = {
     "err_archive_traversal": "The archive contains an unsafe path (Path Traversal): {name}",
     "err_archive_device": "The archive contains an invalid device file.",
     "err_archive_unsupported": "Unsupported archive format.",
-    "err_no_xcursor_theme": "No valid Xcursor theme found (an index.theme and a cursors/ folder are required).",
+    "err_nested_archives": "There is no theme in here, but {count} more archive(s), such as {names}. Extract this one first, then import the ones you want.",
+    "err_no_xcursor_theme": "No cursor theme found. A pack needs .cur/.ani files (in a ZIP or folder), or an index.theme beside a cursors/ folder.",
     "err_export_theme_symlink": "Cannot export a theme through a symlink.",
     "err_export_contains_symlink": "Cannot export a theme containing a symlink: {name}",
     # Archive safety limits
@@ -434,7 +433,6 @@ EN_TRANSLATIONS: dict[str, str] = {
     "err_archive_bad_entry": "The archive contains an invalid entry: {name}",
     "err_archive_symlink": "The archive contains a symlink that cannot be accepted: {name}",
     "err_archive_corrupt": "The archive is damaged and cannot be read.",
-    "err_symlink_broken": "Broken symlink: {name} -> {target}",
     "err_theme_invalid": "Invalid theme: {name}",
     "err_theme_not_found": "Theme not found: {name}",
     "err_theme_no_role": "Theme “{name}” has no cursor for “{role}”.",
@@ -455,6 +453,8 @@ EN_TRANSLATIONS: dict[str, str] = {
     "rename_prompt_body": "New display name in index.theme:",
     "delete_confirm_title": "Delete theme",
     "delete_confirm_body": "Delete “{name}” ({id}) from {path}?",
+    "delete_confirm_in_use": "This theme is in use, so the system's own cursor will come back.",
+    "settings_save_failed": "Could not save the settings: {error}",
     "folder_missing": "This theme folder no longer exists:\n{path}",
     "folder_open_failed": "Could not open this folder:\n{path}",
     "export_done_title": "Export",
@@ -558,7 +558,7 @@ VI_TRANSLATIONS: dict[str, str] = {
     "blz_guide_title": "Tải thêm gói cursor BLZ",
     "blz_guide_intro": "Cursor Shuffle không kèm sẵn theme. Muốn có thêm gói cursor đẹp, hãy tải các bộ cursor của BLZ tại các địa chỉ dưới đây — sau đó dùng nút Import trong app để cài vào thư viện:",
     "blz_guide_ownership_note": "Ghi chú: Các gói cursor và liên kết trong phần này không phải của Cursor Shuffle.",
-    "blz_howto": "Trong mục Nhập, chọn Con trỏ Windows cho gói ZIP, thư mục hoặc tệp .cur/.ani. Trên Linux, chọn Chủ đề Xcursor nếu gói có index.theme và thư mục cursors. Đánh dấu chủ đề đã nhập để thêm vào danh sách xáo trộn.",
+    "blz_howto": "Trong mục Nhập, chọn Tệp ZIP cho gói vừa tải, hoặc Thư mục nếu đã giải nén. Định dạng con trỏ được tự động nhận diện. Đánh dấu chủ đề đã nhập để thêm vào danh sách xáo trộn.",
     "blz_section_official": "Kênh chính thức của BLZ",
     "blz_section_kofi": "BLZ trên Ko-fi",
     "blz_section_third_party": "Kênh tổng hợp bên thứ ba (không chính chủ)",
@@ -593,6 +593,7 @@ VI_TRANSLATIONS: dict[str, str] = {
     "autostart_enabled": "Đã bật khởi động tự động",
     "autostart_disabled": "Đã tắt khởi động tự động",
     "launcher_installed": "Đã cài đặt trình chạy tại {path}",
+    "err_launcher_failed": "Không tạo được trình chạy {path}",
     "launcher_removed": "Đã xóa trình chạy",
     "tray_available": "Khay hệ thống khả dụng",
     "tray_unavailable": "Khay hệ thống không khả dụng",
@@ -614,10 +615,9 @@ VI_TRANSLATIONS: dict[str, str] = {
     "conflict_manual_only": "Không bật điều kiện tự động — chỉ xáo trộn thủ công mới hoạt động",
     "error": "Lỗi",
     "info": "Thông tin",
-    "zip_unsafe_path": "Đường dẫn không an toàn trong nén (tấn công đường dẫn)",
+    "win_inf_unsafe_path": "Đường dẫn không an toàn trong {name}",
     "win_pack_no_cursors": "Không tìm thấy file .cur/.ani trong gói",
     "win_import_unmapped": "Không thể ánh xạ file con trỏ nào sang chức năng",
-    "win_import_no_cursor_created": "Không tạo được con trỏ nào",
     "win_import_missing_role": "Thiếu chức năng '{role}', dùng '{fallback}' làm dự phòng",
     "win_import_reading": "Đang đọc gói con trỏ Windows…",
     "win_import_converting": "Đang chuyển đổi {name} → {role}…",
@@ -628,7 +628,6 @@ VI_TRANSLATIONS: dict[str, str] = {
     "import_source_missing": "Không tìm thấy nguồn: {path}",
     "win_import_bad_source": "Nguồn nhập không hợp lệ",
     "win_import_invalid_file": "File con trỏ không hợp lệ hoặc không được hỗ trợ: {name}",
-    "win_pack_no_dirname": "Không thể tạo thư mục chủ đề duy nhất cho {base}",
     "app_subtitle": "Quản lý & shuffle con trỏ Xcursor cho GNOME — nhập trực tiếp cursor Windows (.cur/.ani)",
     "btn_random_now": "Shuffle ngay",
     "tray_open_app": "Mở Cursor Shuffle",
@@ -688,10 +687,9 @@ VI_TRANSLATIONS: dict[str, str] = {
     "library_quick_kofi": "BLZ · Ko-fi ↗",
     "library_quick_zip": "Nhập ZIP con trỏ…",
     "btn_import": "Nhập ▾",
-    "import_section_xcursor": "Chủ đề Xcursor (Linux)",
-    "import_section_windows": "Con trỏ Windows (.cur / .ani)",
-    "act_import_archive": "Gói nén Xcursor (.zip / .tar)…",
-    "act_import_folder": "Thư mục chủ đề Xcursor…",
+    "act_import_archive": "Tệp ZIP…",
+    "act_import_folder": "Thư mục…",
+    "import_archive_filter": "Gói con trỏ (*.zip *.tar *.tar.gz *.tgz *.tar.xz *.tar.bz2)",
     "btn_rename": "Đổi tên",
     "btn_export": "Xuất ZIP",
     "btn_delete": "Xóa",
@@ -762,17 +760,13 @@ VI_TRANSLATIONS: dict[str, str] = {
     "pin_cleared_toast": "Đã bỏ ghim {role}.",
     "lbl_pin_role": "Loại cursor",
     "lbl_pin_theme": "Pack cố định",
-    "act_import_windows_zip": "Gói ZIP con trỏ Windows…",
-    "act_import_windows_folder": "Thư mục chứa .cur / .ani…",
-    "act_import_windows_file": "Một tệp .cur / .ani / .inf…",
-    "import_windows_file_filter": "Tệp con trỏ Windows (*.cur *.ani *.inf)",
-    "import_windows_zip_filter": "Gói ZIP con trỏ Windows (*.zip)",
     "import_windows_title": "Nhập cursor Windows",
-    "import_windows_cancelled": "Đã huỷ nhập cursor Windows.",
+    "import_windows_cancelled": "Đã huỷ nhập con trỏ.",
     "toast_applied": "Đã áp dụng: {name}",
     "toast_size_applied": "Đã đặt kích thước con trỏ: {size} px.",
     "toast_imported": "Đã nhập theme “{name}” ({n} vai trò).",
-    "toast_imported_more_schemes": "Đã nhập “{name}”. Gói này còn {count} bộ con trỏ khác: muốn thêm bộ nào, hãy giải nén gói rồi nhập tệp .inf của bộ đó.",
+    "toast_imported_themes": "Đã nhập {n} theme.",
+    "toast_imported_more_schemes": "Đã nhập “{name}”. Gói này còn {count} bộ con trỏ khác: muốn thêm bộ nào, hãy giải nén gói rồi kéo thả tệp .inf của bộ đó vào thư viện.",
     "toast_shuffle_counted": "Đã ghi nhận {n}/{total} lần nhấn — nhấn thêm để đổi cursor.",
     "toast_shuffled": "Cursor Shuffle: {name}",
     "toast_mixed_shuffled": "Đã random lại pack Mixed.",
@@ -809,6 +803,7 @@ VI_TRANSLATIONS: dict[str, str] = {
     "how_it_works_btn": "Cách hoạt động",
     "msg_saved_title": "Đã lưu",
     "msg_saved_body": "Thiết lập tự động hóa & tích hợp hệ thống đã được lưu.",
+    "schedule_invalid": "Đã bỏ qua vì giờ phải viết như 08:00: {times}",
     "msg_language_applied": "Đã áp dụng ngôn ngữ giao diện.",
     "msg_applied_title": "Áp dụng cursor pack",
     "msg_applied_body": "Đã áp dụng theme con trỏ cho GNOME & Xcursor.\nLưu ý: Một số cửa sổ Flatpak hoặc XWayland cũ có thể cần mở lại để nhận kích thước mới.",
@@ -831,7 +826,7 @@ VI_TRANSLATIONS: dict[str, str] = {
     "how_works_modes": "• Cơ chế xáo: Túi Shuffle (không lặp), ngẫu nhiên thuần, xoay vòng, đếm mỗi N lần bấm, trộn theo từng vai trò con trỏ, ngẫu nhiên có trọng số ít dùng, và ngẫu nhiên tránh lặp gần đây.",
     "how_works_import_header": "• Nhập theme: {detail}",
     "how_works_import": "ZIP/TAR/thư mục Xcursor và gói con trỏ Windows (.cur/.ani dạng thư mục hoặc ZIP, theo tệp .inf đi kèm nếu có) — gói Windows được chuyển đổi ở nền rồi cài vào thư mục theme con trỏ của người dùng trên nền tảng hiện tại.",
-    "how_works_import_windows": "Nhập gói ZIP, thư mục hoặc một tệp .cur/.ani/.inf. Windows dùng tệp con trỏ gốc, không cần công cụ chuyển đổi.",
+    "how_works_import_windows": "Nhập gói ZIP hoặc thư mục, hoặc kéo thả một tệp .cur/.ani/.inf vào thư viện. Windows dùng tệp con trỏ gốc, không cần công cụ chuyển đổi.",
     "how_works_import_flatpak": "ZIP/TAR/thư mục Xcursor, bản sao lưu Cursor Shuffle và gói con trỏ Windows (.cur/.ani).",
     "how_works_cli": "• CLI: --random / --shuffle-force, --set-mode <id>, --apply <id>, --size <px>, --status, --background (IPC một phiên bản).",
     "toast_bag_reshuffled": "Đã xáo lại túi Shuffle.",
@@ -841,7 +836,6 @@ VI_TRANSLATIONS: dict[str, str] = {
     "import_progress_installing_theme": "Đang cài theme {name}…",
     "import_progress_reading": "Đang đọc gói theme…",
     "import_progress_extracting": "Đang giải nén…",
-    "import_progress_installing": "Đang cài theme…",
     "import_progress_backup": "Đang tạo bản sao lưu…",
     "import_progress_restoring": "Đang khôi phục bản sao lưu…",
     "act_backup_create": "Tạo bản sao lưu (ZIP)…",
@@ -869,7 +863,9 @@ VI_TRANSLATIONS: dict[str, str] = {
     "about_flatpak_active": "Đang bật (/.flatpak-info)",
     "about_host_native": "Máy chủ / Native",
     "gnome_gsettings_missing": "Không tìm thấy lệnh gsettings trên hệ thống.",
+    "gnome_scalable_failed": "GNOME Shell có thể hiện con trỏ khác với các ứng dụng: {detail}",
     "gnome_shortcut_unsupported": "Desktop này không dùng phím tắt kiểu GNOME. Hãy thêm phím tắt trong cài đặt bàn phím của desktop, chạy lệnh: {cmd}",
+    "gnome_shortcut_invalid": "“{accel}” không dùng làm phím tắt hệ thống được. Hãy viết như Ctrl+Alt+R hoặc <Primary><Alt>r.",
     "gnome_shortcut_read_failed": "Không đọc được cấu hình phím tắt GNOME: {detail}",
     "gnome_shortcut_update_failed": "Không cập nhật được danh sách phím tắt GNOME: {detail}",
     "gnome_shortcut_name": "Cursor Shuffle: Đổi con trỏ ngẫu nhiên",
@@ -887,7 +883,8 @@ VI_TRANSLATIONS: dict[str, str] = {
     "err_archive_traversal": "Archive chứa đường dẫn không an toàn (Path Traversal): {name}",
     "err_archive_device": "Archive chứa tệp thiết bị không hợp lệ.",
     "err_archive_unsupported": "Định dạng archive không được hỗ trợ.",
-    "err_no_xcursor_theme": "Không tìm thấy theme Xcursor hợp lệ (cần có index.theme và thư mục cursors/).",
+    "err_nested_archives": "Trong này không có theme mà có {count} tệp nén khác, ví dụ {names}. Hãy giải nén trước, rồi nhập những tệp bạn muốn.",
+    "err_no_xcursor_theme": "Không tìm thấy theme con trỏ. Gói cần có tệp .cur/.ani (trong ZIP hoặc thư mục), hoặc index.theme nằm cạnh thư mục cursors/.",
     "err_export_theme_symlink": "Không thể export theme qua symlink.",
     "err_export_contains_symlink": "Không thể export theme có symlink: {name}",
     # Giới hạn an toàn khi giải nén
@@ -899,7 +896,6 @@ VI_TRANSLATIONS: dict[str, str] = {
     "err_archive_bad_entry": "Archive chứa một mục không hợp lệ: {name}",
     "err_archive_symlink": "Archive chứa symlink không được chấp nhận: {name}",
     "err_archive_corrupt": "Archive bị hỏng, không đọc được.",
-    "err_symlink_broken": "Symlink bị hỏng: {name} -> {target}",
     "err_theme_invalid": "Theme không hợp lệ: {name}",
     "err_theme_not_found": "Không tìm thấy theme: {name}",
     "err_theme_no_role": "Theme “{name}” không có cursor cho “{role}”.",
@@ -920,6 +916,8 @@ VI_TRANSLATIONS: dict[str, str] = {
     "rename_prompt_body": "Tên hiển thị mới trong index.theme:",
     "delete_confirm_title": "Xóa theme",
     "delete_confirm_body": "Xóa “{name}” ({id}) khỏi {path}?",
+    "delete_confirm_in_use": "Theme này đang được dùng, nên con trỏ mặc định của hệ thống sẽ trở lại.",
+    "settings_save_failed": "Không lưu được cài đặt: {error}",
     "folder_missing": "Thư mục theme này không còn tồn tại:\n{path}",
     "folder_open_failed": "Không mở được thư mục này:\n{path}",
     "export_done_title": "Xuất theme",
@@ -949,6 +947,23 @@ VI_TRANSLATIONS: dict[str, str] = {
 }
 
 
+def _system_languages() -> list[str]:
+    """The languages set up on this computer, such as ``vi_VN.UTF-8``, the preferred one first."""
+    locale = next(filter(None, map(os.environ.get, ("LC_ALL", "LC_MESSAGES", "LANG"))), "")
+    if locale.partition(".")[0] in ("C", "POSIX"):
+        return []  # for these, gettext does not look at LANGUAGE either
+    languages = os.environ.get("LANGUAGE") or locale
+    if languages or sys.platform != "win32":
+        return languages.split(":")
+    try:
+        import ctypes
+
+        vietnamese = ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x2A
+    except (AttributeError, OSError):
+        return []
+    return ["vi" if vietnamese else "en"]
+
+
 class Translator:
     def __init__(self, lang: str = "auto") -> None:
         self.lang = self._resolve_lang(lang)
@@ -957,12 +972,8 @@ class Translator:
     def _resolve_lang(self, lang: str) -> str:
         if lang != "auto":
             return lang
-        # Check environment
-        for env_var in ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"):
-            val = os.environ.get(env_var, "").lower()
-            if val.startswith("vi"):
-                return "vi"
-        return "en"
+        codes = (re.split("[-_.@]", language)[0].lower() for language in _system_languages())
+        return next((code for code in codes if code in ("vi", "en")), "en")
 
     def tr(self, key: str, **kwargs: Any) -> str:
         template = self._translations.get(key, EN_TRANSLATIONS.get(key, key))

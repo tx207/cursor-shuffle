@@ -70,9 +70,9 @@
 | **Windows updates** | Checks GitHub Releases in the background, downloads and verifies the official installer, then installs it directly without opening a browser — the theme library is snapshotted first and restored automatically if the update removes it |
 
 ### Windows `.cur`/`.ani` & Linux Xcursor Import
-Open **Import** → **Windows cursors (.cur / .ani)** and select a **ZIP archive**, an **extracted folder**, or a **single `.cur`/`.ani`/`.inf` file**. ZIPs, folders and these files can also be dragged onto the library.
+Open **Import** and choose **ZIP file…** (TAR archives of Xcursor themes work too) or **Folder…**. Cursor Shuffle detects whether the pack holds Windows cursors or an Xcursor theme and imports it accordingly; from a pack with both, it takes the format of your system. ZIPs, folders and single `.cur`/`.ani`/`.inf` files can also be dragged onto the library.
 
-- **Role detection:** Follows the pack's installer `.inf` file (`install.inf` or any other name), or infers roles from filenames (`Arrow.cur`, `Wait.ani`, `Hand.cur`, etc.). A pack with several `.inf` schemes imports one of them and says how many are left; import a particular `.inf` file to get that scheme.
+- **Role detection:** Follows the pack's installer `.inf` file (`install.inf` or any other name), or infers roles from filenames (`Arrow.cur`, `Wait.ani`, `Hand.cur`, etc.). A pack with several `.inf` schemes imports one of them and says how many are left; drag a particular `.inf` file onto the library to get that scheme.
 - **Windows:** Writes `.cur`/`.ani` paths directly to `HKCU\Control Panel\Cursors` with native DPI scaling, and saves them as the *Cursor Shuffle* scheme in Mouse Properties.
 - **Linux:** Imports Xcursor themes natively, and converts `.cur`/`.ani` packs to Xcursor with the built-in converter.
 - **Safe extraction:** Built-in path-traversal protection for ZIP/TAR archives (`archive_safe.py`).
@@ -95,20 +95,20 @@ Automation separates **when** a switch happens from **what** changes:
 | Trigger | CLI ID | Behavior | Tuning |
 |---|---|---|---|
 | **Time interval** | `timer` | Rotates every *N* minutes | Interval (min), reset on manual shuffle |
-| **After *N* requests** | `clicks` | Rotates after *N* shuffle requests (button, hotkey, CLI) | Requests per rotation (`1–100`) |
+| **After *N* clicks** | `clicks` | Rotates after *N* shuffle requests (button, hotkey, CLI); on X11 every mouse click outside the app counts too | Clicks per rotation (`1–100`) |
 | **On startup** | `startup` | Rotates once after launch | Delay (`0–60 s`) |
 | **Scheduled times** | `schedule` | Rotates at specific clock times | `HH:MM` list (e.g. `08:00,18:00`) |
 | **Per cursor function** | `per_role` | Mixes individual roles across enabled packs | Eligible share (`10–100%`), avoid previous source |
 | **When idle** | `idle` | Rotates once after *N* minutes of inactivity (on Linux: GNOME, or X11 with `xprintidle`) | Idle threshold (`1–480 min`) |
 
-> **Wayland note:** Wayland blocks global mouse-click monitoring, so `clicks` counts *shuffle requests* (button, hotkey, or CLI) to keep behavior identical on Wayland and X11.
+> **Wayland and Windows note:** Wayland blocks global mouse-click monitoring and the app has none for Windows, so there `clicks` counts only *shuffle requests* (button, hotkey, or CLI).
 
 ### Live Previews, Backups & Localization
 - **Async live previews** with animation playback, hotspot overlay, and LRU caching.
 - **Click-driven cursor preview:** a single click applies one application-wide override cursor (animated frames keep playing) and, on Linux (except niri and COSMIC), a temporary desktop theme so the pointer changes outside the window too. One more click, Esc, closing the window, or quitting puts the previous cursor theme back — the throwaway theme lives in `~/.local/share/icons/CursorShufflePreview-*`, never appears in the library, and is cleaned up on the next launch if a crash ever leaves it behind.
 - **Portable ZIP backup & restore** storing a manifest, imported themes, and settings. *(Backups preserve each OS's stored format and do not convert between Windows and Linux.)*
 - **Bilingual UI:** Full English (`en`) and Vietnamese (`vi`) translations.
-- **Dark / Light / Corporate / Retro appearance:** Switch between the dark, light, Corporate Clean and Retro Vintage interfaces with the icon group in the header or at the top of the **Automation** page. Corporate Clean is a restrained business look — corporate blue (`#1e40af`) on a pale slate ground (`#f8fafc`) with white cards, 12px card radii and an Action Blue (`#3b82f6`) focus border, plus emulated elevation: animated card/button shadows, a 2px hover lift (active press scales primary buttons to 98%) and an offset focus ring. Retro Vintage is sepia (`#8b4513`) on cream paper (`#f5e6d3`) with 2px brown borders, 4px radii, serif headings and no motion at all — nothing lifts, scales or transitions quickly. Choose **System default** to follow the OS colour scheme; the choice is saved with your settings and included in backups.
+- **Dark / Light / Corporate / Retro appearance:** Switch between the dark, light, Corporate Clean and Retro Vintage interfaces with the icon group in the header or on the **Settings** page. Corporate Clean is a restrained business look — corporate blue (`#1e40af`) on a pale slate ground (`#f8fafc`) with white cards, 12px card radii and an Action Blue (`#3b82f6`) focus border, plus emulated elevation: animated card/button shadows, a 2px hover lift (active press scales primary buttons to 98%) and an offset focus ring. Retro Vintage is sepia (`#8b4513`) on cream paper (`#f5e6d3`) with 2px brown borders, 4px radii, serif headings and no motion at all — nothing lifts, scales or transitions quickly. Choose **System default** to follow the OS colour scheme; the choice is saved with your settings and included in backups.
 
 ---
 
@@ -154,12 +154,12 @@ py -m venv .venv
 
 Cursor Shuffle does **not** include any cursor themes. Bring your own compatible packs from any creator, open-source repo, gallery, or custom design:
 
-- **Windows cursor packs (`.cur` / `.ani`):** ZIP archive, extracted folder (with or without an `.inf` file), or a single `.cur`/`.ani`/`.inf` file.
+- **Windows cursor packs (`.cur` / `.ani`):** ZIP archive, extracted folder (with or without an `.inf` file), or a single `.cur`/`.ani`/`.inf` file dragged onto the library.
 - **Linux Xcursor themes:** Standard theme archive or folder containing `index.theme` + `cursors/`. *(You can also place them in your icons directory manually and press **Refresh**.)*
 
 **To import a pack:**
 1. Download any compatible Xcursor or `.cur`/`.ani` cursor pack.
-2. Open Cursor Shuffle and select **Import cursor ZIP…** (or pick a folder / single file under **Import**).
+2. Open Cursor Shuffle and select **Import** → **ZIP file…** or **Folder…**. The cursor format is detected automatically.
    - **Windows:** imports `.cur`/`.ani` natively.
    - **Linux:** imports Xcursor natively; converts `.cur`/`.ani` with the built-in converter.
 
@@ -178,7 +178,7 @@ On Linux it writes canonical Xcursor files (for example `left_ptr`, `watch`,
 Shuffle's internal role names. Missing roles point to a converted fallback.
 The role and alias definitions live in `cursor_shuffle/cursors/windows_cursor.py`.
 
-*(The app also includes a convenience shortcut under **Quick add cursor themes → BLZ · Ko-fi** pointing to the third-party creator whose packs appear in the screenshots; please follow each creator's own license and attribution terms.)*
+*(The app also includes a guide under **Import → Download BLZ cursor packs…** pointing to the third-party creator whose packs appear in the screenshots; please follow each creator's own license and attribution terms.)*
 
 ---
 
@@ -187,10 +187,10 @@ The role and alias definitions live in `cursor_shuffle/cursors/windows_cursor.py
 | Capability | Linux | Windows |
 |---|---|---|
 | **Desktop integration** | See [Linux desktops](#linux-desktops) | Registry (`HKCU\Control Panel\Cursors`) + Win32 integration |
-| **Display server** | X11 & Wayland (request-based `clicks` trigger on both) | Native desktop |
+| **Display server** | X11 & Wayland (global mouse clicks count for the `clicks` trigger on X11 only) | Native desktop |
 | **Pack formats** | Xcursor natively; `.cur`/`.ani` converted with the built-in converter | `.cur`/`.ani` natively (no conversion needed) |
 | **Packaging** | AppImage (`zstd`, FUSE 3 runtime) · Source (`./run.sh`) · Flatpak-aware paths | NSIS installer (per-user) · Portable ZIP (no admin) · Source |
-| **Global hotkey** | GNOME, Budgie, Pantheon (enable in Settings tab) + `Ctrl+Alt+R` | Win32 hotkeys + `Ctrl+Alt+R` |
+| **Global hotkey** | GNOME, Budgie, Pantheon (enable in Settings tab) + in-app `Ctrl+Alt+R` | In-app `Ctrl+Alt+R` only |
 | **CLI & tray** | Full CLI + JSON `--status` + tray | Full CLI + JSON `--status` + tray |
 
 ### Linux desktops
@@ -220,7 +220,7 @@ Cursor Shuffle is **single-instance**: launching it again focuses the existing w
 | Set active triggers | `cursor-shuffle --set-triggers timer,clicks` *(IDs: `timer`, `clicks`, `startup`, `schedule`, `per_role`, `idle`)* |
 | Apply a specific theme | `cursor-shuffle --apply <theme-id>` |
 | Restore the OS default cursor | *System Default* button/tray · `cursor-shuffle --default` |
-| Set cursor size | `cursor-shuffle --size 32` |
+| Set cursor size | `cursor-shuffle --size 32` *(also together with `--apply`, `--random` or `--shuffle-force`)* |
 | Print status as JSON | `cursor-shuffle --status` |
 | Launch in background | `cursor-shuffle --background` |
 | Print version (no Qt load) | `cursor-shuffle --version` |
@@ -279,8 +279,8 @@ On Windows the installer asks first and restores the Windows Default cursor sche
 **Can I restore a backup ZIP across Windows and Linux?**
 No. Backups preserve each OS's stored format and do not convert between `.cur`/`.ani` and Xcursor. To reuse a Windows pack on Linux, import the original `.cur`/`.ani` pack directly.
 
-**Why doesn't "After *N* requests" count regular mouse clicks on Wayland?**
-Wayland blocks global click monitoring, so the trigger tracks *shuffle requests* (button, hotkey, CLI) for consistent behavior across Wayland and X11.
+**Why doesn't "After *N* clicks" count regular mouse clicks on Wayland?**
+Wayland blocks global click monitoring, so there the trigger tracks only *shuffle requests* (button, hotkey, CLI). On X11 mouse clicks outside the app count as well.
 
 ### Troubleshooting
 
@@ -338,7 +338,7 @@ cursor_shuffle/
 ├── platforms/
 │   ├── factory.py          runtime OS detection -> backend
 │   ├── linux.py            gsettings/dconf/GTK/KDE/Hyprland
-│   ├── windows.py          Registry/Win32/hotkeys
+│   ├── windows.py          Registry/Win32
 │   └── distro_info.py      os-release based distribution detection
 ├── services/
 │   ├── backup.py           portable backup/restore (manifest + themes)

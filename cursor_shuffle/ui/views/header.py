@@ -108,8 +108,7 @@ class HeaderView(QFrame):
     def set_shuffle_enabled(self, enabled: bool, tooltip: str = "") -> None:
         btn = self._window.header_random_btn
         btn.setEnabled(bool(enabled))
-        if tooltip:
-            btn.setToolTip(tooltip)
+        btn.setToolTip(tooltip or self._window.tr_key("btn_random_now_hint"))
 
 
 __all__ = ["HeaderView"]

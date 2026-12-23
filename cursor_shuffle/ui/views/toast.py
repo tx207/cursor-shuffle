@@ -42,6 +42,7 @@ class ToastOverlay:
         self.lbl = QLabel("")
         self.lbl.setObjectName("toastText")
         self.lbl.setWordWrap(True)
+        self.lbl.setTextFormat(Qt.TextFormat.PlainText)  # a theme can have any name
         self.close_btn = QPushButton("\u00d7")
         self.close_btn.setObjectName("toastCloseBtn")
         self.close_btn.setFixedSize(26, 26)

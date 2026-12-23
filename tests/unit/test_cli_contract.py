@@ -8,10 +8,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from cursor_shuffle.core import randomizer
 from cursor_shuffle.app import _USAGE, run_headless_cli, unknown_arguments
@@ -63,6 +63,101 @@ class HelpAndVersionTests(unittest.TestCase):
         with redirect_stdout(buffer):
             self.assertEqual(run_headless_cli(["--list-triggers"]), 0)
         self.assertIn("timer", buffer.getvalue().split(","))
+
+
+class MistakeTests(unittest.TestCase):
+    """What cannot be carried out as written changes nothing."""
+
+    def _run(self, *args: str) -> tuple[int, str]:
+        err = StringIO()
+        with (
+            patch("cursor_shuffle.app.send_ipc_command", side_effect=AssertionError("sent")),
+            patch("cursor_shuffle.app.save_settings_file", side_effect=AssertionError("saved")),
+            redirect_stderr(err),
+        ):
+            return run_headless_cli(list(args)), err.getvalue()
+
+    def test_unknown_triggers_are_named(self) -> None:
+        # These used to switch every trigger off, or to leave out the wrong one.
+        for value in ("tmier", "timer,tmier", "tmier,"):
+            code, message = self._run("--set-triggers", value)
+            self.assertEqual(code, 2, value)
+            self.assertIn("'tmier'", message)
+
+    def test_typo_beside_a_command(self) -> None:
+        code, message = self._run("--apply", "Demo", "--sise", "32")
+        self.assertEqual(code, 2)
+        self.assertIn("--sise", message)
+
+    def test_commands_that_exclude_each_other(self) -> None:
+        for args in (("--status", "--default"), ("--default", "--size", "32"), ("--random", "--apply", "Demo")):
+            code, message = self._run(*args)
+            self.assertEqual(code, 2, args)
+            self.assertIn(args[0], message)
+
+    def test_sizes_that_only_look_like_numbers(self) -> None:
+        for value in ("²", "3x", "-5"):
+            self.assertEqual(self._run("--size", value)[0], 2, value)
+
+    def test_a_window_that_does_not_answer(self) -> None:
+        for args in (["--status"], ["--apply", "Demo"], ["--set-triggers", "timer"], ["--default"]):
+            err = StringIO()
+            with patch("cursor_shuffle.app.send_ipc_command", return_value=(True, "")), redirect_stderr(err):
+                self.assertEqual(run_headless_cli(args), 1, args)
+            self.assertIn("NO_REPLY", err.getvalue())
+
+
+class TriggerListTests(unittest.TestCase):
+    def test_empty_list_switches_all_triggers_off(self) -> None:
+        settings = randomizer.default_settings()
+        with (
+            patch("cursor_shuffle.app.send_ipc_command", return_value=(False, "")),
+            patch("cursor_shuffle.app.load_settings_file", return_value=settings),
+            patch("cursor_shuffle.app.save_settings_file") as save,
+            redirect_stdout(StringIO()),
+        ):
+            self.assertEqual(run_headless_cli(["--set-triggers", ""]), 0)
+        self.assertEqual(save.call_args.args[0]["shuffle_triggers"], [])
+
+
+class ChangedCursorTests(unittest.TestCase):
+    def test_a_pack_is_applied_with_the_cursors_the_user_changed(self) -> None:
+        from cursor_shuffle.cursors.cursor_customization import custom_theme_id
+        from cursor_shuffle.cursors.xcursor import load_theme_info
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = Path(tmp) / "icons" / "Pack"
+            (pack / "cursors").mkdir(parents=True)
+            (pack / "index.theme").write_text("[Icon Theme]\nName=Pack\n", encoding="utf-8")
+            for name in ("default", "pointer"):
+                (pack / "cursors" / name).write_bytes(name.encode())
+            themes = [{**load_theme_info(pack), "user": True}]
+            copy = custom_theme_id("Pack")
+            for command in (["--apply", "Pack"], ["--random"]):
+                settings = randomizer.default_settings()
+                settings.update(
+                    shuffle_triggers=[], random_included=["Pack"], random_included_initialized=True,
+                    cursor_mappings={"Pack": {"default": "pointer"}},
+                )
+                backend = Mock()
+                backend.apply_theme.return_value = (True, [])
+                out = StringIO()
+                with (
+                    patch.object(randomizer, "CONFIG_DIR", Path(tmp)),
+                    patch.object(randomizer, "WIN_CONFIG_DIR", Path(tmp)),
+                    patch("cursor_shuffle.cursors.xcursor.USER_THEMES", pack.parent),
+                    patch("cursor_shuffle.cursors.xcursor.scan_themes", return_value=themes),
+                    patch("cursor_shuffle.app.send_ipc_command", return_value=(False, "")),
+                    patch("cursor_shuffle.app.load_settings_file", return_value=settings),
+                    patch("cursor_shuffle.app.save_settings_file"),
+                    patch("cursor_shuffle.app.get_backend", return_value=backend),
+                    redirect_stdout(out),
+                ):
+                    self.assertEqual(run_headless_cli(command), 0)
+                self.assertEqual(out.getvalue().strip(), "APPLIED:Pack")
+                backend.apply_theme.assert_called_once_with(copy, 24)
+                self.assertEqual((settings["active_theme"], settings["custom_cursor_base_id"]), (copy, "Pack"))
+                self.assertEqual((pack.parent / copy / "cursors" / "default").read_bytes(), b"pointer")
 
 
 class SetModeTests(unittest.TestCase):

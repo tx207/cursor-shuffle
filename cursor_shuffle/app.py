@@ -11,20 +11,22 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 
-from . import APP_ID, APP_NAME, APP_SLUG, APP_VERSION
+from . import APP_ID, APP_NAME, APP_VERSION
 from .core.host_env import restore_host_environment
+from .core.i18n import tr
 from .core.ipc import IPC_SERVER_NAME, send_ipc_command
 from .core.randomizer import (
     LEGACY_MODE_TO_TRIGGERS,
     TRIGGER_IDS,
     ensure_pool_initialized,
+    get_config_dir,
     load_settings_file,
     plan_shuffle,
     record_shuffle_outcome,
-    sanitize_pinned_roles,
-    sanitize_triggers,
     save_settings_file,
+    status_report,
     store_triggers,
 )
 
@@ -34,6 +36,8 @@ _BOOL_FLAGS = (
     "--version", "-v", "--status", "--random", "--shuffle-force",
     "--list-triggers", "--default", "--quit", "--background", "--help", "-h",
 )
+# Only one of these at a time.  --size goes with the last three.
+_ACTIONS = ("--quit", "--default", "--status", "--set-triggers", "--set-mode", "--random", "--shuffle-force", "--apply")
 
 _USAGE = f"""{APP_NAME} {APP_VERSION}
 
@@ -44,12 +48,13 @@ Shuffle / apply
   --shuffle-force       Rotate immediately, ignoring triggers and cooldown
   --apply <theme-id>    Apply one theme by id
   --default             Switch every cursor back to the system default
-  --size <16-64>        Cursor size in pixels
+  --size <16-64>        Cursor size in pixels, also together with one of the
+                        first three
   --status              Print the current state as JSON
 
 Automation
   --list-triggers                  List trigger ids
-  --set-triggers <id,id,...>       Replace the enabled triggers
+  --set-triggers <id,id,...>       Replace the enabled triggers ("" for none)
   --set-mode <legacy-mode-id>      Compat shim for 2.0 mode ids
 
 Window
@@ -93,13 +98,46 @@ def unknown_arguments(args: list[str]) -> list[str]:
     return unknown
 
 
+def _conflicting_options(args: list[str]) -> list[str]:
+    """Options of which only one would be carried out."""
+    actions = [flag for flag in _ACTIONS if flag in args]
+    if actions == ["--random", "--shuffle-force"]:
+        return []  # the same thing, more and less strictly
+    if "--size" in args and set(actions) - {"--random", "--shuffle-force", "--apply"}:
+        actions.append("--size")
+    return actions if len(actions) > 1 else []
+
+
 def _print_reply(resp: str) -> int:
-    """Print the running window's answer; a failed apply exits non-zero."""
-    if resp.startswith(("APPLY_ERROR", "NOT_APPLIED")):
-        print(resp, file=sys.stderr)
+    """Print the running window's answer; a failed command exits non-zero."""
+    if not resp or resp.startswith(("APPLY_ERROR", "DEFAULT_ERROR", "ERROR", "NOT_APPLIED")):
+        print(resp or "NO_REPLY", file=sys.stderr)
         return 1
     print(resp)
     return 0
+
+
+def _find_theme(theme_id: str) -> dict | None:
+    from .cursors.xcursor import scan_themes
+
+    return next((theme for theme in scan_themes(theme_id=theme_id) if theme["id"] == theme_id), None)
+
+
+def _changed_copy_of(theme: dict, settings: dict) -> str:
+    """The copy of a pack that has the cursors the user changed in it; "" if there are none."""
+    mappings = settings.get("cursor_mappings", {}).get(theme["id"])
+    if not mappings:
+        return ""
+    from .cursors.cursor_customization import generate_custom_cursor_theme
+    from .cursors.xcursor import USER_THEMES
+
+    try:
+        return generate_custom_cursor_theme(
+            Path(theme["path"]), mappings, USER_THEMES, get_config_dir() / "cursor-originals",
+        )[0]
+    except (OSError, ValueError) as exc:
+        print(f"APPLY_WARNING:{exc}", file=sys.stderr)
+        return ""
 
 
 def _apply_from_cli(theme_id: str, size: int) -> bool:
@@ -137,6 +175,17 @@ def run_headless_cli(args: list[str]) -> int:
         print(_USAGE, end="")
         return 0
 
+    # A typing mistake must not go unnoticed, nor open the window.
+    unknown = unknown_arguments(args)
+    if unknown:
+        print(f"Unknown option(s): {' '.join(unknown)}\n", file=sys.stderr)
+        print(_USAGE, end="", file=sys.stderr)
+        return 2
+    conflicting = _conflicting_options(args)
+    if conflicting:
+        print(f"Use only one of these at a time: {' '.join(conflicting)}", file=sys.stderr)
+        return 2
+
     if "--list-triggers" in args:
         print(",".join(TRIGGER_IDS))
         return 0
@@ -157,8 +206,7 @@ def run_headless_cli(args: list[str]) -> int:
     if "--default" in args:
         sent, resp = send_ipc_command("DEFAULT")
         if sent:
-            print(resp)
-            return 0 if resp == "DEFAULT" else 1
+            return _print_reply(resp)
         settings = load_settings_file()
         settings["default_mode"] = True
         save_settings_file(settings)
@@ -176,24 +224,8 @@ def run_headless_cli(args: list[str]) -> int:
     if "--status" in args:
         sent, resp = send_ipc_command("STATUS")
         if sent:
-            print(resp)
-            return 0
-        settings = load_settings_file()
-        default_mode = bool(settings.get("default_mode", False))
-        out = {
-            "app": APP_SLUG,
-            "version": APP_VERSION,
-            "active_theme": "" if default_mode else settings.get("active_theme", ""),
-            "default_mode": default_mode,
-            "size": int(settings.get("size", 24)),
-            "shuffle_bag_remaining": len(settings.get("shuffle_bag", [])),
-            "random_enabled": bool(settings.get("random_enabled", False)),
-            "triggers": sanitize_triggers(settings.get("shuffle_triggers")),
-            "pinned_roles": sanitize_pinned_roles(settings.get("pinned_roles")),
-            "click_counter": int(settings.get("shuffle_click_counter", 0) or 0),
-            "clicks_per_shuffle": int(settings.get("clicks_per_shuffle", 5) or 5),
-        }
-        print(json.dumps(out, ensure_ascii=False))
+            return _print_reply(resp)
+        print(json.dumps(status_report(load_settings_file()), ensure_ascii=False))
         return 0
 
     if "--set-triggers" in args:
@@ -202,18 +234,16 @@ def run_headless_cli(args: list[str]) -> int:
             print(f"Missing trigger list after --set-triggers (valid: {', '.join(TRIGGER_IDS)})",
                   file=sys.stderr)
             return 2
-        wanted = sanitize_triggers(
-            [part.strip() for part in args[idx + 1].split(",") if part.strip()]
-        )
-        if "," in args[idx + 1] and not wanted:
-            print(f"Unknown trigger(s) {args[idx + 1]!r} (valid: {', '.join(TRIGGER_IDS)})",
+        wanted = [part.strip() for part in args[idx + 1].split(",") if part.strip()]
+        invalid = [part for part in wanted if part not in TRIGGER_IDS]
+        if invalid:
+            print(f"Unknown trigger(s) {','.join(invalid)!r} (valid: {', '.join(TRIGGER_IDS)})",
                   file=sys.stderr)
             return 2
 
         sent, resp = send_ipc_command("SETTRIGGERS:" + ",".join(wanted))
         if sent:
-            print(resp)
-            return 0
+            return _print_reply(resp)
         settings = load_settings_file()
         store_triggers(settings, wanted)
         save_settings_file(settings)
@@ -236,8 +266,7 @@ def run_headless_cli(args: list[str]) -> int:
 
         sent, resp = send_ipc_command(f"SETMODE:{mode_id}")
         if sent:
-            print(resp)
-            return 0
+            return _print_reply(resp)
         settings = load_settings_file()
         store_triggers(settings, list(mapped))
         settings["shuffle_click_counter"] = 0
@@ -248,23 +277,27 @@ def run_headless_cli(args: list[str]) -> int:
 
     if "--size" in args:
         idx = args.index("--size")
-        if idx + 1 >= len(args) or not args[idx + 1].isdigit():
+        if idx + 1 >= len(args) or not args[idx + 1].isdecimal():
             print("Missing integer size (16-64) after --size", file=sys.stderr)
             return 2
         size_val = max(16, min(64, int(args[idx + 1])))
+        # A theme that is applied next takes the size along.
+        theme_follows = any(flag in args for flag in ("--random", "--shuffle-force", "--apply"))
 
         sent, resp = send_ipc_command(f"SIZE:{size_val}")
-        if sent:
+        if sent and not theme_follows:
             return _print_reply(resp)
-        settings = load_settings_file()
-        tid = settings.get("active_theme", "")
-        if tid and not settings.get("default_mode", False):
-            if not _apply_from_cli(tid, size_val):
-                return 1
-        settings["size"] = size_val
-        save_settings_file(settings)
-        print(f"SIZE:{size_val}")
-        return 0
+        if not sent:
+            settings = load_settings_file()
+            tid = settings.get("active_theme", "")
+            if tid and not theme_follows and not settings.get("default_mode", False):
+                if not _apply_from_cli(tid, size_val):
+                    return 1
+            settings["size"] = size_val
+            save_settings_file(settings)
+            if not theme_follows:
+                print(f"SIZE:{size_val}")
+                return 0
 
     force = "--shuffle-force" in args
     if "--random" in args or force:
@@ -313,6 +346,10 @@ def run_headless_cli(args: list[str]) -> int:
                 print(f"APPLY_ERROR:{exc}", file=sys.stderr)
                 return 1
             custom_base_id = choice["id"]
+        else:
+            changed = _changed_copy_of(choice, settings)
+            if changed:
+                applied_id, custom_base_id = changed, choice["id"]
 
         if not _apply_from_cli(applied_id, size):
             return 1
@@ -325,11 +362,12 @@ def run_headless_cli(args: list[str]) -> int:
         settings["per_role_last_assignments"] = assignments
         settings["shuffle_click_counter"] = plan["click_counter"]
         settings["last_random_at"] = time.time()
-        settings["last_shuffle_theme_id"] = applied_id
         settings["default_mode"] = False
-        record_shuffle_outcome(settings, applied_id)
+        # Known by its pack, as in the window.
+        shown_id = applied_id if assignments else choice["id"]
+        record_shuffle_outcome(settings, shown_id)
         save_settings_file(settings)
-        print(f"APPLIED:{applied_id}")
+        print(f"APPLIED:{shown_id}")
         return 0
 
     if "--apply" in args:
@@ -342,13 +380,18 @@ def run_headless_cli(args: list[str]) -> int:
         sent, resp = send_ipc_command(f"APPLY:{tid}")
         if sent:
             return _print_reply(resp)
+        theme = _find_theme(tid)
+        if theme is None:
+            print(f"APPLY_ERROR:{tr('err_theme_not_found', name=tid)}", file=sys.stderr)
+            return 1
         settings = load_settings_file()
         size = int(settings.get("size", 24))
-        if not _apply_from_cli(tid, size):
+        changed = _changed_copy_of(theme, settings)
+        if not _apply_from_cli(changed or tid, size):
             return 1
-        settings["active_theme"] = tid
+        settings["active_theme"] = changed or tid
         settings["active_role_assignments"] = {}
-        settings["custom_cursor_base_id"] = ""
+        settings["custom_cursor_base_id"] = tid if changed else ""
         settings["default_mode"] = False
         save_settings_file(settings)
         print(f"APPLIED:{tid}")
@@ -362,12 +405,6 @@ def main() -> None:
     cli_code = run_headless_cli(args)
     if cli_code >= 0:
         sys.exit(cli_code)
-
-    unknown = unknown_arguments(args)
-    if unknown:
-        print(f"Unknown option(s): {' '.join(unknown)}\n", file=sys.stderr)
-        print(_USAGE, end="", file=sys.stderr)
-        sys.exit(2)
 
     # GUI path: import Qt / the window only now.
     try:

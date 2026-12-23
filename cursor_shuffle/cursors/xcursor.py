@@ -9,6 +9,7 @@ layout, but contain native ``.cur``/``.ani`` files; those are decoded by
 from __future__ import annotations
 
 import os
+import re
 import struct
 import sys
 import threading
@@ -23,7 +24,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 from .. import APP_ID
 from ..core.randomizer import CANONICAL_ROLES
-from .windows_cursor import SYMLINK_ALIASES, map_windows_filename
+from .windows_cursor import SYMLINK_ALIASES, map_windows_filename, theme_dirname
 
 IS_FLATPAK = bool(os.environ.get("FLATPAK_ID")) or Path("/.flatpak-info").is_file()
 SYSTEM_THEME_DIRS = (Path("/usr/share/icons"), Path("/usr/local/share/icons"))
@@ -42,7 +43,7 @@ def _resolve_xdg_data_home(home: Path, xdg_data_home: str | None, is_flatpak: bo
 
 
 def _windows_theme_dir() -> Path:
-    local_app_data = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    local_app_data = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
     return local_app_data / "cursor-shuffle" / "themes"
 
 
@@ -121,83 +122,94 @@ def parse_xcursor(
 
     ``should_cancel`` is cooperative: preview workers use it to abandon stale
     decodes between frames instead of retaining a large queued/running task.
+    """
+    return decode_xcursor(filepath, preferred_size, should_cancel=should_cancel)[1]
+
+
+def decode_xcursor(
+    filepath: Path,
+    preferred_size: int,
+    *,
+    should_cancel: Callable[[], bool] | None = None,
+) -> tuple[int, list[CursorFrame]]:
+    """The images that programs show at ``preferred_size``, with their nominal size.
+
+    Like libXcursor this takes the nominal size that comes closest.  The images
+    themselves are often larger, as they leave room for a shadow.
 
     Xcursor stores native-endian ARGB words, not PNG files.  PNG payloads are
     also accepted for compatibility with early Cursor Shuffle exports.
     Malformed/truncated chunks are ignored instead of causing huge allocations.
     """
-    from PySide6.QtGui import QImage
-
     filepath = Path(filepath)
     if should_cancel is not None and should_cancel():
-        return []
+        return 0, []
     try:
         if filepath.stat().st_size > 64 * 1024 * 1024:
-            return []
+            return 0, []
         data = filepath.read_bytes()
     except OSError:
-        return []
+        return 0, []
     if len(data) < 28 or data[:4] != b"Xcur":
-        return []
+        return 0, []
 
     header_size, version, ntoc = struct.unpack_from("<III", data, 4)
     if header_size != 16 or version != 0x10000 or not 0 < ntoc <= 4096:
-        return []
+        return 0, []
     if 16 + ntoc * 12 > len(data):
-        return []
+        return 0, []
 
     entries = [struct.unpack_from("<III", data, 16 + index * 12) for index in range(ntoc)]
     positions = sorted(position for _ctype, _subtype, position in entries)
-    frames: list[CursorFrame] = []
-    for ctype, toc_subtype, position in entries:
-        if should_cancel is not None and should_cancel():
-            return []
-        if ctype != 0xFFFD0002 or position < 16 + ntoc * 12 or position + 36 > len(data):
-            continue
-        try:
-            chunk_header, chunk_type, chunk_subtype, chunk_version, width, height, xhot, yhot, delay = \
-                struct.unpack_from("<IIIIIIIII", data, position)
-        except struct.error:
-            continue
-        # Xcursor's first image-chunk field is the 36-byte header size, not
-        # the total chunk size.  Pixel bytes are width * height * 4.
-        if (
-            chunk_header != 36
-            or chunk_type != ctype
-            or chunk_subtype != toc_subtype
-            or chunk_version != 1
-        ):
-            continue
-        if not (0 < width <= 4096 and 0 < height <= 4096) or width * height > 16_000_000:
-            continue
-        if xhot > width or yhot > height:
-            continue
+    by_size: dict[int, list[int]] = {}
+    for ctype, nominal, position in entries:
+        if ctype == 0xFFFD0002 and position >= 16 + ntoc * 12:
+            by_size.setdefault(nominal, []).append(position)
+    # The next best size only counts if a file is damaged.
+    for nominal in sorted(by_size, key=lambda size: abs(size - preferred_size)):
+        frames: list[CursorFrame] = []
+        for position in by_size[nominal]:
+            if should_cancel is not None and should_cancel():
+                return 0, []
+            end = next((item for item in positions if item > position), len(data))
+            frame = _decode_xcursor_image(data[position:end], nominal)
+            if frame is not None:
+                frames.append(frame)
+        if frames:
+            return nominal, frames
+    return 0, []
 
-        section_end = next((item for item in positions if item > position), len(data))
-        payload_start = position + chunk_header
-        payload = data[payload_start:section_end]
-        image = QImage()
-        if payload.startswith(b"\x89PNG\r\n\x1a\n"):
-            # Compatibility with early non-standard Cursor Shuffle exports.
-            image = QImage.fromData(payload)
-        else:
-            required = width * height * 4
-            if len(payload) < required:
-                continue
-            pixels = payload[:required]
-            if sys.byteorder != "little":
-                pixels = b"".join(pixels[offset:offset + 4][::-1] for offset in range(0, required, 4))
-            # Xcursor stores premultiplied ARGB pixels.
-            image = QImage(pixels, width, height, width * 4, QImage.Format.Format_ARGB32_Premultiplied).copy()
-        if image.isNull():
-            continue
-        frames.append((image, int(xhot), int(yhot), max(25, int(delay) or 60)))
 
-    if frames and preferred_size > 0:
-        sizes = {frame[0].width() for frame in frames}
-        best_size = min(sizes, key=lambda s: (abs(s - preferred_size), -s))
-        frames = [frame for frame in frames if frame[0].width() == best_size]
-    return frames
+def _decode_xcursor_image(chunk: bytes, nominal: int) -> CursorFrame | None:
+    from PySide6.QtGui import QImage
+
+    if len(chunk) < 36:
+        return None
+    header, ctype, subtype, version, width, height, xhot, yhot, delay = struct.unpack_from("<IIIIIIIII", chunk)
+    # Xcursor's first image-chunk field is the 36-byte header size, not
+    # the total chunk size.  Pixel bytes are width * height * 4.
+    if header != 36 or ctype != 0xFFFD0002 or subtype != nominal or version != 1:
+        return None
+    if not (0 < width <= 4096 and 0 < height <= 4096) or width * height > 16_000_000:
+        return None
+    if xhot > width or yhot > height:
+        return None
+    payload = chunk[header:]
+    if payload.startswith(b"\x89PNG\r\n\x1a\n"):
+        # Compatibility with early non-standard Cursor Shuffle exports.
+        image = QImage.fromData(payload)
+    else:
+        required = width * height * 4
+        if len(payload) < required:
+            return None
+        pixels = payload[:required]
+        if sys.byteorder != "little":
+            pixels = b"".join(pixels[offset:offset + 4][::-1] for offset in range(0, required, 4))
+        # Xcursor stores premultiplied ARGB pixels.
+        image = QImage(pixels, width, height, width * 4, QImage.Format.Format_ARGB32_Premultiplied).copy()
+    if image.isNull():
+        return None
+    return image, int(xhot), int(yhot), max(25, int(delay) or 60)
 
 
 def parse_xcursor_images(
@@ -220,6 +232,35 @@ def parse_xcursor_images(
     return parse_xcursor(filepath, preferred_size, should_cancel=should_cancel)
 
 
+def _index_theme_values(index_file: Path) -> dict[str, str]:
+    """The entries of ``[Icon Theme]``, with lower-case keys; raises OSError."""
+    values: dict[str, str] = {}
+    section = ""
+    for line in index_file.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            section = line.lower()
+        # Programs that only look for cursors do not mind a missing section.
+        elif "=" in line and not line.startswith(("#", ";")) and section in ("", "[icon theme]"):
+            key, value = line.split("=", 1)
+            values[key.strip().lower()] = value.strip()
+    return values
+
+
+def _parent_themes(inherits: str) -> list[Path]:
+    """The installed themes that an ``Inherits`` value names, in the order programs try them."""
+    roots = (*get_user_theme_dirs(), *get_system_theme_dirs())
+    parents: list[Path] = []
+    for part in re.split("[,;]", inherits):
+        # Spaces separate names, too, unless a theme has one in its name.
+        for name in dict.fromkeys((part.strip(), *part.split())):
+            found = [root / name for root in roots if name and (root / name / "cursors").is_dir()]
+            parents += found
+            if found and name == part.strip():
+                break
+    return parents
+
+
 def load_theme_info(theme_dir: Path, *, include_missing: bool = True) -> dict[str, Any] | None:
     """Load metadata shared by Xcursor and native Windows cursor themes.
 
@@ -231,24 +272,11 @@ def load_theme_info(theme_dir: Path, *, include_missing: bool = True) -> dict[st
         return None
     index_file = theme_dir / "index.theme"
     cursors_dir = theme_dir / "cursors"
-    if not index_file.is_file() or not cursors_dir.is_dir():
+    if not cursors_dir.is_dir():
         return None
+    named = index_file.is_file()
     try:
-        content = index_file.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-
-    values: dict[str, str] = {}
-    for raw_line in content.splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith(("#", ";")) or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip().lower()] = value.strip()
-    if values.get("hidden", "").lower() in ("true", "1", "yes"):
-        return None
-
-    try:
+        values = _index_theme_values(index_file) if named else {}
         cursor_files = {
             entry.name
             for entry in cursors_dir.iterdir()
@@ -256,6 +284,8 @@ def load_theme_info(theme_dir: Path, *, include_missing: bool = True) -> dict[st
         }
     except OSError:
         return None
+    if not named and not cursor_files:
+        return None  # programs do without index.theme, but not without cursors
     platform = values.get("platform", "").lower()
     cursor_format = values.get("cursorformat", "").lower()
     theme_format = "windows" if platform == "windows" or cursor_format in ("cur-ani", "windows", "cur", "ani") else "xcursor"
@@ -268,7 +298,7 @@ def load_theme_info(theme_dir: Path, *, include_missing: bool = True) -> dict[st
     is_user = any(theme_dir == root or root in theme_dir.parents for root in get_user_theme_dirs())
     info: dict[str, Any] = {
         "id": theme_dir.name,
-        "name": values.get("name", theme_dir.name),
+        "name": values.get("name") or theme_dir.name,
         "comment": values.get("comment", ""),
         # Keep the public theme record path string-compatible with the release
         # implementation and Qt APIs such as QUrl.fromLocalFile().
@@ -279,6 +309,7 @@ def load_theme_info(theme_dir: Path, *, include_missing: bool = True) -> dict[st
         "cursor_files": cursor_files,
         "count": len(cursor_files),
         "user": is_user,
+        "hidden": values.get("hidden", "").lower() in ("true", "1", "yes"),
         "customized": customized,
         "custom": customized,
         "format": theme_format,
@@ -289,6 +320,17 @@ def load_theme_info(theme_dir: Path, *, include_missing: bool = True) -> dict[st
         info["missing_roles"] = missing_roles
         info["missing"] = bool(missing_roles)
     return info
+
+
+# Folders in which projects build or keep their theme: they do not name it.
+_BUILD_FOLDER = re.compile(r"(dist|build|out(put)?|src|themes?|linux|x11|x?cursors?)([-_. ].*)?", re.IGNORECASE)
+
+
+def theme_folder_name(theme_dir: Path) -> str:
+    """What to call the folder of an imported theme: the same or, if that says nothing, the theme's name."""
+    name = Path(theme_dir).name
+    info = load_theme_info(theme_dir, include_missing=False) if _BUILD_FOLDER.fullmatch(name) else None
+    return theme_dirname(info["name"], name) if info else name
 
 
 # Throwaway themes generated for the click-driven desktop preview.  They live
@@ -310,9 +352,9 @@ def _iter_theme_dirs(base: Path):
     except OSError:
         return
     for theme_dir in children:
-        if theme_dir.is_symlink() or not theme_dir.is_dir():
-            continue
-        yield theme_dir
+        # Also through links, which is how NixOS and dotfile managers install themes.
+        if theme_dir.is_dir():
+            yield theme_dir
 
 
 def scan_themes(
@@ -334,20 +376,20 @@ def scan_themes(
                 # Transient desktop-preview artifact, never a library entry.
                 continue
             info = load_theme_info(theme_dir, include_missing=theme_id is None)
-            if not info:
+            # What the user has installed is meant to be seen.
+            if not info or (info["hidden"] and not user):
                 continue
             if not include_custom and info.get("customized"):
                 continue
             info["user"] = user
-            # User themes override system themes with the same ID.
-            if user or info["id"] not in themes:
+            # Of themes with the same ID, programs take the user's, and the first of those.
+            if info["id"] not in themes or (user and not themes[info["id"]]["user"]):
                 themes[info["id"]] = info
     return sorted(themes.values(), key=lambda theme: (not theme.get("user", False), theme["name"].lower()))
 
 
 def resolve_theme_inheritance_chain(theme_path: Path, max_depth: int = 5) -> list[Path]:
     """Resolve theme directory followed by parent theme directories from Inherits=."""
-    search_roots = [*get_user_theme_dirs(), *get_system_theme_dirs()]
     chain: list[Path] = []
     visited: set[str] = set()
     queue: list[Path] = [Path(theme_path)]
@@ -360,32 +402,11 @@ def resolve_theme_inheritance_chain(theme_path: Path, max_depth: int = 5) -> lis
         visited.add(key)
         chain.append(curr)
 
-        idx = curr / "index.theme"
-        if not idx.is_file():
-            continue
-        inherits_raw = ""
-        section = ""
         try:
-            for line in idx.read_text(encoding="utf-8", errors="replace").splitlines():
-                s = line.strip()
-                if s.startswith("["):
-                    section = s
-                elif "=" in s and section == "[Icon Theme]":
-                    k, v = s.split("=", 1)
-                    if k.strip().lower() == "inherits":
-                        inherits_raw = v.strip()
-                        break
+            values = _index_theme_values(curr / "index.theme")
         except OSError:
-            pass
-
-        for parent_id in [x.strip() for x in inherits_raw.replace(";", ",").split(",") if x.strip()]:
-            if parent_id in visited:
-                continue
-            for root in search_roots:
-                cand = root / parent_id
-                if (cand / "cursors").is_dir():
-                    queue.append(cand)
-                    break
+            continue
+        queue.extend(_parent_themes(values.get("inherits", "")))
 
     return chain
 
@@ -458,20 +479,10 @@ def find_cursor_file(theme_dir: Path, role: str, _visited: set[Path] | None = No
                 return entry
 
     info = load_theme_info(theme_dir, include_missing=False)
-    if info:
-        for parent_id in (
-            part.strip()
-            for part in info.get("inherits", "").replace(";", ",").split(",")
-            if part.strip()
-        ):
-            if not parent_id:
-                continue
-            for base in (*get_user_theme_dirs(), *get_system_theme_dirs()):
-                parent = base / parent_id
-                if parent.is_dir():
-                    found = find_cursor_file(parent, role, visited)
-                    if found is not None:
-                        return found
+    for parent in _parent_themes(info["inherits"]) if info else ():
+        found = find_cursor_file(parent, role, visited)
+        if found is not None:
+            return found
     return None
 
 

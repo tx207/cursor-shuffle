@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
 )
 
 from ..theme import tokens
-from ..deps import is_windows
 from ..theme.icons import icon as svg_icon
 from ..theme.icons import pixmap as svg_pixmap
 from ..components.library_list import ThemeItemDelegate, ThemeLibraryList
@@ -152,26 +151,14 @@ class LibraryView:
             self.btn_import, "btn_import", formatter=lambda text: text.rstrip(" ▾").rstrip()
         )
         import_menu = QMenu(self.btn_import)
-        if not is_windows():
-            section = import_menu.addSection(window.tr_key("import_section_xcursor"))
-            window._bind_translation(section, "import_section_xcursor")
-            action = import_menu.addAction(
-                window.tr_key("act_import_archive"), window.import_pack_archive
-            )
-            window._bind_translation(action, "act_import_archive")
-            action = import_menu.addAction(
-                window.tr_key("act_import_folder"), window.import_pack_folder
-            )
-            window._bind_translation(action, "act_import_folder")
-        section = import_menu.addSection(window.tr_key("import_section_windows"))
-        window._bind_translation(section, "import_section_windows")
-        for kind in ("zip", "folder", "file"):
-            key = f"act_import_windows_{kind}"
-            action = import_menu.addAction(
-                window.tr_key(key),
-                lambda _checked=False, source_kind=kind: window.import_windows_pack(kind=source_kind),
-            )
-            window._bind_translation(action, key)
+        action = import_menu.addAction(
+            window.tr_key("act_import_archive"), window.import_pack_archive
+        )
+        window._bind_translation(action, "act_import_archive")
+        action = import_menu.addAction(
+            window.tr_key("act_import_folder"), window.import_pack_folder
+        )
+        window._bind_translation(action, "act_import_folder")
         import_menu.addSeparator()
         act_blz = import_menu.addAction(
             window.tr_key("blz_guide_menu"), lambda: window.show_blz_guide()
@@ -181,16 +168,19 @@ class LibraryView:
         bottom_row.addWidget(self.btn_import, 1)
 
         self.btn_refresh = make_icon_button("refresh", window.tr_key("btn_refresh"), size=34)
+        window._bind_translation(self.btn_refresh, "btn_refresh", setter="setToolTip")
         self.btn_refresh.setObjectName("iconBtn")
         self.btn_refresh.setFixedSize(34, 34)
         self.btn_refresh.clicked.connect(window.refresh)
         bottom_row.addWidget(self.btn_refresh)
 
         self.btn_more = make_icon_button("more-vertical", window.tr_key("btn_more_actions"), size=34)
+        window._bind_translation(self.btn_more, "btn_more_actions", setter="setToolTip")
         self.btn_more.setObjectName("iconBtn")
         self.btn_more.setFixedSize(34, 34)
         more_menu = QMenu(self.btn_more)
         self._pool_menu = QMenu(window.tr_key("btn_pool_menu"), more_menu)
+        window._bind_translation(self._pool_menu, "btn_pool_menu", setter="setTitle")
         act_check_user = self._pool_menu.addAction(
             window.tr_key("btn_select_all_user"), window._select_all_user_in_pool
         )
@@ -352,6 +342,7 @@ class LibraryView:
         window.instant_size_chk = window._translated_checkbox("chk_instant_size")
         window.instant_size_chk.setChecked(bool(window.settings.get("instant_size_apply", True)))
         window.instant_size_chk.setToolTip(window.tr_key("chk_instant_size_hint"))
+        window._bind_translation(window.instant_size_chk, "chk_instant_size_hint", setter="setToolTip")
         window.instant_size_chk.toggled.connect(window._on_instant_size_toggled)
         window.btn_apply_size = window._translated_button("btn_apply_size")
         window.btn_apply_size.setProperty("btnSize", "sm")
@@ -446,8 +437,7 @@ class LibraryView:
     def set_shuffle_enabled(self, enabled: bool, tooltip: str = "") -> None:
         window = self._window
         window.random_btn.setEnabled(bool(enabled))
-        if tooltip:
-            window.random_btn.setToolTip(tooltip)
+        window.random_btn.setToolTip(tooltip)
 
     def set_theme_count(self, count: int) -> None:
         window = self._window

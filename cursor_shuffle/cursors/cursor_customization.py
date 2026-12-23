@@ -14,7 +14,7 @@ from typing import Any, Iterable, Mapping
 from ..core.archive_safe import validate_internal_symlinks
 from ..core.i18n import tr
 from ..core.randomizer import CANONICAL_ROLES, is_generated_theme, is_mixed_theme
-from .windows_cursor import SYMLINK_ALIASES
+from .windows_cursor import SYMLINK_ALIASES, theme_dirname
 from .xcursor import (
     PREVIEW_THEME_PREFIX,
     find_cursor_file,
@@ -49,6 +49,13 @@ def _copy_cursor(source: Path, destination: Path) -> None:
         shutil.copy2(target, destination)
     else:
         shutil.copy2(source, destination)
+
+
+def _modified(folder: Path) -> int:
+    try:
+        return folder.stat().st_mtime_ns
+    except OSError:
+        return 0
 
 
 def _link_or_copy(anchor: Path, link: Path) -> None:
@@ -109,10 +116,14 @@ def generate_mixed_cursor_theme(
             raise ValueError(tr("err_theme_not_found", name=source_id))
 
     canonical = {role: assignments.get(role, base_id) for role in CANONICAL_ROLES}
-    payload = json.dumps({"base": base_id, "roles": canonical}, sort_keys=True, separators=(",", ":"))
+    # A pack that was replaced under the same name gives another mix.
+    versions = {tid: _modified(themes[tid] / "cursors") for tid in {base_id, *canonical.values()}}
+    payload = json.dumps(
+        {"base": base_id, "roles": canonical, "versions": versions}, sort_keys=True, separators=(",", ":")
+    )
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]
     prefix = "CursorShuffleMixed-" if isinstance(base_theme_id, Mapping) else "CursorShuffle-"
-    theme_id = f"{prefix}{base_id}-{digest}"
+    theme_id = f"{prefix}{theme_dirname(base_id)}-{digest}"
     output_root.mkdir(parents=True, exist_ok=True)
     theme_path = output_root / theme_id
     if theme_path.exists():
@@ -363,7 +374,7 @@ def collect_cursor_files(theme_path: Path) -> dict[str, tuple[Path, str]]:
         cursor_dir = theme_dir / "cursors"
         if not cursor_dir.is_dir():
             continue
-        validate_internal_symlinks(theme_dir)
+        validate_internal_symlinks(theme_dir.resolve())
         try:
             entries = sorted(cursor_dir.iterdir(), key=lambda path: path.name)
         except OSError as exc:
@@ -390,7 +401,7 @@ def _backup_original_default(
     if source is None:
         raise ValueError(tr("err_theme_no_role", name=theme_id, role="default"))
 
-    backup_dir = backup_root / hashlib.sha256(theme_id.encode()).hexdigest()[:16]
+    backup_dir = backup_root / hashlib.sha256(theme_id.encode("utf-8", "surrogateescape")).hexdigest()[:16]
     backup = backup_dir / "default"
     if backup.is_symlink():
         raise ValueError(tr("err_overwrite_refused", path=backup))
@@ -409,6 +420,18 @@ def _backup_original_default(
         except OSError:
             pass
         raise
+
+
+def custom_theme_id(theme_id: str) -> str:
+    """The id of the copy of a pack in which the user has changed cursors."""
+    return f"CursorShuffle-{hashlib.sha256(theme_id.encode('utf-8', 'surrogateescape')).hexdigest()[:12]}"
+
+
+def remove_custom_cursor_theme(theme_id: str, themes_root: Path) -> None:
+    """Delete the changed copy of a pack, if this app made one."""
+    copy = Path(themes_root) / custom_theme_id(theme_id)
+    if not copy.is_symlink() and any((copy / name).is_file() for name in (_MARKER_NAME, _LEGACY_MARKER_NAME)):
+        shutil.rmtree(copy, ignore_errors=True)
 
 
 def generate_custom_cursor_theme(
@@ -436,7 +459,7 @@ def generate_custom_cursor_theme(
 
     _backup_original_default(theme_id, cursor_files, backup_root)
 
-    custom_id = f"CursorShuffle-{hashlib.sha256(theme_id.encode()).hexdigest()[:12]}"
+    custom_id = custom_theme_id(theme_id)
     destination = themes_root / custom_id
     themes_root.mkdir(parents=True, exist_ok=True)
     if destination.is_symlink():

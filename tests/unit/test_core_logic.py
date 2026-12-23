@@ -20,7 +20,8 @@ from cursor_shuffle import APP_VERSION
 from cursor_shuffle.app import run_headless_cli
 from cursor_shuffle.core.archive_safe import export_theme_zip, extract_themes_safely
 from cursor_shuffle.platforms.distro_info import detect_distro
-from cursor_shuffle.core.i18n import tr
+from cursor_shuffle.services.backup import merge_restored_settings
+from cursor_shuffle.core.i18n import Translator, tr
 from cursor_shuffle.core.randomizer import (
     CANONICAL_ROLES,
     canonical_role_assignments,
@@ -40,7 +41,13 @@ from cursor_shuffle.cursors.cursor_customization import (
     remove_preview_cursor_themes,
 )
 from cursor_shuffle.cursors.windows_cursor import parse_install_inf
-from cursor_shuffle.cursors.xcursor import PREVIEW_THEME_PREFIX, is_preview_theme_id, load_theme_info
+from cursor_shuffle.cursors.xcursor import (
+    PREVIEW_THEME_PREFIX,
+    find_cursor_file,
+    is_preview_theme_id,
+    load_theme_info,
+    resolve_theme_inheritance_chain,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -147,6 +154,42 @@ class SettingsAndShuffleTests(unittest.TestCase):
             self.assertEqual(settings["role_bags"], {"pointer": ["Pack"]})
             self.assertEqual(canonical_role_assignments(None), {})
 
+    def test_values_of_a_wrong_type_become_usable(self) -> None:
+        defaults = default_settings()
+        for wrong in (None, "x", [], {"a": 1}, [None, {}], 10 ** 400, -7, 1.5, True, float("nan"), float("inf")):
+            with self.subTest(wrong=wrong), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "settings.json"
+                path.write_text(json.dumps(dict.fromkeys(defaults, wrong)), encoding="utf-8")
+                settings = load_settings_file(path)
+                for key, default in defaults.items():
+                    if default is not None:
+                        self.assertIsInstance(settings[key], type(default), key)
+                self.assertIn(settings["size"], range(16, 65))
+                self.assertGreaterEqual(settings["shuffle_click_counter"], 0)
+                plan_shuffle([{"id": "A", "user": True}], settings, trigger="timer")
+                if wrong is not True:
+                    self.assertEqual(settings["shuffle_triggers"], [], "nothing changes the cursor by itself")
+                restored = merge_restored_settings(default_settings(), dict.fromkeys(defaults, wrong))
+                self.assertEqual(restored["size"], settings["size"])
+
+    def test_a_damaged_file_is_kept_for_the_user(self) -> None:
+        for content in (b'{"active_theme": "Mine", ', b"\xff\xfe\x00", b"[1, 2]"):
+            with self.subTest(content), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "settings.json"
+                path.write_bytes(content)
+                settings = load_settings_file(path)
+                self.assertEqual(settings, default_settings())
+                save_settings_file(settings, path)
+                self.assertEqual((Path(tmp) / "settings.damaged.json").read_bytes(), content)
+                load_settings_file(path)
+                self.assertEqual(len(list(Path(tmp).iterdir())), 2)
+
+    def test_theme_names_that_are_not_utf8_survive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            save_settings_file({"active_theme": "caf\udce9"}, path)
+            self.assertEqual(load_settings_file(path)["active_theme"], "caf\udce9")
+
     def test_first_run_defaults_enable_interval_and_per_role(self) -> None:
         """Fresh installs start with timer + per-role triggers already on."""
         defaults = default_settings()
@@ -196,6 +239,22 @@ class SettingsAndShuffleTests(unittest.TestCase):
         forced = plan_shuffle(themes, settings, trigger="force", now=1001.0)
         self.assertTrue(forced["triggered"])
 
+    def test_a_clock_that_was_wrong_does_not_stop_automatic_shuffles(self) -> None:
+        settings = default_settings()
+        settings.update(random_pool_mode="all", shuffle_triggers=["timer"], last_random_at=9000.0)
+        plan = plan_shuffle([{"id": "A", "user": True}], settings, trigger="timer", now=1000.0)
+        self.assertTrue(plan["triggered"])
+
+    def test_the_pack_in_use_is_not_drawn_again(self) -> None:
+        themes = [{"id": "A", "user": True}, {"id": "B", "user": True}]
+        for in_use in ({"active_theme": "A"}, {"active_theme": "CursorShuffle-1", "custom_cursor_base_id": "A"}):
+            settings = default_settings()
+            # What the last shuffle picked does not matter once another pack was applied.
+            settings.update(in_use, random_pool_mode="all", shuffle_triggers=[], last_shuffle_theme_id="B")
+            for _ in range(20):
+                plan = plan_shuffle(themes, settings, trigger="manual")
+                self.assertEqual(plan["choice"]["id"], "B", in_use)
+
     def test_per_role_low_percent_still_has_base_choice(self) -> None:
         themes = [{"id": letter, "user": True} for letter in "ABCD"]
         settings = default_settings()
@@ -243,6 +302,36 @@ class SettingsAndShuffleTests(unittest.TestCase):
         self.assertEqual(plan["reason"], "empty_pool")
 
 
+class SystemLanguageTests(unittest.TestCase):
+    def _language(self, **variables: str) -> str:
+        with patch.dict(os.environ):
+            for name in ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"):
+                os.environ.pop(name, None)
+            os.environ.update(variables)
+            return Translator("auto").lang
+
+    def test_the_variables_count_as_in_other_programs(self) -> None:
+        for variables, expected in (
+            ({"LANG": "vi_VN.UTF-8"}, "vi"),
+            ({"LANG": "vi_VN.UTF-8", "LC_ALL": "en_US.UTF-8"}, "en"),
+            ({"LANG": "vi_VN.UTF-8", "LC_MESSAGES": "en_US.UTF-8"}, "en"),
+            ({"LANG": "en_US.UTF-8", "LC_MESSAGES": "vi_VN"}, "vi"),
+            ({"LANG": "en_US.UTF-8", "LANGUAGE": "vi:en"}, "vi"),
+            ({"LANG": "vi_VN.UTF-8", "LANGUAGE": "en_US:vi"}, "en"),
+            ({"LANG": "fr_FR.UTF-8", "LANGUAGE": "fr:vi:en"}, "vi"),
+            ({"LANG": "C.UTF-8", "LANGUAGE": "vi"}, "en"),
+            ({"LANG": "vie_VN"}, "en"),
+        ):
+            self.assertEqual(self._language(**variables), expected, variables)
+
+    def test_windows_tells_its_display_language(self) -> None:
+        for number, expected in ((0x042A, "vi"), (0x0409, "en"), (0x0411, "en")):
+            windll = Mock()
+            windll.kernel32.GetUserDefaultUILanguage.return_value = number
+            with patch("sys.platform", "win32"), patch("ctypes.windll", windll, create=True):
+                self.assertEqual(self._language(), expected)
+
+
 class InfTests(unittest.TestCase):
     def test_simple_inf_uses_canonical_roles(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -281,6 +370,55 @@ class ArchiveTests(unittest.TestCase):
             with self.assertRaises(ValueError) as ctx:
                 extract_themes_safely(archive, root / "stage")
             self.assertEqual(str(ctx.exception), tr("err_no_xcursor_theme"))
+
+    def test_archives_within_an_archive_are_pointed_out(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "collection.zip"
+            with zipfile.ZipFile(archive, "w") as output:
+                for name in ("themes/Borg.tar.gz", "themes/AMD.TAR.XZ", "themes/readme.txt"):
+                    output.writestr(name, b"x")
+            with self.assertRaises(ValueError) as ctx:
+                extract_themes_safely(archive, root / "stage")
+            message = str(ctx.exception)
+            self.assertEqual(message, tr("err_nested_archives", count=2, names="AMD.TAR.XZ, Borg.tar.gz"))
+
+    def test_theme_without_index_is_a_theme(self) -> None:
+        # Cursor loaders only look for the folder, and some packs have a "cursor.theme" instead.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "pack.zip"
+            with zipfile.ZipFile(archive, "w") as output:
+                output.writestr("Transparent/cursors/default", b"Xcur1234")
+                output.writestr("Transparent/cursor.theme", b"[Icon Theme]\n")
+                output.writestr("website/cursors/arrow.png", b"png")
+            found = extract_themes_safely(archive, root / "stage")
+            self.assertEqual([theme.name for theme in found], ["Transparent"])
+            info = load_theme_info(found[0])
+            self.assertEqual((info["name"], info["count"]), ("Transparent", 1))
+            (found[0] / "cursors" / "default").unlink()
+            self.assertIsNone(load_theme_info(found[0]))
+
+    def test_index_theme_is_read_as_other_programs_do(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, content in (
+                ("Child", "\ufeff[Icon Theme]\nName=\nInherits=Missing Parent\n[Desktop Entry]\nName=Wrong\nInherits=X\n"),
+                ("Parent", "Name=No section\nInherits=Grand Parent;Missing\n"),
+                ("Grand Parent", "[icon theme]\nName=Small letters\n"),
+            ):
+                (root / name / "cursors").mkdir(parents=True)
+                (root / name / "index.theme").write_text(content, encoding="utf-8")
+            (root / "Grand Parent" / "cursors" / "help").write_bytes(b"x")
+            with (
+                patch("cursor_shuffle.cursors.xcursor.get_user_theme_dirs", return_value=(root,)),
+                patch("cursor_shuffle.cursors.xcursor.get_system_theme_dirs", return_value=()),
+            ):
+                names = [load_theme_info(root / name)["name"] for name in ("Child", "Parent", "Grand Parent")]
+                self.assertEqual(names, ["Child", "No section", "Small letters"])
+                chain = resolve_theme_inheritance_chain(root / "Child")
+                self.assertEqual([theme.name for theme in chain], ["Child", "Parent", "Grand Parent"])
+                self.assertEqual(find_cursor_file(root / "Child", "help"), root / "Grand Parent" / "cursors" / "help")
 
     def test_zip_traversal_is_rejected_before_writes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -353,7 +491,12 @@ class MetadataTests(unittest.TestCase):
         )
         self.assertIn('Delete "$INSTDIR\\cursor-shuffle.exe.previous"', installer)
         self.assertIn('RMDir /r "$INSTDIR\\_internal.previous"', installer)
-        self.assertIn('Function .onInstFailed', installer)
+        # An app that is still running keeps its files: no new ones come between
+        # them, and a cancelled installation does not remove them.
+        move, replace = installer.index("Rename \"$INSTDIR\\_internal\""), installer.index('File /r "${SOURCEDIR}')
+        self.assertIn("/SD IDCANCEL IDRETRY MovePayload\n            Abort", installer[move:replace])
+        failed = installer.split("Function .onInstFailed", 1)[1].split("FunctionEnd", 1)[0]
+        self.assertLess(failed.index('$PayloadMoved != "1"\n        Return'), failed.index("Delete"))
         self.assertIn('Function un.onInit', installer)
         self.assertTrue(installer.startswith("\ufeff"))
         self.assertIn('!include "StrFunc.nsh"', installer)

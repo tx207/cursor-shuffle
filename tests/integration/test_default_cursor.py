@@ -617,6 +617,7 @@ class DefaultCursorCliTests(unittest.TestCase):
             patch(
                 "cursor_shuffle.app.send_ipc_command", Mock(return_value=(False, ""))
             ),
+            patch("cursor_shuffle.app._find_theme", return_value={"id": "Demo"}),
             patch("cursor_shuffle.app.load_settings_file", return_value=settings),
             patch("cursor_shuffle.app.save_settings_file") as save,
             redirect_stdout(output),

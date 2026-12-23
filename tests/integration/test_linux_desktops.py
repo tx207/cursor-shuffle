@@ -7,6 +7,7 @@ desktop needs, not that a real desktop reacts to them.
 from __future__ import annotations
 
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -290,6 +291,41 @@ class FrozenLaunchCommandTests(unittest.TestCase):
                     self.assertNotIn("AppImage", backend.build_cli_command("--random"))
 
 
+class SourceLaunchCommandTests(unittest.TestCase):
+    @unittest.skipUnless(BASH, "needs bash")
+    def test_desktop_entries_quote_the_path_of_the_app(self) -> None:
+        with linux_session("gnome") as (backend, _, root):
+            script = root / "100% \"my\" $apps `x` \\ it's" / "main.py"
+            _write(script, "")
+            for name, register in (
+                ("autostart", backend.set_autostart_enabled), ("launcher", backend.set_desktop_launcher_installed),
+            ):
+                entry = root / f"{name}.desktop"
+                with patch.multiple(backend, AUTOSTART_FILE=entry, USER_APP_DESKTOP=entry):
+                    ok, message = register(True, script)
+                self.assertTrue(ok, message)
+                command = backend._read_ini_value(entry, "[Desktop Entry]", "Exec")
+                # The file has its own escapes, and "%" starts a code; the rest is read like in a shell.
+                command = command.replace("\\\\", "\\").replace("%%", "%")
+                words = subprocess.run(
+                    [BASH, "-c", f"printf '%s\\n' {command}"], capture_output=True, text=True, check=True,
+                ).stdout.splitlines()
+                self.assertEqual(words[:2], [sys.executable, str(script.resolve())])
+
+    def test_copy_installed_with_pip_has_no_main_script(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(pb, "IS_FLATPAK", False),
+            patch.object(pb, "__file__", str(Path(tmp) / "cursor_shuffle" / "platforms" / "linux.py")),
+        ):
+            command = pb.LinuxBackend().build_cli_command("--random")
+        self.assertTrue(command.endswith(" -m cursor_shuffle --random"), command)
+        done = subprocess.run(
+            [sys.executable, "-m", "cursor_shuffle", "--version"], cwd=ROOT, capture_output=True, text=True,
+        )
+        self.assertIn("Cursor Shuffle", done.stdout, done.stderr)
+
+
 class HostEnvironmentTests(unittest.TestCase):
     def _bundle_env(self) -> dict[str, str]:
         return {
@@ -352,7 +388,125 @@ class HostEnvironmentTests(unittest.TestCase):
             self.assertEqual(launch(QT_QPA_PLATFORM="wayland", **{FORCED_QPA_MARKER: "1"}), "wayland:")
 
 
+class GnomeShortcutTests(unittest.TestCase):
+    def test_shortcuts_as_people_write_them(self) -> None:
+        for written, expected in (
+            ("<Primary><Alt>r", "<Primary><Alt>r"), ("Ctrl+Alt+R", "<Primary><Alt>r"), ("Meta+R", "<Super>r"),
+            ("ctrl + Shift + PgUp", "<Primary><Shift>Page_Up"), ("Ctrl++", "<Primary>plus"), ("F12", "F12"),
+            ("Ctrl+Page_Up", "<Primary>Page_Up"), ("Ctrl+Plus", "<Primary>plus"),
+            # A typing mistake, or a key that is needed for typing.
+            ("Ctr+R", ""), ("Ctrl+", ""), ("R", ""), ("Shift+R", ""), ("Space", ""), ("Ctrl+F99", ""),
+        ):
+            self.assertEqual(pb.LinuxBackend._gnome_shortcut(written), expected, written)
+
+    def test_nothing_is_registered_for_a_shortcut_with_a_mistake(self) -> None:
+        with linux_session("gnome", "gsettings") as (backend, calls, _):
+            ok, message = backend.set_global_shortcut("Ctr+R")
+        self.assertFalse(ok)
+        self.assertIn("Ctr+R", message)
+        self.assertEqual(calls, [])
+
+
+@unittest.skipIf(sys.platform == "win32", "symlinks need privileges")
+class DefaultThemeTests(unittest.TestCase):
+    """Programs that do not ask the desktop use the cursors of the theme ``default``."""
+
+    @staticmethod
+    def _theme(folder: Path) -> Path:
+        _write(folder / "cursors" / "left_ptr", "x")
+        _write(folder / "index.theme", "[Icon Theme]\nInherits=Adwaita\n")
+        return folder
+
+    def _apply(self, backend, *themes: Path) -> None:
+        for theme in themes:
+            with patch.object(pb, "scan_themes", return_value=[{"id": theme.name, "path": str(theme)}]):
+                ok, errors = backend.apply_theme(theme.name, 24)
+            self.assertTrue(ok, errors)
+
+    def test_theme_with_a_name_that_programs_would_split(self) -> None:
+        # libXcursor and libwayland-cursor split "Inherits" at spaces and commas.
+        for name, elsewhere in (("Noir White", False), ("Kem, v2", False), ("Noir White", True)):
+            with self.subTest(name, elsewhere=elsewhere), linux_session("sway") as (backend, _, root):
+                icons = root / "data" / "icons"
+                theme = self._theme((root / "usr" if elsewhere else icons) / name)
+                default = icons / "default"
+                self._apply(backend, theme)
+                self.assertTrue((default / "cursors" / "left_ptr").samefile(theme / "cursors" / "left_ptr"))
+                self.assertEqual(backend.current_cursor_theme()["theme"], name)
+
+                self._apply(backend, self._theme(icons / "Plain"))
+                self.assertEqual([path.name for path in default.iterdir()], ["index.theme"])
+                self.assertEqual(backend.current_cursor_theme()["theme"], "Plain")
+
+                self._apply(backend, theme)
+                backend.reset_to_default(24)
+                self.assertEqual([path.name for path in default.iterdir()], ["index.theme"])
+                self.assertEqual(backend.current_cursor_theme(), {})
+                self.assertTrue((theme / "cursors" / "left_ptr").is_file())
+
+    def test_links_that_the_user_made(self) -> None:
+        for link, target in (("default", "Old"), ("default/cursors", "../Old/cursors")):
+            with self.subTest(link), linux_session("sway") as (backend, _, root):
+                icons = root / "data" / "icons"
+                old, new = self._theme(icons / "Old"), self._theme(icons / "New")
+                (icons / link).parent.mkdir(exist_ok=True)
+                (icons / link).symlink_to(target)
+                self.assertEqual(backend.current_cursor_theme()["theme"], "Old")
+                backend.reset_to_default(24)
+                self.assertTrue((icons / link).is_symlink())
+
+                self._apply(backend, new)
+                self.assertEqual(backend.current_cursor_theme()["theme"], "New")
+                self.assertFalse(os.path.lexists(icons / "default" / "cursors"))
+                index = (old / "index.theme").read_text(encoding="utf-8")
+                self.assertEqual(index, "[Icon Theme]\nInherits=Adwaita\n")
+
+    def test_cursors_of_the_users_own_default_theme_are_kept(self) -> None:
+        with linux_session("sway") as (backend, _, root):
+            icons = root / "data" / "icons"
+            own = _write(icons / "default" / "cursors" / "left_ptr", "mine")
+            self._apply(backend, self._theme(icons / "Noir White"))
+            backend.reset_to_default(24)
+            self.assertEqual(own.read_text(encoding="utf-8"), "mine")
+
+    def test_first_installed_theme_of_a_list_is_the_current_one(self) -> None:
+        with linux_session("sway") as (backend, _, root):
+            index = root / "data" / "icons" / "default" / "index.theme"
+            for inherits, expected in (("Missing, Bibata;Adwaita", "Bibata"), ("Missing,Gone", "Missing")):
+                self._theme(root / "data" / "icons" / "Bibata")
+                _write(index, f"[Icon Theme]\nInherits={inherits}\n")
+                self.assertEqual(backend.current_cursor_theme()["theme"], expected)
+
+
 class SharedFileTests(unittest.TestCase):
+    def test_rewriting_a_file_keeps_everything_else(self) -> None:
+        # Not UTF-8, line breaks that only Python sees, and lines from Windows.
+        rest = b"[Other]\nname=caf\xe9\nx=a\x0cb\xc2\x85c\n[Settings]\r\ngtk-theme-name=X\r\n"
+        with linux_session("gnome") as (backend, _, root):
+            settings, resources = root / "config" / "gtk-3.0" / "settings.ini", root / ".Xresources"
+            settings.parent.mkdir(parents=True)
+            settings.write_bytes(rest)
+            resources.write_bytes(b"xterm*title: caf\xe9\n")
+            backend.apply_theme("Demo", 32)
+            self.assertEqual(settings.read_bytes(), rest + b"gtk-cursor-theme-name=Demo\ngtk-cursor-theme-size=32\n")
+            self.assertIn(b"title: caf\xe9\nXcursor.theme: Demo\n", resources.read_bytes())
+            backend.reset_to_default(24)
+            self.assertEqual(settings.read_bytes(), rest)
+            self.assertEqual(resources.read_bytes(), b"xterm*title: caf\xe9\n")
+
+    def test_theme_names_with_quotes_survive_dconf(self) -> None:
+        stored: list[str] = []
+        name = "Kem's \\ theme"
+        with (
+            linux_session("gnome", "dconf", reply=lambda args: (True, stored[0]) if args[1] == "read" else None)
+            as (backend, calls, _),
+            patch.object(pb, "IS_FLATPAK", True),
+        ):
+            backend.apply_theme(name, 24)
+            stored.extend(call[3] for call in calls if call[2].endswith("cursor-theme"))
+            self.assertEqual(stored, ["'Kem\\'s \\\\ theme'"])
+            self.assertEqual(backend._gsettings_cursor("gnome")[0], name)
+
     @unittest.skipIf(sys.platform == "win32", "symlinks need privileges")
     def test_symlinked_config_stays_a_symlink(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -437,10 +591,12 @@ class CliResultTests(unittest.TestCase):
             patch("cursor_shuffle.app.send_ipc_command", return_value=ipc),
             patch("cursor_shuffle.app.load_settings_file", return_value=settings),
             patch("cursor_shuffle.app.save_settings_file") as save,
+            patch("cursor_shuffle.app._find_theme", lambda theme_id: None if theme_id == "Missing" else {"id": theme_id}),
             redirect_stdout(out),
             redirect_stderr(err),
         ):
             code = run_headless_cli(args)
+        self.applied = backend.apply_theme.call_args_list
         return code, out.getvalue().strip(), err.getvalue().strip(), save
 
     def test_failed_apply_and_resize_are_not_reported_as_done(self) -> None:
@@ -454,6 +610,20 @@ class CliResultTests(unittest.TestCase):
         code, out, err, save = self._run(["--apply", "Demo"], result=(True, ["partial"]))
         self.assertEqual((code, out, err), (0, "APPLIED:Demo", "APPLY_WARNING:partial"))
         save.assert_called_once()
+
+    def test_a_theme_that_does_not_exist_is_not_applied(self) -> None:
+        code, out, err, save = self._run(["--apply", "Missing"])
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("Missing", err)
+        self.assertEqual(self.applied, [])
+        save.assert_not_called()
+
+    def test_theme_and_size_together(self) -> None:
+        for args in (["--apply", "Demo", "--size", "32"], ["--size", "32", "--apply", "Demo"]):
+            code, out, err, save = self._run(args)
+            self.assertEqual((code, out, err), (0, "APPLIED:Demo", ""))
+            self.assertEqual([call.args for call in self.applied], [("Demo", 32)])
+            self.assertEqual(save.call_args.args[0]["size"], 32)
 
     def test_failure_reported_by_the_running_window_sets_the_exit_code(self) -> None:
         for args, reply in (
@@ -500,8 +670,26 @@ class WindowBehaviourTests(unittest.TestCase):
         window.randomize.return_value = False
         self.assertEqual(self._ipc(window, "RANDOM_FORCE"), "NOT_APPLIED")
         window.randomize.assert_called_once_with(trigger="force")
-        window._apply_by_id.return_value = False
-        self.assertEqual(self._ipc(window, "APPLY:Demo"), "APPLY_ERROR:Demo")
+        with patch("cursor_shuffle.ui.scan_themes", return_value=[{"id": "Demo"}]):
+            window._apply_by_id.return_value = False
+            self.assertEqual(self._ipc(window, "APPLY:Demo"), "APPLY_ERROR:Demo")
+            window._apply_by_id.return_value = True
+            self.assertEqual(self._ipc(window, "APPLY:Demo"), "APPLIED:Demo")
+            # Linux takes any name, and then shows no cursor at all.
+            self.assertEqual(self._ipc(window, "APPLY:Missing"), "APPLY_ERROR:Missing")
+
+    def test_window_answers_status_as_the_command_line_does(self) -> None:
+        settings = default_settings()
+        settings.update(active_theme="Demo", shuffle_triggers=["timer"], shuffle_bag=["A"])
+        reply = self._ipc(MagicMock(settings=settings), "STATUS")
+        with (
+            patch("cursor_shuffle.app.load_settings_file", return_value=settings),
+            patch("cursor_shuffle.app.send_ipc_command", return_value=(False, "")),
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            self.assertEqual(run_headless_cli(["--status"]), 0)
+        self.assertEqual(json.loads(reply), json.loads(out.getvalue()))
+        self.assertEqual(json.loads(reply)["active_theme"], "Demo")
 
     def test_idle_rotates_once_per_idle_period(self) -> None:
         window = SimpleNamespace(

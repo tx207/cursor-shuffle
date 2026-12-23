@@ -14,9 +14,16 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import MutableMapping
+from pathlib import Path
 
 # Set by the AppImage's AppRun when it, not the user, chose QT_QPA_PLATFORM.
 FORCED_QPA_MARKER = "CURSOR_SHUFFLE_FORCED_QPA"
+
+
+def user_dir(variable: str, default: Path) -> Path:
+    """A folder set by an environment variable; empty and relative values do not count (XDG)."""
+    value = os.environ.get(variable, "")
+    return Path(value) if os.path.isabs(value) else default
 
 
 def restore_host_environment(env: MutableMapping[str, str]) -> None:

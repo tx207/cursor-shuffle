@@ -875,7 +875,7 @@ class TestMixedThemeAndCursorFix(unittest.TestCase):
                 self.assertEqual(preview._tile_cursor_names[0], "default.cur")
                 for name, friendly in (
                     ("default.cur", "Default (arrow)"),
-                    ("size_fdiag.cur", "Diagonal 2"),
+                    ("size_fdiag.cur", "Diagonal 1"),  # imported from "Diagonal Resize 1.cur"
                     ("up-arrow.cur", "Up Arrow"),
                     ("pin.cur", "Location Select"),
                 ):
@@ -924,15 +924,6 @@ class TestMixedThemeAndCursorFix(unittest.TestCase):
 
 
 class TestWindowsImportUI(unittest.TestCase):
-    def test_single_cursor_picker_routes_to_windows_import(self):
-        window = Mock()
-        window.tr_key.side_effect = Translator("en").tr
-        path = Path("Arrow.cur")
-        with patch.object(ui_module.QFileDialog, "getOpenFileName", return_value=(str(path), "")) as picker:
-            ui_module.MainWindow.import_windows_pack(window, kind="file")
-        self.assertIn("*.cur *.ani", picker.call_args.args[3])
-        window._import_windows_from_path.assert_called_once_with(path)
-
     def test_import_worker_calls_internal_builder(self):
         window = Mock()
         window.tr_key.side_effect = Translator("en").tr
@@ -962,6 +953,7 @@ class TestWindowsImportUI(unittest.TestCase):
                 path.write_bytes(b"x")
 
             window = Mock()
+            window._import_pack = lambda path: ui_module.MainWindow._import_pack(window, path)
             ui_module.MainWindow._on_files_dropped(
                 window, [pack_zip, theme_zip, pack_dir, theme_dir, *files[1:]]
             )
@@ -973,6 +965,29 @@ class TestWindowsImportUI(unittest.TestCase):
         )
         window._import_archive_path.assert_called_once_with(theme_zip)
         window._import_folder_path.assert_called_once_with(theme_dir)
+
+    def test_theme_importers_leave_out_themes_made_for_the_other_platform(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pack, pack_zip = root / "pack", root / "pack.zip"
+            for name, cursor in (("Linux", "left_ptr"), ("Windows", "default.cur")):
+                (pack / name / "cursors").mkdir(parents=True)
+                (pack / name / "index.theme").write_text("[Icon Theme]\n", encoding="utf-8")
+                (pack / name / "cursors" / cursor).write_bytes(b"x")
+            with zipfile.ZipFile(pack_zip, "w") as archive:
+                for path in pack.rglob("*"):
+                    archive.write(path, path.relative_to(pack))
+
+            usable = ["Windows" if sys.platform == "win32" else "Linux"]
+            for importer, source in (("_import_folder_path", pack), ("_import_archive_path", pack_zip)):
+                with self.subTest(importer), patch("cursor_shuffle.ui.main_window.CONFIG_DIR", root / "config"):
+                    window = Mock()
+                    window.tr_key.side_effect = Translator("en").tr
+                    getattr(ui_module.MainWindow, importer)(window, source)
+                    work = window._run_background_with_progress.call_args.args[1]
+                    work(Mock())
+                    installed = window._install_theme_dirs.call_args.args[0]
+                    self.assertEqual([theme.name for theme in installed], usable)
 
 
 class TestBlzGuideAndVersion(unittest.TestCase):

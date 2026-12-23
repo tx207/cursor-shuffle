@@ -45,6 +45,7 @@ Var UninstallQuestion
 Var UninstallRestoreDefault
 Var UninstallKeepGuide
 Var PortableUpdate
+Var PayloadMoved
 
 ;--------------------------------------------------------------------
 ; Basic Installer Settings
@@ -124,10 +125,22 @@ Section "Main" SecMain
     SetOutPath "$TEMP"
     Delete "$INSTDIR\cursor-shuffle.exe.previous"
     RMDir /r "$INSTDIR\_internal.previous"
+    ${If} ${FileExists} "$INSTDIR\_internal\*.*"
+    MovePayload:
+        ClearErrors
+        Rename "$INSTDIR\_internal" "$INSTDIR\_internal.previous"
+        ${If} ${Errors}
+            ; Windows does not move a folder with files in use: the app is running.
+            ; Going on would leave a mix of two versions, so nothing is changed yet.
+            MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION \
+                "Cursor Shuffle is still running. Quit it from its tray icon, then select Retry. / Cursor Shuffle vẫn đang chạy. Hãy thoát ứng dụng từ biểu tượng ở khay hệ thống rồi chọn Retry." \
+                /SD IDCANCEL IDRETRY MovePayload
+            Abort
+        ${EndIf}
+    ${EndIf}
     IfFileExists "$INSTDIR\cursor-shuffle.exe" 0 +2
     Rename "$INSTDIR\cursor-shuffle.exe" "$INSTDIR\cursor-shuffle.exe.previous"
-    IfFileExists "$INSTDIR\_internal" 0 +2
-    Rename "$INSTDIR\_internal" "$INSTDIR\_internal.previous"
+    StrCpy $PayloadMoved "1"
 
     SetOutPath "$INSTDIR"
     File /r "${SOURCEDIR}\*"
@@ -195,6 +208,7 @@ SectionEnd
 ; Silent usage: installer.exe /S [/NOSTARTMENU] [/NODESKTOP] [/NOAUTOSTART] [/D=path]
 Function .onInit
     SetShellVarContext current
+    StrCpy $PayloadMoved "0"
 
     ; Parse optional install flags
     ${GetParameters} $R0
@@ -254,6 +268,10 @@ Function .onInstSuccess
 FunctionEnd
 
 Function .onInstFailed
+    ; The old app was still running and is untouched.
+    ${If} $PayloadMoved != "1"
+        Return
+    ${EndIf}
     ; Remove a partial new payload and restore the old app if installation fails.
     SetOutPath "$TEMP"
     Delete "$INSTDIR\cursor-shuffle.exe"

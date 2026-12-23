@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import APP_ID, APP_NAME
-from ..core.host_env import host_env
+from ..core.host_env import host_env, user_dir
 from ..core.i18n import tr
 from ..core.ipc import IPC_SERVER_NAME as IPC_SERVER_NAME  # re-exported for the UI
 from ..core.ipc import send_ipc_command as _send_ipc_command
@@ -39,6 +39,26 @@ _MATE_STORE = ("org.mate.peripherals-mouse", "/org/mate/desktop/peripherals/mous
 
 # plasma-apply-cursortheme's built-in search path when XCURSOR_PATH is unset.
 _PLASMA_XCURSOR_PATH = "~/.icons:/usr/share/icons:/usr/share/pixmaps:/usr/X11R6/lib/X11/icons"
+
+# What GNOME calls the modifiers and keys that people, and Qt, name otherwise.
+_GNOME_MODIFIERS = {
+    "ctrl": "Primary", "control": "Primary", "primary": "Primary", "alt": "Alt", "shift": "Shift",
+    "super": "Super", "meta": "Super", "win": "Super", "windows": "Super",
+}
+_GNOME_KEYS = {
+    "space": "space", "tab": "Tab", "return": "Return", "enter": "Return", "esc": "Escape", "escape": "Escape",
+    "backspace": "BackSpace", "del": "Delete", "delete": "Delete", "ins": "Insert", "insert": "Insert",
+    "home": "Home", "end": "End", "pgup": "Page_Up", "page up": "Page_Up", "pageup": "Page_Up",
+    "pgdown": "Page_Down", "page down": "Page_Down", "pagedown": "Page_Down",
+    "left": "Left", "right": "Right", "up": "Up", "down": "Down", "print": "Print", "pause": "Pause",
+    "+": "plus", "-": "minus", "=": "equal", ",": "comma", ".": "period", "/": "slash", "\\": "backslash",
+    ";": "semicolon", "'": "apostrophe", "[": "bracketleft", "]": "bracketright", "`": "grave",
+}
+_GNOME_KEYS.update({name.lower(): name for name in _GNOME_KEYS.values()})
+
+# Cursor loaders split ``Inherits`` at these, so it cannot name a theme that has
+# one of them in its own name.
+_NAME_SEPARATORS = re.compile(r"[\s,;:]+")
 
 # Directories granted to every Flatpak app by the "Flatpak apps" toggle.
 _FLATPAK_CURSOR_PATHS = ("~/.icons", "xdg-data/icons", "xdg-config/gtk-3.0", "xdg-config/gtk-4.0")
@@ -71,6 +91,32 @@ def _sway_cursor_command(theme_id: str, size: int) -> str:
     return f'seat * xcursor_theme "{quoted}" {int(size)}'
 
 
+def _desktop_exec(command: str) -> str:
+    """A shell command as the ``Exec`` value of a desktop entry, which has its own quoting."""
+    words = []
+    for word in shlex.split(command):
+        if not re.fullmatch(r"[\w@%+=:,./-]+", word):
+            word = '"' + re.sub(r'(["`$\\])', r"\\\1", word) + '"'
+        words.append(word.replace("%", "%%"))
+    # A backslash is an escape character of the file as well.
+    return " ".join(words).replace("\\", "\\\\")
+
+
+def _gvariant_string(text: str) -> str:
+    escaped = text.replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{escaped}'"
+
+
+def _links_to_theme(default: Path) -> bool:
+    """Whether the ``default`` theme is a mere link to another theme."""
+    return default.is_symlink() and (default / "cursors").is_dir() and default.resolve().name != "default"
+
+
+def _links_to_cursors(path: Path) -> bool:
+    """Whether ``path`` is a link to the ``cursors`` folder of a theme."""
+    return path.is_symlink() and Path(os.readlink(path)).name == "cursors"
+
+
 def _without_cursor_resources(lines: list[str]) -> list[str]:
     """Xresources lines minus the Xcursor settings this app writes."""
     keys = ("Xcursor.theme:", "Xcursor.size:", "Xcursor.theme=", "Xcursor.size=")
@@ -82,7 +128,7 @@ class LinuxBackend(PlatformBackend):
 
     IPC_SERVER_NAME = f"cursor-shuffle-{getpass.getuser()}"
     HOME = Path.home()
-    XDG_CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config"))
+    XDG_CONFIG_HOME = user_dir("XDG_CONFIG_HOME", HOME / ".config")
     XDG_DATA_HOME = USER_XDG_DATA_HOME
     AUTOSTART_FILE = XDG_CONFIG_HOME / "autostart" / f"{APP_ID}.desktop"
     USER_APP_DESKTOP = XDG_DATA_HOME / "applications" / f"{APP_ID}.desktop"
@@ -117,7 +163,9 @@ class LinuxBackend(PlatformBackend):
             elif exe == "dconf":
                 env["XDG_CONFIG_HOME"] = str(self.HOME / ".config")
         try:
-            p = subprocess.run(args, text=True, capture_output=True, timeout=timeout, env=env)
+            p = subprocess.run(
+                args, text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=timeout, env=env
+            )
             return p.returncode == 0, (p.stdout + p.stderr).strip()
         except (OSError, subprocess.TimeoutExpired) as e:
             return False, str(e)
@@ -183,6 +231,34 @@ class LinuxBackend(PlatformBackend):
         user_dirs = () if IS_FLATPAK else get_user_theme_dirs()
         return list(dict.fromkeys([self.XDG_DATA_HOME / "icons", *user_dirs]))
 
+    def _set_default_theme(self, default: Path, theme_id: str) -> None:
+        """Let the ``default`` theme in an icon directory lead to ``theme_id``."""
+        if _links_to_theme(default) or (default.is_symlink() and not default.exists()):
+            # Older KDE releases chose the cursor with such a link.  Writing
+            # through it would change the theme it leads to.
+            default.unlink()
+        self.update_ini_section(default / "index.theme", "[Icon Theme]", {"Inherits": theme_id})
+        cursors = default / "cursors"
+        if _links_to_cursors(cursors):
+            cursors.unlink()  # it would hide the new theme
+        if not _NAME_SEPARATORS.search(theme_id) or os.path.lexists(cursors):
+            return
+        theme = next((item for item in scan_themes(theme_id=theme_id) if item["id"] == theme_id), None)
+        if theme and Path(theme["path"]).parent == default.parent:
+            cursors.symlink_to(Path("..", theme_id, "cursors"))
+        elif theme and not IS_FLATPAK:  # which has other paths than the desktop
+            cursors.symlink_to(Path(theme["path"], "cursors"))
+
+    def _reset_default_theme(self, default: Path) -> None:
+        """Undo ``_set_default_theme``; links that somebody else made stay."""
+        if _links_to_theme(default):
+            return
+        cursors = default / "cursors"
+        inherits = self._read_ini_value(default / "index.theme", "[Icon Theme]", "Inherits")
+        if inherits and _links_to_cursors(cursors) and Path(os.readlink(cursors)).parent.name == inherits:
+            cursors.unlink()
+        self._remove_ini_keys(default / "index.theme", "[Icon Theme]", ("Inherits",))
+
     def apply_theme(self, theme_id: str, size: int) -> tuple[bool, list[str]]:
         """Apply Xcursor theme across GNOME (Wayland/X11), GTK3/4, KDE, XFCE, Hyprland & Xresources."""
         ok_any = False
@@ -210,7 +286,7 @@ class LinuxBackend(PlatformBackend):
                         self.XDG_DATA_HOME,
                     )
                     if not compatible:
-                        errors.append(message)
+                        errors.append(tr("gnome_scalable_failed", detail=message))
 
             # GTK apps read GNOME's keys everywhere; Cinnamon and MATE draw
             # the pointer from their own keys, so those are written as well.
@@ -218,7 +294,9 @@ class LinuxBackend(PlatformBackend):
             for schema, directory in [_GNOME_STORE, *([extra] if extra else [])]:
                 label = "gsettings" if schema == _GNOME_STORE[0] else schema
                 if IS_FLATPAK and shutil.which("dconf"):
-                    ok1, msg1 = self.run(["dconf", "write", f"{directory}/cursor-theme", f"'{theme_id}'"])
+                    ok1, msg1 = self.run(
+                        ["dconf", "write", f"{directory}/cursor-theme", _gvariant_string(theme_id)]
+                    )
                     ok2, msg2 = self.run(["dconf", "write", f"{directory}/cursor-size", str(int(size))])
                 else:
                     ok1, msg1 = self.run(["gsettings", "set", schema, "cursor-theme", theme_id])
@@ -320,11 +398,7 @@ class LinuxBackend(PlatformBackend):
         # 6. Standard Xcursor default fallbacks in the user icon directories
         for base_dir in self._default_theme_roots():
             try:
-                self.update_ini_section(
-                    base_dir / "default" / "index.theme",
-                    "[Icon Theme]",
-                    {"Inherits": theme_id},
-                )
+                self._set_default_theme(base_dir / "default", theme_id)
                 ok_any = True
             except OSError as e:
                 errors.append(f"{base_dir}/default: {e}")
@@ -333,8 +407,7 @@ class LinuxBackend(PlatformBackend):
         if not IS_FLATPAK:
             try:
                 xr = self.HOME / ".Xresources"
-                old = xr.read_text(errors="replace") if xr.exists() else ""
-                rows = _without_cursor_resources(old.splitlines())
+                rows = _without_cursor_resources(_read_lines(xr) if xr.exists() else [])
                 rows += [f"Xcursor.theme: {theme_id}", f"Xcursor.size: {int(size)}"]
                 _write_text_atomic(xr, "\n".join(rows) + "\n")
                 if shutil.which("xrdb") and os.environ.get("DISPLAY"):
@@ -356,7 +429,7 @@ class LinuxBackend(PlatformBackend):
     def _read_ini_value(target: Path, section_header: str, key: str) -> str:
         """Return one value from an INI file, or "" when it cannot be read."""
         try:
-            lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+            lines = _read_lines(target)
         except OSError:
             return ""
         in_section = False
@@ -438,7 +511,10 @@ class LinuxBackend(PlatformBackend):
             else:
                 ok, out = self.run(["gsettings", "get", schema, key])
             values.append(out.strip() if ok else "")
-        theme = values[0].strip("'\"")
+        try:
+            theme = str(ast.literal_eval(values[0]))  # a quoted string, as GLib prints it
+        except (ValueError, SyntaxError):
+            theme = values[0].strip("'\"")
         if theme.lower() == "none":
             theme = ""
         return theme, self._to_size(values[1])
@@ -467,12 +543,20 @@ class LinuxBackend(PlatformBackend):
         )
 
     def _index_theme_cursor(self, env: str) -> tuple[str, int]:
-        for base_dir in [self.XDG_DATA_HOME / "icons", *get_user_theme_dirs()]:
-            inherits = self._read_ini_value(
-                base_dir / "default" / "index.theme", "[Icon Theme]", "Inherits"
-            )
-            if inherits:
-                return inherits, 0
+        roots = list(dict.fromkeys([self.XDG_DATA_HOME / "icons", *get_user_theme_dirs()]))
+        for default in (root / "default" for root in roots):
+            if _links_to_theme(default):
+                return default.resolve().name, 0
+            if _links_to_cursors(default / "cursors"):
+                return Path(os.readlink(default / "cursors")).parent.name, 0
+            inherits = self._read_ini_value(default / "index.theme", "[Icon Theme]", "Inherits")
+            # One name, which can have a space, or a list of names.
+            names = [name for name in (inherits, *_NAME_SEPARATORS.split(inherits)) if name]
+            for name in names:
+                if any((root / name / "cursors").is_dir() for root in (*roots, *get_system_theme_dirs())):
+                    return name, 0
+            if names:
+                return names[1] if len(names) > 1 else names[0], 0
         return "", 0
 
     # --- KDE Plasma -------------------------------------------------------
@@ -528,7 +612,7 @@ class LinuxBackend(PlatformBackend):
     def _remove_ini_keys(target: Path, section_header: str, keys: tuple[str, ...]) -> None:
         if not target.exists():
             return
-        lines = target.read_text(errors="replace").splitlines()
+        lines = _read_lines(target)
         header_index = next(
             (i for i, line in enumerate(lines) if line.strip() == section_header),
             None,
@@ -630,11 +714,7 @@ class LinuxBackend(PlatformBackend):
 
         for base_dir in self._default_theme_roots():
             try:
-                self._remove_ini_keys(
-                    base_dir / "default" / "index.theme",
-                    "[Icon Theme]",
-                    ("Inherits",),
-                )
+                self._reset_default_theme(base_dir / "default")
             except OSError as exc:
                 errors.append(f"{base_dir}/default: {exc}")
 
@@ -642,7 +722,7 @@ class LinuxBackend(PlatformBackend):
             xr = self.HOME / ".Xresources"
             try:
                 if xr.exists():
-                    old_lines = xr.read_text(errors="replace").splitlines()
+                    old_lines = _read_lines(xr)
                     rows = _without_cursor_resources(old_lines)
                     if rows != old_lines:
                         _write_text_atomic(xr, "\n".join(rows) + "\n")
@@ -666,6 +746,8 @@ class LinuxBackend(PlatformBackend):
             return f"{shlex.quote(self._frozen_executable())} {args}".strip()
         if entry_script is None:
             entry_script = Path(__file__).resolve().parents[2] / "main.py"
+            if not entry_script.is_file():  # installed with pip
+                return f"{shlex.quote(sys.executable)} -m cursor_shuffle {args}".strip()
         return f"{shlex.quote(sys.executable)} {shlex.quote(str(Path(entry_script).resolve()))} {args}".strip()
 
     @staticmethod
@@ -687,15 +769,21 @@ class LinuxBackend(PlatformBackend):
     # --- GNOME Global Shortcut ---
     @staticmethod
     def _gnome_shortcut(shortcut: str) -> str:
+        """``Ctrl+Alt+R`` in GNOME's notation, or "" if it makes no system shortcut."""
         if "<" in shortcut:
             return shortcut
-        modifiers = {"ctrl": "Primary", "control": "Primary", "alt": "Alt", "shift": "Shift", "super": "Super", "win": "Super"}
-        parts = [part.strip() for part in shortcut.split("+") if part.strip()]
-        if not parts:
-            return shortcut
-        key = parts[-1].lower()
-        prefix = "".join(f"<{modifiers[part.lower()]}>" for part in parts[:-1] if part.lower() in modifiers)
-        return f"{prefix}{key}"
+        # A "+" at the end is the key itself.
+        *names, key = (part.strip().lower() for part in re.split(r"\+(?=.)", shortcut.strip()))
+        modifiers = [_GNOME_MODIFIERS.get(name) for name in names]
+        if re.fullmatch(r"f([1-9]|[12]\d|3[0-5])", key):
+            key = key.upper()
+        elif not re.fullmatch(r"[a-z0-9]", key):
+            key = _GNOME_KEYS.get(key)
+        # On its own, or with Shift, any other key could no longer be used for typing.
+        standalone = key and re.fullmatch(r"F\d+|Print|Pause", key)
+        if not key or None in modifiers or not (standalone or set(modifiers) - {"Shift"}):
+            return ""
+        return "".join(f"<{name}>" for name in modifiers) + key
 
     def supports_global_shortcut(self) -> bool:
         """Whether something will act on a GNOME custom keybinding.
@@ -733,6 +821,8 @@ class LinuxBackend(PlatformBackend):
         self, shortcut: str = "<Primary><Alt>r", entry_script: Path | None = None
     ) -> tuple[bool, str]:
         accel = self._gnome_shortcut(shortcut)
+        if not accel:
+            return False, tr("gnome_shortcut_invalid", accel=shortcut)
         ok, paths, error = self._read_custom_keybindings()
         if not ok:
             return False, error
@@ -861,7 +951,7 @@ class LinuxBackend(PlatformBackend):
         try:
             if enabled:
                 self.AUTOSTART_FILE.parent.mkdir(parents=True, exist_ok=True)
-                cmd = self.build_cli_command("--background", entry_script)
+                cmd = _desktop_exec(self.build_cli_command("--background", entry_script))
                 content = (
                     "[Desktop Entry]\n"
                     "Type=Application\n"
@@ -893,7 +983,7 @@ class LinuxBackend(PlatformBackend):
         try:
             if enabled:
                 self.USER_APP_DESKTOP.parent.mkdir(parents=True, exist_ok=True)
-                cmd = self.build_cli_command("", entry_script)
+                cmd = _desktop_exec(self.build_cli_command("", entry_script))
                 project_root = (entry_script or Path(__file__).resolve().parents[2] / "main.py").resolve().parent
                 svg_src = project_root / "data" / "icons" / "hicolor" / "scalable" / "apps" / f"{APP_ID}.svg"
                 icon_val = APP_ID
@@ -1002,13 +1092,23 @@ class LinuxBackend(PlatformBackend):
         return stype == "wayland" or bool(os.environ.get("WAYLAND_DISPLAY"))
 
 
+def _read_lines(path: Path) -> list[str]:
+    """The lines of a file shared with other programs, to be written back.
+
+    Bytes that are not UTF-8, and all line breaks but the usual ones, stay
+    within the lines, so that a rewrite does not change them.
+    """
+    text = path.read_bytes().decode("utf-8", "surrogateescape")
+    return text.removesuffix("\n").split("\n") if text else []
+
+
 def _write_text_atomic(target: Path, text: str) -> None:
     """Replace ``target`` without ever leaving a half-written config file."""
     # Dotfile managers symlink these files; replacing the link would detach it.
     target = Path(os.path.realpath(target))
     fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape", newline="") as handle:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
@@ -1030,7 +1130,7 @@ def update_ini_section(target: Path, section_header: str, updates: dict[str, str
     """
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    lines = target.read_text(errors="replace").splitlines() if target.exists() else []
+    lines = _read_lines(target) if target.exists() else []
     header_index = next(
         (index for index, line in enumerate(lines) if line.strip() == section_header),
         None,
@@ -1068,7 +1168,7 @@ def _remove_flatpak_cursor_grants() -> None:
     ours = {f"{path}:ro" for path in _FLATPAK_CURSOR_PATHS}
     lines = []
     section = ""
-    for line in target.read_text(encoding="utf-8").splitlines():
+    for line in _read_lines(target):
         if line.startswith("["):
             section = line.strip()
         key, separator, value = line.partition("=")
@@ -1195,10 +1295,9 @@ class GlobalMouseClickListener:
         ok, _ = get_backend().can_listen_global_mouse_clicks()
         if not ok:
             return False
-        import threading
-
         self._stop_event = threading.Event()
-        self._thread = threading.Thread(target=self._run, daemon=True)
+        # Its own event: a thread that is slow to stop must not go on with the next one's.
+        self._thread = threading.Thread(target=self._run, args=(self._stop_event,), daemon=True)
         self._thread.start()
         return True
 
@@ -1210,7 +1309,7 @@ class GlobalMouseClickListener:
         self._thread = None
         self._stop_event = None
 
-    def _run(self) -> None:
+    def _run(self, stop_event: threading.Event) -> None:
         import ctypes
 
         try:
@@ -1246,7 +1345,7 @@ class GlobalMouseClickListener:
         prev_pressed = 0
 
         try:
-            while self._stop_event is not None and not self._stop_event.is_set():
+            while not stop_event.is_set():
                 if x11.XQueryPointer(
                     display,
                     root,
@@ -1262,6 +1361,6 @@ class GlobalMouseClickListener:
                     if pressed and not prev_pressed:
                         self._on_click()
                     prev_pressed = pressed
-                self._stop_event.wait(0.025)
+                stop_event.wait(0.025)
         finally:
             x11.XCloseDisplay(display)

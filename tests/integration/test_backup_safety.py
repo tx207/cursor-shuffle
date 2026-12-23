@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import tempfile
 import unittest
 import zipfile
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -28,6 +30,14 @@ def _theme(root: Path, name: str, files: dict[str, bytes] | None = None) -> Path
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(payload)
     return theme
+
+
+def _symlink(target, link: Path, **options) -> None:
+    """Create a symlink or skip the test where the OS refuses to."""
+    try:
+        os.symlink(target, link, **options)
+    except (OSError, NotImplementedError) as exc:  # pragma: no cover - Windows
+        raise unittest.SkipTest(f"symlinks unavailable: {exc}")
 
 
 class BackupCreationTests(unittest.TestCase):
@@ -109,6 +119,7 @@ class BackupCreationTests(unittest.TestCase):
             icons.mkdir()
             _theme(icons, "Pack")
             _theme(icons, "CursorShuffle-Mixed")
+            _theme(icons, "CursorShufflePreview-0123")
             manifest = create_backup(icons, default_settings(), root / "backup.zip")
             self.assertEqual(manifest["themes"], ["Pack"])
 
@@ -160,6 +171,51 @@ class BackupCreationTests(unittest.TestCase):
                 )
             self.assertEqual([path.name for path in target.iterdir()], ["A"])
             self.assertEqual((target / "A" / "mine.txt").read_bytes(), b"keep")
+
+
+def _unusual_themes(icons: Path) -> None:
+    """Themes as people have them, each of which once made the backup useless."""
+    chain = _theme(icons, "Chain") / "cursors"
+    # Listed before what they lead to, so they cannot be restored in this order.
+    for name, target in (("a", "b"), ("b", "c"), ("c", "default")):
+        _symlink(target, chain / name)
+    _theme(icons, "OwnManifest", {"manifest.json": b"{}"})
+    linked = _theme(icons, "LinkedFolder", {"cursors_24/default": b"Xcur24"})
+    (linked / "cursors" / "default").unlink()
+    (linked / "cursors").rmdir()
+    _symlink("cursors_24", linked / "cursors", target_is_directory=True)
+    only_links = _theme(icons, "OnlyLinks", {"shared/arrow": b"Xcurshared"}) / "cursors"
+    (only_links / "default").unlink()
+    _symlink("../shared/arrow", only_links / "default")
+    _symlink("nowhere", _theme(icons, "DeadLink") / "cursors" / "help")
+    absolute = _theme(icons, "Absolute") / "cursors"
+    _symlink(absolute / "default", absolute / "left_ptr")
+    os.utime(_theme(icons, "Old") / "cursors" / "default", (0, 0))  # 1970, as from some packagers
+
+
+def _contents(icons: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(icons).as_posix(): path.read_bytes()
+        for theme in icons.iterdir() for path in (theme, *theme.rglob("*"), *(theme / "cursors").iterdir())
+        if path.is_file()
+    }
+
+
+class UnusualThemeTests(unittest.TestCase):
+    def test_every_theme_comes_back_complete(self) -> None:
+        for links_allowed in (True, False):  # Windows needs a special right for links
+            with self.subTest(links_allowed=links_allowed), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                icons, target = root / "icons", root / "target"
+                icons.mkdir()
+                _unusual_themes(icons)
+                expected = _contents(icons)
+                create_backup(icons, default_settings(), root / "backup.zip")
+                shutil.rmtree(icons)  # absolute links must not find their old place
+                refuse = patch("cursor_shuffle.core.archive_safe.os.symlink", side_effect=OSError)
+                with nullcontext() if links_allowed else refuse:
+                    backup.restore_backup(root / "backup.zip", target, safety_backup_dir=root / "safety")
+                self.assertEqual(_contents(target), expected)
 
 
 class DamagedBackupTests(unittest.TestCase):

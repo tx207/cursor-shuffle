@@ -33,12 +33,12 @@ def decode_dib(data: bytes, options: ConvertOptions) -> tuple[bytes, int, int]:
         raise CursorFormatError('Invalid DIB header')
     h = abs(stored_h) // 2
     _dimensions(w, h)
-    if bpp not in (1, 4, 8, 24, 32):
+    if bpp not in (1, 4, 8, 16, 24, 32):
         raise CursorFormatError(f'Unsupported DIB depth: {bpp}')
-    if compression not in (0, 3) or (compression == 3 and bpp not in (24, 32)):
+    if compression not in (0, 3) or (compression == 3 and bpp not in (16, 24, 32)):
         raise CursorFormatError(f'Unsupported DIB compression: {compression}')
     pos = size
-    masks = (0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000)
+    masks = (0x7c00, 0x03e0, 0x001f, 0) if bpp == 16 else (0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000)
     if compression == 3:
         if size == 40:
             if len(data) < pos + 12:
@@ -93,6 +93,10 @@ def decode_dib(data: bytes, options: ConvertOptions) -> tuple[bytes, int, int]:
                 else:
                     b, g, r = pixel
                 a = 0
+            elif bpp == 16:
+                value = struct.unpack_from('<H', data, p + x * 2)[0]
+                r, g, b = (_channel(value, mask) for mask in masks[:3])
+                a = 0
             else:
                 value = struct.unpack_from('<I', data, p + x * 4)[0]
                 r, g, b, a = (_channel(value, mask) for mask in masks)
@@ -101,6 +105,7 @@ def decode_dib(data: bytes, options: ConvertOptions) -> tuple[bytes, int, int]:
     result = bytearray()
     for r, g, b, a, bit in pixels:
         if bpp == 32:
+            # The AND mask only counts where the image has no alpha of its own.
             a = a if has_alpha else (0 if bit else 255)
         elif not bit:
             a = 255
@@ -189,11 +194,12 @@ def _chunks(data, start, end):
             raise CursorFormatError('Truncated RIFF chunk header')
         name, size = struct.unpack_from('<4sI', data, start)
         begin = start + 8
-        next_pos = begin + size + (size & 1)
-        if next_pos > end:
+        # Tools miscount the size of containers.  What they hold is checked by itself.
+        size = min(size, end - begin) if name == b'LIST' else size
+        if begin + size > end:
             raise CursorFormatError('Truncated RIFF chunk')
         yield name, data[begin:begin+size]
-        start = next_pos
+        start = begin + size + (size & 1)
 
 
 def decode_ani(data: bytes, options: ConvertOptions | None = None) -> DecodedCursor:
@@ -203,12 +209,13 @@ def decode_ani(data: bytes, options: ConvertOptions | None = None) -> DecodedCur
     if len(data) < 12 or len(data) > _MAX_FILE:
         raise CursorFormatError('Invalid animation file size')
     magic, size, form = struct.unpack_from('<4sI4s', data)
-    if magic != b'RIFF' or form != b'ACON' or size < 4 or 8 + size > len(data):
+    if magic != b'RIFF' or form != b'ACON' or size < 4:
         raise CursorFormatError('Invalid RIFF ACON header')
     header = None
-    raw, sequence, rates = [], None, []
+    raw, sequence, rates = [], [], []
     decoded_bytes = 0
-    for name, payload in _chunks(data, 12, 8 + size):
+    # Many tools write the size of the whole file here, 8 bytes too many.
+    for name, payload in _chunks(data, 12, min(8 + size, len(data))):
         if name == b'anih':
             if len(payload) < 36:
                 raise CursorFormatError('Truncated animation header')
@@ -233,11 +240,8 @@ def decode_ani(data: bytes, options: ConvertOptions | None = None) -> DecodedCur
                     raw.append(frame)
     if header is None or not raw or not (header[8] & 1):
         raise CursorFormatError('Animation is missing icon frames or header')
-    if (header[8] & 2) and sequence is None:
-        raise CursorFormatError('Animation sequence is missing')
-    order = sequence if sequence is not None else list(range(len(raw)))
-    if not order or len(order) > _MAX_FRAMES:
-        raise CursorFormatError('Invalid number of animation steps')
+    # The header may announce a sequence the file does not have: play the images in order.
+    order = sequence or list(range(len(raw)))
     frames = []
     total = 0
     for step, index in enumerate(order):

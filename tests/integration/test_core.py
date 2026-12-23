@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shutil
 import struct
 import tarfile
 import tempfile
@@ -33,6 +34,7 @@ import sys
 sys.path.insert(0, str(ROOT))
 
 from cursor_shuffle.cursors.cursor_customization import (
+    generate_custom_cursor_theme,
     cleanup_stale_mixed_cursor_themes,
     generate_mixed_cursor_theme,
 )
@@ -402,6 +404,80 @@ class TestCursorShuffle(unittest.TestCase):
             self.assertEqual(img.format(), QImage.Format.Format_ARGB32_Premultiplied)
             self.assertEqual((img.width(), img.height(), xhot, yhot, delay), (32, 32, 2, 2, 25))
 
+    def test_images_are_chosen_by_the_size_they_are_made_for(self) -> None:
+        # As in Vimix or WhiteSur: 32 pixels for size 24, room for a shadow included.
+        images = [(24, 32), (24, 30), (32, 43), (48, 64)]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            theme = root / "Demo"
+            (theme / "cursors").mkdir(parents=True)
+            (theme / "index.theme").write_text("[Icon Theme]\nName=Demo\n")
+            toc, chunks = b"", b""
+            for nominal, width in images:
+                toc += struct.pack("<III", 0xFFFD0002, nominal, 16 + 12 * len(images) + len(chunks))
+                chunks += struct.pack("<IIIIIIIII", 36, 0xFFFD0002, nominal, 1, width, width, 4, 4, 50)
+                chunks += bytes(4 * width * width)
+            header = struct.pack("<4sIII", b"Xcur", 16, 0x10000, len(images))
+            (theme / "cursors" / "default").write_bytes(header + toc + chunks)
+
+            for size, widths in ((24, [32, 30]), (32, [43]), (47, [64]), (64, [64]), (16, [32, 30])):
+                frames = parse_xcursor(theme / "cursors" / "default", preferred_size=size)
+                self.assertEqual([frame[0].width() for frame in frames], widths, size)
+
+            # GNOME Shell draws an image at width * cursor size / nominal size.
+            ok, message = ensure_scalable_cursor_theme(theme, "Demo", 24, root / "data")
+            self.assertTrue(ok, message)
+            metadata = root / "data" / "icons" / "Demo" / "cursors_scalable" / "default" / "metadata.json"
+            self.assertEqual([frame["nominal_size"] for frame in json.loads(metadata.read_text())], [24, 24])
+
+    def test_hidden_themes_are_listed_only_if_the_user_installed_them(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for place in ("user", "system"):
+                theme = root / place / f"Hidden-{place}"
+                (theme / "cursors").mkdir(parents=True)
+                (theme / "index.theme").write_text("[Icon Theme]\nName=H\nHidden=true\n")
+            with (
+                patch("cursor_shuffle.cursors.xcursor.get_user_theme_dirs", return_value=(root / "user",)),
+                patch("cursor_shuffle.cursors.xcursor.get_system_theme_dirs", return_value=(root / "system",)),
+            ):
+                self.assertEqual([theme["id"] for theme in scan_themes()], ["Hidden-user"])
+
+    def test_themes_behind_links_are_listed_and_can_be_changed(self) -> None:
+        # NixOS links every theme of a package, dotfile managers link those of the user.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for place in ("store/Vimix", "user/Own"):
+                (root / place / "cursors").mkdir(parents=True)
+                (root / place / "index.theme").write_text("[Icon Theme]\nName=T\nInherits=Vimix\n")
+                (root / place / "cursors" / "default").write_bytes(place.encode())
+            (root / "store" / "Vimix" / "cursors" / "pointer").write_bytes(b"hand")
+            (root / "system").mkdir()
+            _symlink(root / "store" / "Vimix", root / "system" / "Vimix")
+            with (
+                patch("cursor_shuffle.cursors.xcursor.get_user_theme_dirs", return_value=(root / "user",)),
+                patch("cursor_shuffle.cursors.xcursor.get_system_theme_dirs", return_value=(root / "system",)),
+            ):
+                self.assertEqual([theme["id"] for theme in scan_themes()], ["Own", "Vimix"])
+                for theme in (root / "system" / "Vimix", root / "user" / "Own"):
+                    _id, copy = generate_custom_cursor_theme(
+                        theme, {"default": "pointer"}, root / "user", root / "backup",
+                    )
+                    self.assertEqual((copy / "cursors" / "default").read_bytes(), b"hand")
+
+    def test_theme_that_programs_find_first_is_the_one_listed(self) -> None:
+        # ~/.local/share/icons comes before ~/.icons, and both before the system's.
+        with tempfile.TemporaryDirectory() as tmp:
+            roots = [Path(tmp) / name for name in ("local", "legacy", "system")]
+            for root in roots:
+                (root / "Same" / "cursors").mkdir(parents=True)
+                (root / "Same" / "index.theme").write_text(f"[Icon Theme]\nName={root.name}\n")
+            with (
+                patch("cursor_shuffle.cursors.xcursor.get_user_theme_dirs", return_value=tuple(roots[:2])),
+                patch("cursor_shuffle.cursors.xcursor.get_system_theme_dirs", return_value=(roots[2],)),
+            ):
+                self.assertEqual([theme["name"] for theme in scan_themes()], ["local"])
+
     def test_resolve_inheritance_chain_returns_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -514,6 +590,29 @@ class TestCursorShuffle(unittest.TestCase):
             )
             self.assertTrue(mixed_id.startswith("CursorShuffleMixed-"))
             self.assertIn("Name=Cursor Shuffle - Pinned", (mixed_path / "index.theme").read_text(encoding="utf-8"))
+
+    def test_mixed_theme_follows_a_pack_that_was_replaced(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            theme = root / "Noir White"
+
+            def install(content: bytes, seconds: int) -> None:
+                shutil.rmtree(theme, ignore_errors=True)
+                (theme / "cursors").mkdir(parents=True)
+                (theme / "index.theme").write_text("[Icon Theme]\nName=Demo\n")
+                (theme / "cursors" / "default").write_bytes(content)
+                os.utime(theme / "cursors", (seconds, seconds))
+
+            def mix() -> Path:
+                return generate_mixed_cursor_theme({theme.name: theme}, {"default": theme.name}, root / "icons")[1]
+
+            install(b"old", 1000)
+            old = mix()
+            self.assertEqual(mix(), old)
+            # Programs split the names of themes at spaces.
+            self.assertNotIn(" ", old.name)
+            install(b"new", 2000)
+            self.assertEqual((mix() / "cursors" / "default").read_bytes(), b"new")
 
     def test_cleanup_stale_mixed_themes_preserves_active_pinned_and_user_themes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -263,23 +263,26 @@ class WindowsBackend(PlatformBackend):
     # CLI Command Building
     # -----------------------------------------------------------------------
 
+    @staticmethod
+    def _launch_command(entry_script: Path | None = None) -> list[str]:
+        """The program that starts the app and, when run from source, its script."""
+        if entry_script:
+            target = Path(entry_script).resolve()
+        elif getattr(sys, "frozen", False):
+            target = Path(sys.executable)
+        else:
+            target = Path(__file__).resolve().parents[2] / "main.py"
+            if not target.is_file():  # installed with pip
+                target = Path(sys.argv[0]).resolve()
+        if target.suffix.lower() in (".py", ".pyw"):
+            # Windows may open these with an editor, or another Python.
+            return [sys.executable, str(target)]
+        return [str(target)]
+
     def build_cli_command(self, args: str, entry_script: Path | None = None) -> str:
         """Build the command line to launch the app."""
-        if entry_script:
-            script_path = entry_script.resolve()
-        else:
-            # Try to find the executable
-            if getattr(sys, "frozen", False):
-                # Running from PyInstaller bundle
-                script_path = Path(sys.executable)
-            else:
-                script_path = Path(sys.argv[0]).resolve()
-
         # Windows uses CommandLineToArgvW quoting, not POSIX shell quoting.
-        quoted = subprocess.list2cmdline([str(script_path)])
-        if args:
-            return f"{quoted} {args}"
-        return quoted
+        return f"{subprocess.list2cmdline(self._launch_command(entry_script))} {args}".strip()
 
     # -----------------------------------------------------------------------
     # Autostart (Registry Run key)
@@ -317,58 +320,54 @@ class WindowsBackend(PlatformBackend):
     # Desktop Launcher (Start Menu shortcut)
     # -----------------------------------------------------------------------
 
+    @staticmethod
+    def _launcher_paths() -> tuple[Path, Path]:
+        """The Start Menu shortcut this app creates, and the one of its installer."""
+        app_data = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+        programs = app_data / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+        return programs / f"{APP_NAME}.lnk", programs / APP_NAME / f"{APP_NAME}.lnk"
+
     def set_desktop_launcher_installed(self, enabled: bool, entry_script: Path | None = None) -> tuple[bool, str]:
         """Create/remove a Start Menu shortcut using PowerShell."""
+        shortcut_path = self._launcher_paths()[0]
         try:
-            if enabled:
-                if entry_script:
-                    target = Path(entry_script).resolve()
-                elif getattr(sys, "frozen", False):
-                    target = Path(sys.executable).resolve()
-                else:
-                    target = Path(sys.argv[0]).resolve()
-                arguments = "" if target.suffix.lower() != ".py" else f'"{target}"'
-                if target.suffix.lower() == ".py":
-                    target = Path(sys.executable).resolve()
-                script = f"""
-$shortcutPath = "$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\{APP_NAME}.lnk"
+            if not enabled:
+                for path in self._launcher_paths():
+                    path.unlink(missing_ok=True)
+                return True, tr("launcher_removed")
+            target, *arguments = self._launch_command(entry_script)
+            shortcut_path.parent.mkdir(parents=True, exist_ok=True)
+            script = """
 $wsh = New-Object -ComObject WScript.Shell
-$shortcut = $wsh.CreateShortcut($shortcutPath)
+$shortcut = $wsh.CreateShortcut($env:CURSOR_SHUFFLE_SHORTCUT)
 $shortcut.TargetPath = $env:CURSOR_SHUFFLE_TARGET
 $shortcut.Arguments = $env:CURSOR_SHUFFLE_ARGUMENTS
 $shortcut.Description = "Manage and rotate Windows cursor themes"
 $shortcut.Save()
 """
-                result = subprocess.run(
-                    ["powershell", "-NoProfile", "-Command", script],
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                    env={**os.environ, "CURSOR_SHUFFLE_TARGET": str(target), "CURSOR_SHUFFLE_ARGUMENTS": arguments},
-                )
-                if result.returncode == 0:
-                    return True, tr("launcher_installed")
-                return False, result.stderr
-            else:
-                # Remove shortcut
-                script = f"""
-$shortcutPath = "$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\{APP_NAME}.lnk"
-if (Test-Path $shortcutPath) {{ Remove-Item $shortcutPath }}
-"""
-                result = subprocess.run(
-                    ["powershell", "-NoProfile", "-Command", script],
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                )
-                return True, tr("launcher_removed")
-        except Exception as e:
+            result = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", script],
+                capture_output=True,
+                text=True,
+                errors="replace",
+                timeout=30,
+                env={
+                    **os.environ,
+                    "CURSOR_SHUFFLE_SHORTCUT": str(shortcut_path),
+                    "CURSOR_SHUFFLE_TARGET": target,
+                    "CURSOR_SHUFFLE_ARGUMENTS": subprocess.list2cmdline(arguments),
+                },
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if shortcut_path.is_file():
+                return True, tr("launcher_installed", path=shortcut_path)
+            return False, result.stderr.strip() or tr("err_launcher_failed", path=shortcut_path)
+        except (OSError, subprocess.SubprocessError) as e:
             return False, str(e)
 
     def is_desktop_launcher_installed(self) -> bool:
-        """Check if Start Menu shortcut exists."""
-        shortcut_path = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / f"{APP_NAME}.lnk"
-        return shortcut_path.is_file()
+        """Check if a Start Menu shortcut exists."""
+        return any(path.is_file() for path in self._launcher_paths())
 
     # -----------------------------------------------------------------------
     # IPC (Single Instance)
