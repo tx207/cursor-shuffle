@@ -173,7 +173,7 @@ Windows:
 
 ```powershell
 .venv\Scripts\pip.exe install pyinstaller pillow
-.\packaging\windows\build-windows.ps1 -Version 1.1.2 -Arch x64
+.\packaging\windows\build-windows.ps1 -Version 1.2.0.0 -Arch x64
 # Portable ZIP without NSIS:
 .\packaging\windows\build-windows.ps1 -SkipNSIS
 ```
