@@ -186,7 +186,7 @@ def _unusual_themes(icons: Path) -> None:
     _symlink("cursors_24", linked / "cursors", target_is_directory=True)
     only_links = _theme(icons, "OnlyLinks", {"shared/arrow": b"Xcurshared"}) / "cursors"
     (only_links / "default").unlink()
-    _symlink("../shared/arrow", only_links / "default")
+    _symlink(os.path.join("..", "shared", "arrow"), only_links / "default")  # Windows ignores "/"
     _symlink("nowhere", _theme(icons, "DeadLink") / "cursors" / "help")
     absolute = _theme(icons, "Absolute") / "cursors"
     _symlink(absolute / "default", absolute / "left_ptr")
