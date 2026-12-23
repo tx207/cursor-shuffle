@@ -45,6 +45,11 @@ extern "C" {
 const LOCK_EX_NB: c_int = 2 | 4;
 const SIGKILL: c_int = 9;
 
+/// Only Windows has a display language besides the locale variables.
+pub fn system_is_vietnamese() -> bool {
+    false
+}
+
 pub fn local_time() -> LocalTime {
     // SAFETY: both functions only write to the values passed to them.
     let tm = unsafe {

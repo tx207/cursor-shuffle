@@ -49,7 +49,7 @@ use crate::icon::Image;
 use crate::log::Log;
 use crate::runner::{AppCommand, Job};
 use crate::scheduler::Scheduler;
-use crate::settings::Settings;
+use crate::settings::{QuickTheme, Settings};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 const OPEN_DEBOUNCE: Duration = Duration::from_secs(2);
@@ -94,15 +94,15 @@ pub struct View {
     pub can_shuffle: bool,
     /// The active theme, whose arrow is the icon; empty for the system default.
     pub theme: String,
-    /// Quick Apply entries as `(id, name)`.
-    pub themes: Vec<(String, String)>,
+    /// Quick Apply entries.
+    pub themes: Vec<QuickTheme>,
     /// Changes with every rotation, as a generated theme keeps its name.
     pub revision: u64,
 }
 
 impl View {
     pub fn image(&self, roots: &[PathBuf]) -> Image {
-        icon::theme_image(roots, &self.theme).unwrap_or_else(icon::pointer_image)
+        icon::theme_image(roots, &self.theme).unwrap_or_else(icon::default_image)
     }
 }
 
@@ -173,7 +173,7 @@ struct Agent {
     scheduler: Scheduler,
     desktop: platform::Desktop,
     file_state: Option<(SystemTime, u64)>,
-    themes: Vec<(String, String)>,
+    themes: Vec<QuickTheme>,
     themes_state: Option<(SystemTime, u64)>,
     /// A menu pick made while a command was running.
     pending: Option<Job>,
@@ -233,7 +233,11 @@ impl Agent {
             settings.active_theme.clone()
         };
         View {
-            labels: i18n::labels(&settings.language, |name| std::env::var(name).ok()),
+            labels: i18n::labels(
+                &settings.language,
+                |name| std::env::var(name).ok(),
+                platform::system_is_vietnamese,
+            ),
             can_shuffle: !settings.default_mode,
             theme,
             themes: self.themes.clone(),

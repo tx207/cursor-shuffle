@@ -1,4 +1,4 @@
-//! The tray icon: one frame of the active theme's arrow, or a drawn pointer.
+//! The tray icon: one frame of the active theme's arrow, or the app's glyph.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -31,8 +31,10 @@ fn unpremultiply(pixel: u32) -> u32 {
     (alpha << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
 
-/// Decode only the first frame of the size whose pixel width is nearest to
-/// `target` (the nominal size in the table of contents can differ from it).
+/// The first image of the size that programs show when asked for `target`,
+/// chosen as `decode_xcursor` in `cursors/xcursor.py` does: by nominal size,
+/// as libXcursor does. The image itself is often larger (room for a shadow).
+/// Only that image is decoded.
 pub fn xcursor_frame<R: Read + Seek>(reader: &mut R, target: u32) -> Option<Image> {
     let mut magic = [0; 4];
     reader.read_exact(&mut magic).ok()?;
@@ -44,32 +46,65 @@ pub fn xcursor_frame<R: Read + Seek>(reader: &mut R, target: u32) -> Option<Imag
     let entries = word(reader)?.min(4096);
     reader.seek(SeekFrom::Start(header_size.into())).ok()?;
 
-    let mut firsts: Vec<(u32, u32)> = Vec::new(); // (nominal size, position)
+    let mut images: Vec<(u32, u32)> = Vec::new(); // (nominal size, position)
+    let mut positions: Vec<u32> = Vec::new();
     for _ in 0..entries {
         let (kind, nominal, position) = (word(reader)?, word(reader)?, word(reader)?);
-        if kind == IMAGE_CHUNK && !firsts.iter().any(|&(size, _)| size == nominal) {
-            firsts.push((nominal, position));
+        positions.push(position);
+        if kind == IMAGE_CHUNK {
+            images.push((nominal, position));
         }
     }
+    // Sizes in the order the file first lists them, which breaks a tie.
+    let mut sizes: Vec<u32> = Vec::new();
+    for &(nominal, _) in &images {
+        if !sizes.contains(&nominal) {
+            sizes.push(nominal);
+        }
+    }
+    sizes.sort_by_key(|size| size.abs_diff(target));
+    // The next best size only counts if a file is damaged.
+    for size in sizes {
+        for &(nominal, position) in &images {
+            if nominal == size {
+                // A chunk ends where the next one begins.
+                let end = positions.iter().filter(|&&p| p > position).min();
+                let image = xcursor_image(reader, position, nominal, end.copied());
+                if image.is_some() {
+                    return image;
+                }
+            }
+        }
+    }
+    None
+}
 
-    let mut best: Option<(u32, u32, u32, u64)> = None; // distance-ordered choice
-    for &(_, position) in &firsts {
-        reader
-            .seek(SeekFrom::Start(u64::from(position) + 16))
-            .ok()?;
-        let (width, height) = (word(reader)?, word(reader)?);
-        if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
-            continue;
-        }
-        let distance = width.abs_diff(target);
-        let better = best.is_none_or(|(d, w, ..)| (distance, w) < (d, width));
-        if better {
-            best = Some((distance, width, height, u64::from(position) + 36));
-        }
+/// The image chunk at `position`, if it is sound.
+fn xcursor_image<R: Read + Seek>(
+    reader: &mut R,
+    position: u32,
+    nominal: u32,
+    end: Option<u32>,
+) -> Option<Image> {
+    reader.seek(SeekFrom::Start(position.into())).ok()?;
+    let mut header = [0; 9];
+    for value in &mut header {
+        *value = word(reader)?;
     }
-    let (_, width, height, pixels_at) = best?;
-    reader.seek(SeekFrom::Start(pixels_at)).ok()?;
-    let mut bytes = vec![0; (width * height * 4) as usize];
+    let [length, kind, subtype, version, width, height, x_hot, y_hot, _delay] = header;
+    if length != 36 || kind != IMAGE_CHUNK || subtype != nominal || version != 1 {
+        return None;
+    }
+    if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
+        return None;
+    }
+    let size = width * height * 4;
+    let past_the_chunk =
+        end.is_some_and(|end| u64::from(end) < u64::from(position) + 36 + u64::from(size));
+    if x_hot > width || y_hot > height || past_the_chunk {
+        return None;
+    }
+    let mut bytes = vec![0; size as usize];
     reader.read_exact(&mut bytes).ok()?;
     let argb = bytes
         .chunks_exact(4)
@@ -109,45 +144,19 @@ pub fn theme_image(roots: &[PathBuf], theme_id: &str) -> Option<Image> {
     xcursor_frame(&mut std::io::BufReader::new(file), TRAY_SIZE)
 }
 
-/// The same pointer shape the window draws when no theme is active.
-pub fn pointer_image() -> Image {
-    const POINTS: [(f32, f32); 7] = [
-        (7.0, 4.0),
-        (7.0, 25.0),
-        (13.0, 20.0),
-        (18.0, 28.0),
-        (21.0, 26.0),
-        (16.0, 18.0),
-        (24.0, 18.0),
-    ];
-    let inside = |x: i32, y: i32| {
-        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-        let mut odd = false;
-        for (i, &(x1, y1)) in POINTS.iter().enumerate() {
-            let (x2, y2) = POINTS[(i + 1) % POINTS.len()];
-            if (y1 > py) != (y2 > py) && px < (x2 - x1) * (py - y1) / (y2 - y1) + x1 {
-                odd = !odd;
-            }
-        }
-        odd
-    };
-    let side = TRAY_SIZE as i32;
-    let argb = (0..side * side)
-        .map(|i| {
-            let (x, y) = (i % side, i / side);
-            if !inside(x, y) {
-                0
-            } else if inside(x - 1, y) && inside(x + 1, y) && inside(x, y - 1) && inside(x, y + 1) {
-                0xff4f_8cff
-            } else {
-                0xff1c_1c1c
-            }
-        })
-        .collect();
+/// The glyph the window shows in the tray when no theme pointer is in use.
+/// `scripts/render_agent_icon.py` renders it from the window's SVG, as
+/// little-endian ARGB words.
+pub fn default_image() -> Image {
+    const PIXELS: &[u8] = include_bytes!("tray_icon.argb");
+    const _: () = assert!(PIXELS.len() == (TRAY_SIZE * TRAY_SIZE * 4) as usize);
     Image {
         width: TRAY_SIZE,
         height: TRAY_SIZE,
-        argb,
+        argb: PIXELS
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect(),
     }
 }
 
@@ -181,21 +190,33 @@ mod tests {
     }
 
     #[test]
-    fn picks_by_pixel_width_and_reads_one_frame() {
+    fn picks_by_nominal_size_and_reads_one_image() {
         let file = xcursor(&[
             (24, 24, 0xff000001),
-            (24, 24, 0xff000002), // second animation frame
-            (32, 48, 0xff000003), // nominal 32 but 48 px wide
+            (32, 48, 0xff000002), // nominal 32 but 48 px wide (shadow room)
+            (32, 48, 0xff000003), // second animation frame
             (48, 36, 0xff000004),
         ]);
         let image = xcursor_frame(&mut Cursor::new(file), 32).unwrap();
-        assert_eq!((image.width, image.argb[0]), (36, 0xff000004));
+        assert_eq!((image.width, image.argb[0]), (48, 0xff000002));
     }
 
     #[test]
-    fn equal_distance_prefers_the_larger_frame() {
+    fn equal_distance_takes_the_size_the_file_lists_first() {
         let file = xcursor(&[(40, 40, 0xff000001), (24, 24, 0xff000002)]);
         assert_eq!(xcursor_frame(&mut Cursor::new(file), 32).unwrap().width, 40);
+        let file = xcursor(&[(24, 24, 0xff000002), (40, 40, 0xff000001)]);
+        assert_eq!(xcursor_frame(&mut Cursor::new(file), 32).unwrap().width, 24);
+    }
+
+    #[test]
+    fn a_damaged_image_gives_way_to_the_next_best() {
+        // The nearest size says it is wider than its chunk holds.
+        let mut file = xcursor(&[(32, 8, 0xff000001), (48, 8, 0xff000002)]);
+        let width_at = 16 + 2 * 12 + 16;
+        file[width_at..width_at + 4].copy_from_slice(&9u32.to_le_bytes());
+        let image = xcursor_frame(&mut Cursor::new(file), 32).unwrap();
+        assert_eq!(image.argb[0], 0xff000002);
     }
 
     #[test]
@@ -216,10 +237,11 @@ mod tests {
     }
 
     #[test]
-    fn draws_a_pointer() {
-        let image = pointer_image();
+    fn the_default_glyph_is_a_white_pointer_with_a_blue_arrow() {
+        let image = default_image();
         assert_eq!(image.argb.len(), 1024);
         assert_eq!(image.argb[0], 0);
-        assert!(image.argb.contains(&0xff4f_8cff));
+        assert!(image.argb.contains(&0xffff_ffff));
+        assert!(image.argb.contains(&0xff25_63eb));
     }
 }

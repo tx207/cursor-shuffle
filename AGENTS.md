@@ -49,6 +49,10 @@ scripts/                 headless UI smoke tests
   while the window is open, and in `agent/src/` (`menu.rs`, `scheduler.rs`,
   `settings.rs`, `i18n.rs`) while it is closed. Change both together. The agent
   never changes a cursor or writes settings; it runs the app's CLI.
+  It also repeats how settings are read (`sanitize_settings`), how the UI
+  language is chosen (`core/i18n.py`) and which Xcursor image is shown
+  (`decode_xcursor`). After changing `_TRAY_ICON_SVG`, run
+  `python scripts/render_agent_icon.py`.
 - Tests: `tests/unit/` if they need no GUI libraries, otherwise
   `tests/integration/` or `tests/ui/`. Keep test file names unique across folders.
 

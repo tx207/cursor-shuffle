@@ -84,7 +84,7 @@ impl Tray {
             bus,
             icon_roots,
             view: None,
-            image: crate::icon::pointer_image(),
+            image: crate::icon::default_image(),
             revision: 1,
             service,
             host,

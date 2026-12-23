@@ -22,18 +22,6 @@ impl Value {
         }
     }
 
-    /// Python's `bool(value)`.
-    pub fn truthy(&self) -> bool {
-        match self {
-            Value::Null => false,
-            Value::Bool(b) => *b,
-            Value::Num(n) => *n != 0.0,
-            Value::Str(s) => !s.is_empty(),
-            Value::Arr(a) => !a.is_empty(),
-            Value::Obj(o) => !o.is_empty(),
-        }
-    }
-
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Value::Str(s) => Some(s),
@@ -261,13 +249,5 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
         assert!(parse(&"[".repeat(100_000)).is_err());
-    }
-
-    #[test]
-    fn truthiness_follows_python() {
-        assert!(!parse("0").unwrap().truthy());
-        assert!(!parse("\"\"").unwrap().truthy());
-        assert!(!parse("[]").unwrap().truthy());
-        assert!(parse("\"false\"").unwrap().truthy());
     }
 }

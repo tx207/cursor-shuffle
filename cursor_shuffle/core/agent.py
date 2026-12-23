@@ -24,7 +24,7 @@ import time
 from pathlib import Path
 
 from .. import APP_SLUG
-from .host_env import frozen_executable, host_env
+from .host_env import frozen_executable, host_env, user_dir
 from .randomizer import get_config_dir, is_generated_theme
 
 ENV_OVERRIDE = "CURSOR_SHUFFLE_AGENT"
@@ -160,7 +160,9 @@ def app_command() -> list[str]:
     script = PROJECT_ROOT / "main.py"
     if script.is_file():
         return [str(python), str(script)]
-    return [str(python), "-c", "from cursor_shuffle.app import main; main()"]
+    # Installed with pip.  With -m, sys.argv[0] stays a file the app can register
+    # to start itself.
+    return [str(python), "-m", "cursor_shuffle"]
 
 
 def _launchable() -> Path | None:
@@ -172,8 +174,7 @@ def _launchable() -> Path | None:
     if not program.resolve().is_relative_to(Path(appdir).resolve()):
         return program
     # An AppImage's mount goes away when the app exits, so run a copy.
-    data_home = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    target = Path(data_home) / APP_SLUG / program.name
+    target = user_dir("XDG_DATA_HOME", Path.home() / ".local" / "share") / APP_SLUG / program.name
     try:
         image = program.read_bytes()
         if not target.is_file() or target.read_bytes() != image:
@@ -270,7 +271,20 @@ def quick_apply_themes(themes: list[dict]) -> list[dict]:
 
 def write_tray_themes(themes: list[dict]) -> None:
     """Save the Quick Apply list where the agent reads it."""
-    entries = [{"id": t["id"], "name": t["name"]} for t in quick_apply_themes(themes)]
+    from ..cursors.cursor_customization import custom_theme_id
+
+    entries = []
+    for theme in quick_apply_themes(themes):
+        try:
+            theme["id"].encode("utf-8")
+        except UnicodeEncodeError:
+            continue  # a folder name that is not UTF-8, which the agent cannot pass on
+        entries.append({
+            "id": theme["id"],
+            "name": theme["name"].encode("utf-8", "replace").decode("utf-8"),
+            # In use instead of the pack when the user has changed cursors in it.
+            "copy": custom_theme_id(theme["id"]),
+        })
     path = get_config_dir() / "tray_themes.json"
     try:
         with tempfile.NamedTemporaryFile(

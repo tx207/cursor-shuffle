@@ -41,9 +41,9 @@ pub fn items(view: &View) -> Vec<Item> {
         .themes
         .iter()
         .zip(THEME..)
-        .map(|((theme_id, name), id)| Item {
-            checked: Some(*theme_id == view.theme),
-            ..Item::new(id, name)
+        .map(|(theme, id)| Item {
+            checked: Some(theme.is_active(&view.theme)),
+            ..Item::new(id, &theme.name)
         })
         .collect();
     vec![
@@ -95,8 +95,7 @@ pub fn action(view: &View, id: i32) -> Option<Action> {
         QUIT => Some(Action::Quit),
         _ => {
             let index = usize::try_from(id.checked_sub(THEME)?).ok()?;
-            let (theme_id, _) = view.themes.get(index)?;
-            Some(Action::Apply(theme_id.clone()))
+            Some(Action::Apply(view.themes.get(index)?.id.clone()))
         }
     }
 }
@@ -104,15 +103,24 @@ pub fn action(view: &View, id: i32) -> Option<Action> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use crate::settings::QuickTheme;
+
+    fn entry(id: &str, name: &str) -> QuickTheme {
+        QuickTheme {
+            id: id.into(),
+            name: name.into(),
+            copy: format!("copy of {id}"),
+        }
+    }
 
     pub fn view() -> View {
         View {
-            labels: crate::i18n::labels("en", |_| None),
+            labels: crate::i18n::labels("en", |_| None, || false),
             can_shuffle: true,
             theme: "Bibata_Modern".into(),
             themes: vec![
-                ("Adwaita".into(), "Adwaita".into()),
-                ("Bibata_Modern".into(), "Bibata Modern".into()),
+                entry("Adwaita", "Adwaita"),
+                entry("Bibata_Modern", "Bibata Modern"),
             ],
             revision: 1,
         }
@@ -136,6 +144,19 @@ pub mod tests {
         let quick = find(&items, QUICK).unwrap().submenu.as_ref().unwrap();
         assert_eq!(quick[1].checked, Some(true));
         assert_eq!(ids(&items), [1, 2, 3, 4, 100, 101, 5, 6]);
+    }
+
+    #[test]
+    fn a_changed_copy_checks_its_pack_and_the_default_checks_none() {
+        let checked = |theme: &str| {
+            let mut view = view();
+            view.theme = theme.into();
+            let items = items(&view);
+            let quick = find(&items, QUICK).unwrap().submenu.clone().unwrap();
+            quick.iter().map(|i| i.checked).collect::<Vec<_>>()
+        };
+        assert_eq!(checked("copy of Adwaita"), [Some(true), Some(false)]);
+        assert_eq!(checked(""), [Some(false), Some(false)]);
     }
 
     #[test]

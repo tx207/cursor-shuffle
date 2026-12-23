@@ -34,28 +34,30 @@ impl Default for Settings {
     }
 }
 
-/// Python's `int(value)`, clamped, with the fallback for unusable values.
-fn int_in(value: Option<&Value>, min: i64, max: i64, fallback: i64) -> i64 {
-    let number = match value {
-        None => Some(fallback),
-        Some(Value::Bool(b)) => Some(*b as i64),
-        Some(Value::Num(n)) if n.is_finite() => Some(n.trunc() as i64),
-        Some(Value::Str(s)) => s.trim().parse::<i64>().ok(),
-        Some(_) => None,
+/// A numeric setting as `sanitize_settings` reads it: Python's `float(value)`
+/// where that gives a finite number.
+fn number(value: Option<&Value>) -> Option<f64> {
+    let number = match value? {
+        Value::Bool(b) => f64::from(u8::from(*b)),
+        Value::Num(n) => *n,
+        Value::Str(s) => s.trim().parse().ok()?,
+        _ => return None,
     };
-    number.unwrap_or(fallback).clamp(min, max)
+    number.is_finite().then_some(number)
 }
 
-fn float_of(value: Option<&Value>) -> f64 {
-    let number = match value {
-        Some(Value::Num(n)) => *n,
-        Some(Value::Str(s)) => s.trim().parse().unwrap_or(0.0),
-        _ => 0.0,
-    };
-    if number.is_finite() {
-        number
-    } else {
-        0.0
+fn int_in(value: Option<&Value>, min: i64, max: i64, fallback: i64) -> i64 {
+    number(value)
+        .map_or(fallback, |n| n.trunc() as i64)
+        .clamp(min, max)
+}
+
+/// An on/off setting: only true, false, 1 and 0 count.
+fn flag(value: Option<&Value>, fallback: bool) -> bool {
+    match value {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Num(n)) if *n == 0.0 || *n == 1.0 => *n == 1.0,
+        _ => fallback,
     }
 }
 
@@ -104,20 +106,17 @@ impl Settings {
         // A pre-triggers (2.0) file has neither key and must migrate. (No file
         // at all also lands here and ends up with the timer, as in Python.)
         let migrated = match get("triggers_migrated") {
-            Some(value) => value.truthy(),
+            Some(value) => flag(Some(value), true),
             None => get("shuffle_triggers").is_some(),
         };
         if !migrated {
-            let mode = match get("shuffle_mode") {
-                None => "theme_bag",
-                Some(value) => value.as_str().unwrap_or(""),
-            };
-            triggers = legacy_mode_triggers(mode).to_vec();
-            if !get("random_enabled").is_none_or(Value::truthy) {
+            let mode = get("shuffle_mode").and_then(Value::as_str);
+            triggers = legacy_mode_triggers(mode.unwrap_or("theme_bag")).to_vec();
+            if !flag(get("random_enabled"), true) {
                 triggers.retain(|t| *t != "timer");
             }
         }
-        if get("random_on_start").is_some_and(Value::truthy) {
+        if flag(get("random_on_start"), false) {
             triggers.push("startup");
         }
         let has = |id: &str| triggers.contains(&id);
@@ -133,9 +132,9 @@ impl Settings {
             schedule: has("schedule"),
             idle: has("idle"),
             interval_secs: 60.0 * int_in(get("interval_minutes"), 1, 1440, 30) as f64,
-            default_mode: get("default_mode").is_some_and(Value::truthy),
-            last_random_at: float_of(get("last_random_at")),
-            reset_timer_on_manual: get("reset_timer_on_manual").is_none_or(Value::truthy),
+            default_mode: flag(get("default_mode"), false),
+            last_random_at: number(get("last_random_at")).unwrap_or(0.0),
+            reset_timer_on_manual: flag(get("reset_timer_on_manual"), true),
             schedule_times: parse_schedule_times(schedule_text),
             idle_secs: 60.0 * int_in(get("idle_minutes"), 1, 480, 5) as f64,
             startup_delay_secs: int_in(get("startup_delay_seconds"), 0, 60, 1) as f64,
@@ -153,9 +152,26 @@ impl Settings {
     }
 }
 
-/// The Quick Apply entries the window last showed, as `(id, name)`. The app
-/// writes them next to the settings; anything unusable is left out.
-pub fn load_themes(path: &Path) -> Vec<(String, String)> {
+/// One entry of the Quick Apply list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickTheme {
+    pub id: String,
+    pub name: String,
+    /// The id that is in use instead when the user has changed cursors in the
+    /// pack, as the app then applies a copy of it.
+    pub copy: String,
+}
+
+impl QuickTheme {
+    /// Whether `theme`, the one in use, is this pack.
+    pub fn is_active(&self, theme: &str) -> bool {
+        !theme.is_empty() && (theme == self.id || theme == self.copy)
+    }
+}
+
+/// The Quick Apply entries the window last showed. The app writes them next to
+/// the settings; anything unusable is left out.
+pub fn load_themes(path: &Path) -> Vec<QuickTheme> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
@@ -170,8 +186,12 @@ pub fn load_themes(path: &Path) -> Vec<(String, String)> {
             if id.is_empty() || id.starts_with('-') || id.contains('\0') {
                 return None;
             }
-            let name = entry.get("name").and_then(Value::as_str).unwrap_or(id);
-            Some((id.to_owned(), name.to_owned()))
+            let text = |key| entry.get(key).and_then(Value::as_str);
+            Some(QuickTheme {
+                id: id.to_owned(),
+                name: text("name").unwrap_or(id).to_owned(),
+                copy: text("copy").unwrap_or("").to_owned(),
+            })
         })
         .take(32)
         .collect()
@@ -180,8 +200,9 @@ pub fn load_themes(path: &Path) -> Vec<(String, String)> {
 /// Read the file. A missing file means a fresh install (defaults); a broken one
 /// is an error so the caller can keep what it already has.
 pub fn load(path: &Path) -> Result<Settings, String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
+    // The app writes a file name that is not UTF-8 as its raw bytes.
+    let text = match std::fs::read(path) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
         Err(e) => return Err(e.to_string()),
     };
@@ -206,12 +227,21 @@ mod tests {
         let file = dir.join("tray_themes.json");
         std::fs::write(
             &file,
-            r#"[{"id": "a", "name": "A"}, {"id": "--quit"}, {"id": ""}, {"name": "x"}, {"id": "b"}]"#,
+            r#"[{"id": "a", "name": "A", "copy": "CursorShuffle-a"}, {"id": "--quit"},
+                {"id": ""}, {"name": "x"}, {"id": "b"}]"#,
         )
         .unwrap();
         let themes = load_themes(&file);
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(themes, [("a".into(), "A".into()), ("b".into(), "b".into())]);
+        let entry = |id: &str, name: &str, copy: &str| QuickTheme {
+            id: id.into(),
+            name: name.into(),
+            copy: copy.into(),
+        };
+        assert_eq!(
+            themes,
+            [entry("a", "A", "CursorShuffle-a"), entry("b", "b", "")]
+        );
         assert!(load_themes(&dir.join("missing")).is_empty());
     }
 
@@ -238,13 +268,38 @@ mod tests {
     fn clamps_and_tolerates_odd_values() {
         let s = settings(
             r#"{"interval_minutes": "0", "idle_minutes": 9999, "clicks_per_shuffle": null,
-                "last_random_at": "12.5", "default_mode": 1}"#,
+                "startup_delay_seconds": "7.9", "last_random_at": "12.5", "default_mode": 1}"#,
         );
         assert_eq!(s.interval_secs, 60.0);
         assert_eq!(s.idle_secs, 480.0 * 60.0);
         assert_eq!(s.clicks_per_shuffle, 5);
+        assert_eq!(s.startup_delay_secs, 7.0);
         assert_eq!(s.last_random_at, 12.5);
         assert!(s.default_mode);
+    }
+
+    #[test]
+    fn a_wrong_type_means_the_default_as_in_python() {
+        let s = settings(
+            r#"{"default_mode": "false", "reset_timer_on_manual": "no", "random_on_start": 2,
+                "shuffle_triggers": "timer", "interval_minutes": [5], "schedule_times": 8}"#,
+        );
+        assert!(!s.default_mode && s.reset_timer_on_manual && !s.startup && !s.timer);
+        assert_eq!(s.interval_secs, 1800.0);
+        assert_eq!(s.schedule_times.len(), 3);
+    }
+
+    #[test]
+    fn a_name_that_is_not_utf8_does_not_make_the_file_unreadable() {
+        let file = std::env::temp_dir().join(format!("agent-odd-{}.json", std::process::id()));
+        std::fs::write(
+            &file,
+            b"{\"active_theme\": \"Odd\xff\", \"interval_minutes\": 5}",
+        )
+        .unwrap();
+        let settings = load(&file);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(settings.unwrap().interval_secs, 300.0);
     }
 
     #[test]

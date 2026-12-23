@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cursor_shuffle.core import agent
+from cursor_shuffle.cursors.cursor_customization import custom_theme_id
 
 # Speaks the agent's socket protocol; records its command line next to the socket.
 FAKE_AGENT = """#!{python}
@@ -46,6 +47,14 @@ def theme(theme_id: str, *, user: bool = True) -> dict:
     return {"id": theme_id, "name": f"{theme_id} name", "user": user}
 
 
+class AppCommandTests(unittest.TestCase):
+    def test_a_pip_install_is_started_as_a_module(self) -> None:
+        # Not with -c: the app registers sys.argv[0] to start itself.
+        with tempfile.TemporaryDirectory() as tmp, patch.object(agent, "PROJECT_ROOT", Path(tmp)), \
+                patch.object(sys, "frozen", False, create=True):
+            self.assertEqual(agent.app_command()[1:], ["-m", "cursor_shuffle"])
+
+
 class ThemeListTests(unittest.TestCase):
     def test_your_own_themes_come_first_and_generated_ones_never(self) -> None:
         themes = [theme("CursorShuffleMixed-1"), theme("Mine"), theme("System", user=False)]
@@ -58,8 +67,15 @@ class ThemeListTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(agent, "get_config_dir", return_value=Path(tmp)):
             agent.write_tray_themes([theme("Mine")])
             saved = json.loads((Path(tmp) / "tray_themes.json").read_text(encoding="utf-8"))
-            self.assertEqual(saved, [{"id": "Mine", "name": "Mine name"}])
+            self.assertEqual(saved, [{"id": "Mine", "name": "Mine name", "copy": custom_theme_id("Mine")}])
             self.assertEqual(os.listdir(tmp), ["tray_themes.json"])
+
+    def test_a_folder_name_that_is_not_utf8_is_left_out_of_the_list(self) -> None:
+        odd = theme(b"Odd\xff".decode("utf-8", "surrogateescape"))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(agent, "get_config_dir", return_value=Path(tmp)):
+            agent.write_tray_themes([odd, theme("Mine")])
+            saved = json.loads((Path(tmp) / "tray_themes.json").read_text(encoding="utf-8"))
+        self.assertEqual([entry["id"] for entry in saved], ["Mine"])
 
 
 class ProgramTests(unittest.TestCase):

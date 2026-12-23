@@ -119,6 +119,7 @@ struct IconInfo {
 extern "system" {
     fn GetLocalTime(time: *mut SystemTimeParts);
     fn GetTickCount() -> u32;
+    fn GetUserDefaultUILanguage() -> u16;
     fn GetModuleHandleW(name: *const u16) -> Handle;
     fn GetLastError() -> u32;
     fn CreateNamedPipeW(
@@ -277,6 +278,12 @@ const ERROR_PIPE_CONNECTED: u32 = 535;
 
 fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain([0]).collect()
+}
+
+/// The display language of Windows, for when no locale variable is set.
+pub fn system_is_vietnamese() -> bool {
+    // SAFETY: no arguments. The low ten bits are the primary language.
+    unsafe { GetUserDefaultUILanguage() & 0x3ff == 0x2a }
 }
 
 pub fn local_time() -> LocalTime {
