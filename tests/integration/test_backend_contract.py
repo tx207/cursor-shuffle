@@ -7,6 +7,9 @@ they are skipped on machines without the full Qt stack.
 from __future__ import annotations
 
 import inspect
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -65,6 +68,57 @@ class BackendProtocolTests(unittest.TestCase):
         for backend in (pb.LinuxBackend(), windows_pb.WindowsBackend()):
             command = backend.build_cli_command("--random")
             self.assertIn("--random", command)
+
+
+class WindowsLauncherTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        app_data = Path(tmp.name)
+        environment = patch.dict(os.environ, {"APPDATA": tmp.name, "LOCALAPPDATA": tmp.name})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.programs = app_data / "Microsoft" / "Windows" / "Start Menu" / "Programs"
+        self.backend = windows_pb.WindowsBackend()
+
+    def test_commands_start_the_interpreter_of_a_source_copy(self) -> None:
+        script = str(Path(windows_pb.__file__).resolve().parents[2] / "main.py")
+        command = subprocess.list2cmdline([sys.executable, script])
+        self.assertEqual(self.backend.build_cli_command("--background"), f"{command} --background")
+        with patch.object(sys, "frozen", True, create=True), patch.object(sys, "executable", "C:/My Apps/cs.exe"):
+            self.assertTrue(self.backend.build_cli_command("").endswith('cs.exe"'))
+
+    def test_shortcut_is_created_and_removed(self) -> None:
+        shortcut = self.programs / "Cursor Shuffle.lnk"
+        calls = []
+
+        def powershell(args, *, env, **_options):
+            calls.append(env)
+            Path(env["CURSOR_SHUFFLE_SHORTCUT"]).write_bytes(b"lnk")
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        self.assertFalse(self.backend.is_desktop_launcher_installed())
+        with patch.object(windows_pb.subprocess, "run", powershell):
+            ok, message = self.backend.set_desktop_launcher_installed(True)
+        self.assertTrue(ok, message)
+        self.assertIn(str(shortcut), message)
+        self.assertEqual(calls[0]["CURSOR_SHUFFLE_TARGET"], sys.executable)
+        self.assertIn("main.py", calls[0]["CURSOR_SHUFFLE_ARGUMENTS"])
+        self.assertTrue(self.backend.is_desktop_launcher_installed())
+
+        failed = subprocess.CompletedProcess([], 1, "", "access denied")
+        self.assertTrue(self.backend.set_desktop_launcher_installed(False)[0])
+        self.assertFalse(shortcut.exists())
+        with patch.object(windows_pb.subprocess, "run", return_value=failed):
+            self.assertEqual(self.backend.set_desktop_launcher_installed(True), (False, "access denied"))
+
+    def test_shortcut_of_the_installer_counts(self) -> None:
+        shortcut = self.programs / "Cursor Shuffle" / "Cursor Shuffle.lnk"
+        shortcut.parent.mkdir(parents=True)
+        shortcut.write_bytes(b"lnk")
+        self.assertTrue(self.backend.is_desktop_launcher_installed())
+        self.assertTrue(self.backend.set_desktop_launcher_installed(False)[0])
+        self.assertFalse(self.backend.is_desktop_launcher_installed())
 
 
 class DesktopPreviewBackendTests(unittest.TestCase):

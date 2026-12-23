@@ -3,25 +3,26 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import re
 import shutil
+import sys
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from .. import LEGACY_CONFIG_DIRS
+from .. import APP_SLUG, APP_VERSION, LEGACY_CONFIG_DIRS
+from .host_env import user_dir
 
 HOME = Path.home()
-XDG_CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config"))
-CONFIG_DIR = XDG_CONFIG_HOME / "cursor-shuffle"
-CONFIG_FILE = CONFIG_DIR / "settings.json"
-
-# Windows paths
-APPDATA = Path(os.environ.get("APPDATA", HOME / "AppData" / "Roaming"))
+XDG_CONFIG_HOME = user_dir("XDG_CONFIG_HOME", HOME / ".config")
+APPDATA = Path(os.environ.get("APPDATA") or HOME / "AppData" / "Roaming")
 WIN_CONFIG_DIR = APPDATA / "cursor-shuffle"
+CONFIG_DIR = WIN_CONFIG_DIR if sys.platform == "win32" else XDG_CONFIG_HOME / "cursor-shuffle"
+CONFIG_FILE = CONFIG_DIR / "settings.json"
 
 # Canonical Xcursor roles, in the order used by the classic 15-role schemes.
 CANONICAL_ROLES: tuple[str, ...] = (
@@ -132,8 +133,6 @@ LEGACY_MODE_TO_TRIGGERS: dict[str, tuple[str, ...]] = {
 
 def get_config_dir() -> Path:
     """Return the per-user configuration directory for the current OS."""
-    import sys
-
     config_dir = WIN_CONFIG_DIR if sys.platform == "win32" else CONFIG_DIR
     config_dir.mkdir(parents=True, exist_ok=True)
     return config_dir
@@ -158,7 +157,6 @@ def default_settings() -> dict:
         "random_included_initialized": False,
         "shuffle_bag": [],
         "last_random_at": 0.0,
-        "last_shuffle_theme_id": "",
         "reset_timer_on_manual": True,
         "hotkey": "Ctrl+Alt+R",
         "gnome_shortcut": "<Primary><Alt>r",
@@ -318,6 +316,49 @@ def seconds_until_next_schedule(now: float | None = None, raw_times: object = No
 # Settings persistence (atomic)
 # ---------------------------------------------------------------------------
 
+def _replace_wrong_types(settings: dict) -> None:
+    """Drop values that an edited or damaged file has instead of what the app expects."""
+    for key, default in default_settings().items():
+        value = settings[key]
+        if key == "shuffle_triggers":
+            default = []  # without a valid choice nothing changes the cursor by itself
+        if isinstance(default, bool):
+            settings[key] = bool(value) if value in (0, 1) else default
+        elif isinstance(default, (int, float)):
+            try:
+                number = float(value)
+                settings[key] = type(default)(number) if math.isfinite(number) else default
+            except (TypeError, ValueError, OverflowError):
+                settings[key] = default
+        elif default is not None and not isinstance(value, type(default)):
+            settings[key] = default
+
+
+def sanitize_settings(settings: dict) -> None:
+    """Bring every value into a form, and a range, that the app can work with."""
+    _replace_wrong_types(settings)
+    migrate_triggers(settings)
+    settings["size"] = max(16, min(64, settings["size"]))
+    settings["shuffle_click_counter"] = max(0, settings["shuffle_click_counter"])
+    for key in ("pinned_roles", "active_role_assignments", "per_role_last_assignments"):
+        settings[key] = canonical_role_assignments(settings[key])
+    settings["appearance"] = sanitize_appearance(settings["appearance"])
+    if not isinstance(settings["sidebar_compact"], bool):
+        settings["sidebar_compact"] = None
+    for key in ("random_included", "shuffle_bag", "shuffle_history"):
+        settings[key] = [item for item in settings[key] if isinstance(item, str)]
+    settings["cursor_mappings"] = {
+        theme_id: {target: source for target, source in mappings.items() if isinstance(source, str)}
+        for theme_id, mappings in settings["cursor_mappings"].items()
+        if isinstance(mappings, dict)
+    }
+    settings["role_bags"] = {
+        role: [item for item in value if isinstance(item, str)]
+        for role, value in settings["role_bags"].items()
+        if role in CANONICAL_ROLES and isinstance(value, list)
+    }
+
+
 def load_settings_file(config_file: Path | None = None) -> dict:
     cfg_file = config_file or _get_config_file()
     migrate_legacy_config(cfg_file)
@@ -325,10 +366,17 @@ def load_settings_file(config_file: Path | None = None) -> dict:
     if not cfg_file.is_file():
         return defaults
     try:
-        data = json.loads(cfg_file.read_text(encoding="utf-8"))
+        data = json.loads(cfg_file.read_text(encoding="utf-8", errors="surrogateescape"))
         if not isinstance(data, dict):
-            return defaults
-    except (json.JSONDecodeError, OSError):
+            raise ValueError("not a JSON object")
+    except OSError:
+        return defaults
+    except (ValueError, RecursionError):
+        # The next save replaces the file; its content may still be of use.
+        try:
+            shutil.copy2(cfg_file, cfg_file.with_name(f"{cfg_file.stem}.damaged{cfg_file.suffix}"))
+        except OSError:
+            pass
         return defaults
     # Merge with defaults (handles new keys). A pre-triggers (2.0) file has
     # neither trigger key: it must still migrate from its legacy
@@ -339,32 +387,7 @@ def load_settings_file(config_file: Path | None = None) -> dict:
         data.setdefault(k, v)
     if legacy_triggers_file:
         data["triggers_migrated"] = False
-    migrate_triggers(data)
-    data["default_mode"] = bool(data.get("default_mode", False))
-    data["pinned_roles"] = sanitize_pinned_roles(data.get("pinned_roles"))
-    data["active_role_assignments"] = canonical_role_assignments(data.get("active_role_assignments"))
-    data["per_role_last_assignments"] = canonical_role_assignments(data.get("per_role_last_assignments"))
-    if not isinstance(data.get("mixed_theme_id"), str):
-        data["mixed_theme_id"] = ""
-    if not isinstance(data.get("schedule_times"), str):
-        data["schedule_times"] = defaults["schedule_times"]
-    data["appearance"] = sanitize_appearance(data.get("appearance"))
-    if not isinstance(data.get("sidebar_compact"), bool):
-        data["sidebar_compact"] = None
-    if not isinstance(data.get("random_included"), list):
-        data["random_included"] = []
-    else:
-        data["random_included"] = [item for item in data["random_included"] if isinstance(item, str)]
-    if not isinstance(data.get("shuffle_bag"), list):
-        data["shuffle_bag"] = []
-    if not isinstance(data.get("role_bags"), dict):
-        data["role_bags"] = {}
-    else:
-        data["role_bags"] = {
-            str(role): [item for item in value if isinstance(item, str)]
-            for role, value in data["role_bags"].items()
-            if role in CANONICAL_ROLES and isinstance(value, list)
-        }
+    sanitize_settings(data)
     return data
 
 
@@ -376,6 +399,7 @@ def save_settings_file(settings: dict, config_file: Path | None = None) -> None:
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
+            errors="surrogateescape",  # a file name that is not UTF-8 can be a theme id
             dir=cfg_file.parent,
             prefix=f".{cfg_file.name}.",
             suffix=".tmp",
@@ -439,6 +463,11 @@ def canonical_role_assignments(assignments: object) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 # Theme pool selection
 # ---------------------------------------------------------------------------
+
+def _theme_in_use(settings: dict) -> str:
+    """The pack not to draw again: the one in use, or the one its changed copy was made from."""
+    return settings.get("custom_cursor_base_id") or settings.get("active_theme") or ""
+
 
 def ensure_pool_initialized(settings: dict, themes: list[dict]) -> bool:
     """Seed ``random_included`` on first run; return True when settings changed.
@@ -580,7 +609,7 @@ def plan_mixed_shuffle(
     if not pool:
         result["reason"] = "empty_pool"
         return result
-    current_id = settings.get("last_shuffle_theme_id") or settings.get("active_theme", "")
+    current_id = _theme_in_use(settings)
     # Pins may refer to a pack outside the selected pool, but generated
     # artifacts must never become sources for another generated mix.
     all_ids = {t["id"] for t in themes if not is_generated_theme(t)}
@@ -650,11 +679,12 @@ def plan_shuffle(
             last = float(settings.get("last_random_at", 0.0) or 0.0)
         except (TypeError, ValueError):
             last = 0.0
-        if cooldown > 0 and last > 0 and (now - last) < cooldown:
+        # A time in the future is from a clock that has been corrected since.
+        if last > 0 and 0 <= now - last < cooldown:
             result["reason"] = "cooldown"
             return result
 
-    current_id = settings.get("last_shuffle_theme_id") or settings.get("active_theme", "")
+    current_id = _theme_in_use(settings)
     all_ids = {t["id"] for t in themes if not is_generated_theme(t)}
     pinned = {r: tid for r, tid in sanitize_pinned_roles(settings.get("pinned_roles")).items() if tid in all_ids}
 
@@ -705,6 +735,24 @@ def record_shuffle_outcome(settings: dict, theme_id: str) -> None:
     except (TypeError, ValueError):
         stats[theme_id] = 1
     settings["shuffle_stats"] = stats
+
+
+def status_report(settings: dict) -> dict:
+    """What ``--status`` prints, with or without a running window."""
+    default_mode = bool(settings.get("default_mode", False))
+    return {
+        "app": APP_SLUG,
+        "version": APP_VERSION,
+        "active_theme": "" if default_mode else settings.get("active_theme", ""),
+        "default_mode": default_mode,
+        "size": int(settings.get("size", 24)),
+        "shuffle_bag_remaining": len(settings.get("shuffle_bag", [])),
+        "random_enabled": bool(settings.get("random_enabled", False)),
+        "triggers": sanitize_triggers(settings.get("shuffle_triggers")),
+        "pinned_roles": sanitize_pinned_roles(settings.get("pinned_roles")),
+        "click_counter": int(settings.get("shuffle_click_counter", 0) or 0),
+        "clicks_per_shuffle": int(settings.get("clicks_per_shuffle", 5) or 5),
+    }
 
 
 # ---------------------------------------------------------------------------

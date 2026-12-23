@@ -13,7 +13,7 @@ from pathlib import Path
 from PySide6.QtCore import QBuffer, QIODevice
 from PySide6.QtGui import QImage
 
-from .xcursor import parse_xcursor_images, resolve_theme_inheritance_chain
+from .xcursor import decode_xcursor, resolve_theme_inheritance_chain
 
 _MARKER_NAME = ".cursor-shuffle-generated.json"
 _LEGACY_MARKER_NAME = ".cursorpack-manager-generated.json"
@@ -49,7 +49,8 @@ def _source_signature(cursor_files: dict[str, Path], preferred_size: int) -> str
         stat = path.stat()
         sources.append((name, str(path.resolve()), stat.st_size, stat.st_mtime_ns))
     payload = json.dumps(
-        {"version": 1, "preferred_size": preferred_size, "sources": sources},
+        # Changed whenever the assets are made differently, to replace older ones.
+        {"version": 2, "preferred_size": preferred_size, "sources": sources},
         separators=(",", ":"),
     ).encode()
     return hashlib.sha256(payload).hexdigest()
@@ -125,17 +126,16 @@ def ensure_scalable_cursor_theme(
         return False, f"Cannot prepare scalable cursor theme {theme_id}: {exc}"
 
     generated = 0
-    parsed_by_source: dict[tuple[int, int, int, int], list] = {}
+    parsed_by_source: dict[tuple[int, int, int, int], tuple[int, list]] = {}
     try:
         shared = staging / "_shared"
         shared.mkdir()
         for name, path in sorted(cursor_files.items()):
             stat = path.stat()
             source_key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
-            frames = parsed_by_source.get(source_key)
-            if frames is None:
-                frames = parse_xcursor_images(path, preferred_size)
-                parsed_by_source[source_key] = frames
+            if source_key not in parsed_by_source:
+                parsed_by_source[source_key] = decode_xcursor(path, preferred_size)
+            nominal, frames = parsed_by_source[source_key]
             if not frames:
                 continue
 
@@ -160,7 +160,8 @@ def ensure_scalable_cursor_theme(
                         "delay": delay,
                         "hotspot_x": xhot,
                         "hotspot_y": yhot,
-                        "nominal_size": image.width(),
+                        # What the Shell scales by: the cursor size this image is for.
+                        "nominal_size": nominal,
                     }
                 )
 

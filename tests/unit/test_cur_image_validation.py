@@ -77,10 +77,10 @@ class WindowsCursorValidationTests(unittest.TestCase):
         struct.pack_into("<I", data, 6 + 8, len(payload) + 500)
         self.assertFalse(validate_windows_cursor_bytes(bytes(data)))
 
-    def test_ani_with_broken_riff_size_is_rejected(self) -> None:
-        data = bytearray(_ani())
-        struct.pack_into("<I", data, 4, len(data) + 64)
-        self.assertFalse(validate_windows_cursor_bytes(bytes(data)))
+    def test_truncated_animated_cursor_is_rejected(self) -> None:
+        data = _ani()
+        for cut in (8, 12, 20, len(data) - 10):
+            self.assertFalse(validate_windows_cursor_bytes(data[:cut]), f"cut={cut}")
 
     def test_ani_with_invalid_icon_payload_is_rejected(self) -> None:
         self.assertFalse(validate_windows_cursor_bytes(_ani(b"not a cursor")))

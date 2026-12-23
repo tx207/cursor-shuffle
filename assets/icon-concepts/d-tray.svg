@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="Cursor Shuffle tray icon">
+  <title>Cursor Shuffle — system tray (D)</title>
+  <!-- Tray glyph: tile-less sibling of the app icon (A). A bold white pointer
+       (same stroke weight as A) with a single shuffle arrow rising behind its
+       tip; stays legible at 16-24px on light and dark trays. The app embeds
+       this artwork as _TRAY_ICON_SVG in cursor_shuffle/ui/main_window.py. -->
+  <g transform="translate(30 8) scale(3.3)" fill="none" stroke="#2563EB" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M2 18h1.97c1.3 0 2.53-.62 3.3-1.66l6.46-8.68A4 4 0 0 1 17.03 6H22"/>
+    <path d="M18 2l4 4-4 4"/>
+  </g>
+  <path d="M30 24 L102 76 L68 84 L84 114 L68 122 L50 90 L29 108 Z" fill="#FFFFFF" stroke="#14181F" stroke-width="6.5" stroke-linejoin="round"/>
+</svg>

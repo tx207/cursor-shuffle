@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import struct
+import sys
+import tarfile
 import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import DEFAULT, Mock, patch
 
 import pytest
 
@@ -2365,6 +2368,54 @@ class RefreshStatusTests(unittest.TestCase):
             window.close()
             window.deleteLater()
 
+    def test_import_menu_offers_zip_and_folder_and_detects_the_format(self) -> None:
+        window = self._make_window()
+        try:
+            menu = window.views.library.btn_import.menu()
+            # A section header would be listed too: there is no format to choose.
+            self.assertEqual(
+                [action.text() for action in menu.actions() if action.text()],
+                [window.tr_key(key) for key in ("act_import_archive", "act_import_folder", "blz_guide_menu")],
+            )
+            pick_zip, pick_folder = menu.actions()[:2]
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                for name, members in (
+                    ("windows", ("Pack/Arrow.cur", "Pack/install.inf")),
+                    ("xcursor", ("Theme/index.theme", "Theme/cursors/left_ptr")),
+                ):
+                    with zipfile.ZipFile(root / f"{name}.zip", "w") as archive:
+                        for member in members:
+                            archive.writestr(member, b"x")
+                    with zipfile.ZipFile(root / f"{name}.zip") as archive:
+                        archive.extractall(root / name)
+                for action, picked, importer in (
+                    (pick_zip, root / "windows.zip", "_import_windows_from_path"),
+                    (pick_zip, root / "xcursor.zip", "_import_archive_path"),
+                    (pick_folder, root / "windows", "_import_windows_from_path"),
+                    (pick_folder, root / "xcursor", "_import_folder_path"),
+                ):
+                    with (
+                        self.subTest(picked=picked.name),
+                        patch("cursor_shuffle.ui.QFileDialog") as dialog,
+                        patch.multiple(
+                            window,
+                            _import_windows_from_path=DEFAULT,
+                            _import_archive_path=DEFAULT,
+                            _import_folder_path=DEFAULT,
+                        ) as importers,
+                    ):
+                        dialog.getOpenFileName.return_value = (str(picked), "")
+                        dialog.getExistingDirectory.return_value = str(picked)
+                        action.trigger()
+                        called = {name: run.call_args.args for name, run in importers.items() if run.called}
+                        self.assertEqual(called, {importer: (picked,)})
+                        if action is pick_zip:
+                            # Xcursor themes are mostly shipped as TAR archives.
+                            self.assertIn("*.zip *.tar *.tar.gz", dialog.getOpenFileName.call_args.args[3])
+        finally:
+            self._close_window(window)
+
     def test_install_theme_dirs_leaves_settings_to_the_gui_thread(self) -> None:
         """Import workers must not mutate settings or write the settings file."""
         window = self._make_window()
@@ -2413,6 +2464,63 @@ class RefreshStatusTests(unittest.TestCase):
                     installed = window._install_theme_dirs([source], interactive=False)
                 self.assertEqual(installed, ["Pack-2"])
                 self.assertTrue((icons / "Pack-2" / "index.theme").is_file())
+        finally:
+            self._close_window(window)
+
+    def test_theme_at_the_top_level_of_an_archive_is_named_after_the_archive(self) -> None:
+        window = self._make_window()
+        try:
+            cursor = "default.cur" if sys.platform == "win32" else "left_ptr"
+            for filename, expected in (
+                ("Bibata-2.0.zip", "Bibata-2.0"),
+                ("Bibata-2.0.tar.gz", "Bibata-2.0"),
+                # Applying a theme writes its name where spaces and commas separate names.
+                ("Bibata (1), v2.tar.gz", "Bibata-1-v2"),
+                ("Con trỏ đẹp.zip", "Con-trỏ-đẹp"),
+                ("Bibata.TAR.GZ", "Bibata"),
+                ("...tar.gz", "cursor-theme"),  # never the parent folder ".."
+            ):
+                with self.subTest(filename), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    theme, archive, icons = root / "theme", root / filename, root / "icons"
+                    (theme / "cursors").mkdir(parents=True)
+                    (theme / "index.theme").write_text("[Icon Theme]\nName=Bibata\n", encoding="utf-8")
+                    (theme / "cursors" / cursor).write_bytes(b"x")
+                    if archive.suffix == ".zip":
+                        with zipfile.ZipFile(archive, "w") as output:
+                            for path in theme.rglob("*"):
+                                output.write(path, path.relative_to(theme))
+                    else:
+                        with tarfile.open(archive, "w:gz") as output:
+                            output.add(theme, ".")
+                    progress = Mock()
+                    with (
+                        patch("cursor_shuffle.ui.USER_THEMES", icons),
+                        patch("cursor_shuffle.ui.main_window.CONFIG_DIR", root / "config"),
+                        patch.object(window, "_run_background_with_progress") as run,
+                    ):
+                        window._import_archive_path(archive)
+                        installed = run.call_args.args[1](progress)
+                    self.assertEqual(installed, [expected])
+                    self.assertTrue((icons / expected / "cursors" / cursor).is_file())
+                    self.assertNotIn("import-staging", str(progress.mock_calls))
+        finally:
+            self._close_window(window)
+
+    def test_theme_in_the_folder_it_was_built_in_gets_its_own_name(self) -> None:
+        window = self._make_window()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                # The ZIPs of GitHub repositories look like this, for example of WhiteSur or Vimix.
+                for folder, name in (("dist", "Vimix Cursors"), ("dist-white", "Vimix (White)"), ("build", ""),
+                                     ("Bibata Modern", "Other")):
+                    (root / folder / "cursors").mkdir(parents=True)
+                    (root / folder / "index.theme").write_text(f"[Icon Theme]\nName={name}\n", encoding="utf-8")
+                sources = [root / name for name in ("dist", "dist-white", "build", "Bibata Modern")]
+                with patch("cursor_shuffle.ui.USER_THEMES", root / "icons"):
+                    installed = window._install_theme_dirs(sources, interactive=False)
+                self.assertEqual(installed, ["Vimix-Cursors", "Vimix-White", "build", "Bibata Modern"])
         finally:
             self._close_window(window)
 

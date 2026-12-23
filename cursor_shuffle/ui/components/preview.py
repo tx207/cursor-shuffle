@@ -46,6 +46,8 @@ from .widgets import (
 )
 from ..workers import _PreviewDecodeSignals, _PreviewDecodeTask
 
+# Mostly the names Windows shows, where "Diagonal 1" is the one from top left to
+# bottom right.
 CURSOR_FRIENDLY_NAMES: dict[str, str] = {
     "left_ptr": "Default",
     "default": "Default",
@@ -54,7 +56,7 @@ CURSOR_FRIENDLY_NAMES: dict[str, str] = {
     "pointer": "Pointer",
     "question_arrow": "Help",
     "help": "Help",
-    "watch": "Working",
+    "watch": "Busy",
     "left_ptr_watch": "Working",
     "progress": "Working",
     "wait": "Busy",
@@ -69,10 +71,10 @@ CURSOR_FRIENDLY_NAMES: dict[str, str] = {
     "ns-resize": "Vertical Resize",
     "sb_h_double_arrow": "Horizontal Resize",
     "ew-resize": "Horizontal Resize",
-    "fd_double_arrow": "Diagonal 1",
-    "nesw-resize": "Diagonal 1",
-    "bd_double_arrow": "Diagonal 2",
-    "nwse-resize": "Diagonal 2",
+    "fd_double_arrow": "Diagonal 2",
+    "nesw-resize": "Diagonal 2",
+    "bd_double_arrow": "Diagonal 1",
+    "nwse-resize": "Diagonal 1",
     "fleur": "Move",
     "move": "Move",
     "all-scroll": "Move",
@@ -82,6 +84,13 @@ CURSOR_FRIENDLY_NAMES: dict[str, str] = {
     "copy": "Copy",
     "link": "Link",
     "alias": "Link",
+    "size_ver": "Vertical Resize",
+    "size_hor": "Horizontal Resize",
+    "size_bdiag": "Diagonal 2",
+    "size_fdiag": "Diagonal 1",
+    "up-arrow": "Up Arrow",
+    "pin": "Location Select",
+    "person": "Person Select",
 }
 
 CURSOR_FRIENDLY_TRANSLATION_KEYS = {
@@ -92,7 +101,7 @@ CURSOR_FRIENDLY_TRANSLATION_KEYS = {
     "pointer": "role_pointer",
     "question_arrow": "role_help",
     "help": "role_help",
-    "watch": "cursor_working",
+    "watch": "cursor_busy",
     "left_ptr_watch": "cursor_working",
     "progress": "cursor_working",
     "wait": "cursor_busy",
@@ -107,10 +116,10 @@ CURSOR_FRIENDLY_TRANSLATION_KEYS = {
     "ns-resize": "role_size_ver",
     "sb_h_double_arrow": "role_size_hor",
     "ew-resize": "role_size_hor",
-    "fd_double_arrow": "cursor_diagonal_1",
-    "nesw-resize": "cursor_diagonal_1",
-    "bd_double_arrow": "cursor_diagonal_2",
-    "nwse-resize": "cursor_diagonal_2",
+    "fd_double_arrow": "cursor_diagonal_2",
+    "nesw-resize": "cursor_diagonal_2",
+    "bd_double_arrow": "cursor_diagonal_1",
+    "nwse-resize": "cursor_diagonal_1",
     "fleur": "role_fleur",
     "move": "role_fleur",
     "all-scroll": "role_fleur",
@@ -120,6 +129,13 @@ CURSOR_FRIENDLY_TRANSLATION_KEYS = {
     "copy": "cursor_copy",
     "link": "cursor_link",
     "alias": "cursor_link",
+    "size_ver": "role_size_ver",
+    "size_hor": "role_size_hor",
+    "size_bdiag": "cursor_diagonal_2",
+    "size_fdiag": "cursor_diagonal_1",
+    "up-arrow": "role_up_arrow",
+    "pin": "cursor_pin",
+    "person": "cursor_person",
 }
 
 ESSENTIAL_CURSOR_NAMES: tuple[str, ...] = (
@@ -143,6 +159,12 @@ ESSENTIAL_CURSOR_NAMES: tuple[str, ...] = (
     "size_bdiag",
     "pencil",
 )
+
+
+def _cursor_stem(name: str) -> str:
+    """The name the tables above use: Windows themes keep ``.cur``/``.ani``."""
+    stem, _dot, suffix = name.rpartition(".")
+    return stem if stem and suffix.lower() in ("cur", "ani") else name
 
 
 # Height shared by every control in the preview header row.
@@ -834,10 +856,11 @@ class CursorPreviewWidget(QFrame):
         names = sorted(self._cursor_files)
         if self._mode != "essential":
             return names
-        preferred = [name for name in ESSENTIAL_CURSOR_NAMES if name in self._cursor_files]
+        by_stem = {_cursor_stem(name): name for name in names}
+        preferred = [by_stem[stem] for stem in ESSENTIAL_CURSOR_NAMES if stem in by_stem]
         rest = [
             name for name in names
-            if name not in preferred and name in CURSOR_FRIENDLY_NAMES
+            if name not in preferred and _cursor_stem(name) in CURSOR_FRIENDLY_NAMES
         ]
         return preferred + rest
 
@@ -1171,8 +1194,9 @@ class CursorPreviewWidget(QFrame):
         self._restart_animation()
 
     def _cursor_option_label(self, name: str) -> str:
-        key = CURSOR_FRIENDLY_TRANSLATION_KEYS.get(name)
-        friendly = self.i18n.tr(key) if key else CURSOR_FRIENDLY_NAMES.get(name, name)
+        stem = _cursor_stem(name)
+        key = CURSOR_FRIENDLY_TRANSLATION_KEYS.get(stem)
+        friendly = self.i18n.tr(key) if key else CURSOR_FRIENDLY_NAMES.get(stem, name)
         return friendly if friendly == name else f"{friendly} ({name})"
 
     def _on_target_changed(self, _index: int) -> None:

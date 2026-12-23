@@ -12,6 +12,11 @@ import getpass
 IPC_SERVER_NAME = f"cursor-shuffle-{getpass.getuser()}"
 
 
+# The window answers once the work is done, and to apply a theme it runs several
+# desktop tools.
+_SLOW_COMMANDS = ("APPLY:", "DEFAULT", "RANDOM", "SIZE:")
+
+
 def send_ipc_command(
     command: str,
     timeout_ms: int = 350,
@@ -22,7 +27,8 @@ def send_ipc_command(
 
     Returns ``(delivered, response)``.  ``delivered`` is False when no instance
     is listening, which callers treat as "start the GUI" (or as a no-op for
-    commands that only make sense with a running window).
+    commands that only make sense with a running window).  An empty response
+    means that the window did not answer.
     """
     from PySide6.QtNetwork import QLocalSocket
 
@@ -30,11 +36,14 @@ def send_ipc_command(
     sock.connectToServer(server_name or IPC_SERVER_NAME)
     if not sock.waitForConnected(timeout_ms):
         return False, ""
-    sock.write(command.encode("utf-8"))
+    # A file name that is not UTF-8 can be a theme id.
+    sock.write(command.encode("utf-8", "surrogateescape"))
     sock.flush()
-    if sock.waitForReadyRead(1000):
-        resp = bytes(sock.readAll()).decode("utf-8", errors="replace").strip()
-    else:
-        resp = "OK"
+    response = b""
+    reply_timeout_ms = 60_000 if command.startswith(_SLOW_COMMANDS) else 1_000
+    # The window closes the connection behind its answer.
+    while sock.waitForReadyRead(reply_timeout_ms):
+        response += bytes(sock.readAll())
+    response += bytes(sock.readAll())
     sock.disconnectFromServer()
-    return True, resp
+    return True, response.decode("utf-8", "replace").strip()

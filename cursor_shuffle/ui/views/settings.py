@@ -149,6 +149,7 @@ class SettingsView:
         cli_hint.setReadOnly(True)
         cli_hint.setObjectName("monoEdit")
         cli_hint.setToolTip(window.tr_key("lbl_cli_cmd"))
+        window._bind_translation(cli_hint, "lbl_cli_cmd", setter="setToolTip")
         self.cli_hint = cli_hint
         window.btn_desktop_launcher = window._translated_button("btn_install_desktop")
         window.btn_desktop_launcher.setVisible(not dep("IS_FLATPAK"))

@@ -3,7 +3,8 @@
 The decoder covers PNG-backed cursors and uncompressed DIB cursors (1/4/8/
 16/24/32 bpp), including hotspots, AND transparency masks and ANI rate/sequence
 chunks.  It is used for previews only; Windows itself consumes the original
-files when a theme is applied.
+files when a theme is applied.  Pictures come out as in ``wincursor``, which
+converts the same files for Linux.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ MAX_IMAGE_PIXELS = 16_000_000
 MAX_PREVIEW_DIMENSION = 1024
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-# AND-mask byte -> the eight alpha gates it stands for (a set bit is transparent).
+# AND-mask byte -> the alpha of the eight pixels it stands for (a set bit is transparent).
 _MASK_ALPHA = tuple(
     bytes(0 if byte & (0x80 >> bit) else 255 for bit in range(8)) for byte in range(256)
 )
@@ -67,8 +68,8 @@ def _decode_dib(payload: bytes, xhot: int, yhot: int, *, cursor: bool) -> Cursor
         or width * height > MAX_IMAGE_PIXELS
     ):
         return None
-    if compression != 0:  # Bitfields/RLE are deliberately rejected, not misdecoded.
-        return None
+    if compression != 0:
+        return _decode_rare_dib(payload, xhot, yhot) if cursor else None
 
     top_down = stored_height < 0
     colors_used = _u32(payload, 32) if header_size >= 40 else 0
@@ -101,13 +102,16 @@ def _decode_dib(payload: bytes, xhot: int, yhot: int, *, cursor: bool) -> Cursor
         line = _bgra_row(payload[start : start + row_stride], width, bpp, palette)
         if line is None:
             return None
-        if bpp == 32 and not has_alpha:
-            line[3::4] = b"\xff" * width
-        if has_mask:
+        if not has_alpha:  # The mask only counts where the image has no alpha of its own.
             start = pixels_end + source_y * mask_stride
-            gate = b"".join(map(_MASK_ALPHA.__getitem__, payload[start : start + mask_stride]))
-            alpha = int.from_bytes(line[3::4], "big") & int.from_bytes(gate[:width], "big")
-            line[3::4] = alpha.to_bytes(width, "big")
+            mask = payload[start : start + mask_stride] if has_mask else bytes(mask_stride)
+            line[3::4] = alpha = b"".join(map(_MASK_ALPHA.__getitem__, mask))[:width]
+            for x in range(width if bpp < 32 else 0):
+                pixel = line[x * 4 : x * 4 + 3]
+                if not alpha[x] and any(pixel):
+                    # This pixel inverts whatever is behind it, as in the
+                    # classic text cursor.  Drawn opaque, or nothing would show.
+                    line[x * 4 : x * 4 + 4] = bytes((255 - pixel[0], 255 - pixel[1], 255 - pixel[2], 255))
         pixels += line
 
     if sys.byteorder != "little":  # ARGB32 is B, G, R, A only on little-endian
@@ -116,6 +120,20 @@ def _decode_dib(payload: bytes, xhot: int, yhot: int, *, cursor: bool) -> Cursor
         )
     image = QImage(bytes(pixels), width, height, width * 4, QImage.Format.Format_ARGB32).copy()
     return image, xhot, yhot, 0
+
+
+def _decode_rare_dib(payload: bytes, xhot: int, yhot: int) -> CursorFrame | None:
+    """A DIB with bit fields, which only the converter reads; anything else is refused."""
+    from PySide6.QtGui import QImage
+
+    from .wincursor.decode import decode_dib
+    from .wincursor.models import ConvertOptions, CursorFormatError
+
+    try:
+        rgba, width, height = decode_dib(payload, ConvertOptions())
+    except CursorFormatError:
+        return None
+    return QImage(rgba, width, height, width * 4, QImage.Format.Format_RGBA8888).copy(), xhot, yhot, 0
 
 
 def _bgra_row(row: bytes, width: int, bpp: int, palette: bytes) -> bytearray | None:
@@ -211,17 +229,16 @@ def _parse_ani_blob(data: bytes, preferred_size: int) -> list[CursorFrame]:
     icons: list[bytes] = []
     rates: list[int] = []
     sequence: list[int] = []
-    frame_count = 0
-    default_rate = 6
+    default_rate = 0
 
     # Recursive iterator keeps exact payload offsets for nested LIST frames.
     def walk_exact(start: int, end: int) -> None:
-        nonlocal frame_count, default_rate, rates, sequence
+        nonlocal default_rate, rates, sequence
         position = start
         while position + 8 <= end:
             chunk_id = data[position:position + 4]
-            size = _u32(data, position + 4)
             payload_start = position + 8
+            size = _chunk_size(data, position, end)
             payload_end = payload_start + size
             if payload_end > end:
                 return
@@ -231,9 +248,7 @@ def _parse_ani_blob(data: bytes, preferred_size: int) -> list[CursorFrame]:
             elif chunk_id == b"icon":
                 icons.append(payload)
             elif chunk_id == b"anih" and len(payload) >= 36:
-                fields = struct.unpack_from("<9I", payload, 0)
-                frame_count = fields[1]
-                default_rate = fields[7] or 6
+                default_rate = _u32(payload, 28)
             elif chunk_id == b"rate" and len(payload) >= 4:
                 rates = list(struct.unpack_from(f"<{len(payload) // 4}I", payload, 0))
             elif chunk_id == b"seq " and len(payload) >= 4:
@@ -246,9 +261,8 @@ def _parse_ani_blob(data: bytes, preferred_size: int) -> list[CursorFrame]:
     decoded = [_best_frame(icon, preferred_size) for icon in icons]
     if not any(frame is not None for frame in decoded):
         return []
-    order = sequence or list(range(len(decoded)))
-    if frame_count > 0:
-        order = order[:frame_count]
+    # As many steps as the converter takes: a small file can announce millions.
+    order = (sequence or list(range(len(decoded))))[:1024]
     frames: list[CursorFrame] = []
     for index, icon_index in enumerate(order):
         if not 0 <= icon_index < len(decoded):
@@ -257,10 +271,20 @@ def _parse_ani_blob(data: bytes, preferred_size: int) -> list[CursorFrame]:
         if frame is None:
             continue
         image, xhot, yhot, _delay = frame
-        rate = rates[index] if index < len(rates) else default_rate
-        delay = max(1, round(rate * 1000 / 60))
+        rate = (rates[index] if index < len(rates) else default_rate) or 4
+        delay = max(16, round(rate * 1000 / 60))
         frames.append((image, xhot, yhot, delay))
     return frames
+
+
+def _chunk_size(data: bytes, position: int, end: int) -> int:
+    """Size of the RIFF chunk at ``position``, which has to end before ``end``.
+
+    Tools miscount the size of containers, so those are cut to what is there:
+    the chunks inside are checked by themselves.
+    """
+    size = _u32(data, position + 4)
+    return min(size, end - position - 8) if data[position:position + 4] == b"LIST" else size
 
 
 def validate_windows_cursor_bytes(data: bytes) -> bool:
@@ -268,15 +292,16 @@ def validate_windows_cursor_bytes(data: bytes) -> bool:
     if len(data) > MAX_CURSOR_FILE_SIZE:
         return False
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"ACON":
-        riff_end = 8 + _u32(data, 4)
-        if riff_end > len(data) or riff_end < 12:
+        # Many tools write the size of the whole file here, 8 bytes too many.
+        riff_end = min(8 + _u32(data, 4), len(data))
+        if riff_end < 12:
             return False
 
         def valid_chunks(start: int, end: int) -> tuple[bool, int]:
             position = start
             icons = 0
             while position + 8 <= end:
-                size = _u32(data, position + 4)
+                size = _chunk_size(data, position, end)
                 payload_start = position + 8
                 payload_end = payload_start + size
                 if payload_end > end:
@@ -292,7 +317,7 @@ def validate_windows_cursor_bytes(data: bytes) -> bool:
                         return False, icons
                     icons += nested
                 position = payload_end + (size & 1)
-            return position == end, icons
+            return position in (end, end + 1), icons  # The last padding byte may be missing.
 
         valid, icon_count = valid_chunks(12, riff_end)
         return valid and icon_count > 0
@@ -326,7 +351,9 @@ def parse_windows_cursor(filepath: Path, preferred_size: int = 24) -> list[Curso
         data = filepath.read_bytes()
     except OSError:
         return []
-    if filepath.suffix.lower() == ".ani" or (len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"ACON"):
+    # By content: a remapped cursor keeps its role's file name, so an animated
+    # image can sit in a .cur file and a static one in a .ani file.
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"ACON":
         return _parse_ani_blob(data, preferred_size)
     frame = _best_frame(data, preferred_size)
     return [] if frame is None else [frame]

@@ -43,7 +43,8 @@ class BackupRestoreUiTests(unittest.TestCase):
         self.messages: list[tuple[str, str]] = []
         settings = default_settings()
         settings.update(
-            language="en", hotkey="", size=32, shuffle_triggers=[], blz_guide_seen=True
+            language="en", hotkey="", size=32, shuffle_triggers=["startup"], blz_guide_seen=True,
+            startup_delay_seconds=0, random_included=[], random_included_initialized=True,
         )
 
         def scan(*_args, **_kwargs):
@@ -122,8 +123,11 @@ class BackupRestoreUiTests(unittest.TestCase):
         shutil.rmtree(self.icons / "Demo")
         self.messages.clear()
 
-        window.restore_backup_archive()
-        self._finish_background_work()
+        with patch.object(window, "randomize") as shuffle:
+            window.restore_backup_archive()
+            self._finish_background_work()
+            QTest.qWait(20)
+            shuffle.assert_not_called()
 
         self.assertNotIn("critical", [kind for kind, _ in self.messages], self.messages)
         self.assertTrue((self.icons / "Demo" / "index.theme").is_file())

@@ -20,6 +20,12 @@ from pathlib import Path
 FORCED_QPA_MARKER = "CURSOR_SHUFFLE_FORCED_QPA"
 
 
+def user_dir(variable: str, default: Path) -> Path:
+    """A folder set by an environment variable; empty and relative values do not count (XDG)."""
+    value = os.environ.get(variable, "")
+    return Path(value) if os.path.isabs(value) else default
+
+
 def restore_host_environment(env: MutableMapping[str, str]) -> None:
     """Strip bundle-only variables from ``env``; a no-op outside a frozen build."""
     if sys.platform == "win32" or not getattr(sys, "frozen", False):

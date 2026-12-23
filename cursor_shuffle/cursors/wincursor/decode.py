@@ -3,8 +3,6 @@ import io
 import struct
 from dataclasses import replace
 
-from PIL import Image, UnidentifiedImageError
-
 from .models import AnimFrame, ConvertOptions, CursorBitmap, CursorFormatError, DecodedCursor
 
 _MAX_DIM = 512
@@ -35,12 +33,12 @@ def decode_dib(data: bytes, options: ConvertOptions) -> tuple[bytes, int, int]:
         raise CursorFormatError('Invalid DIB header')
     h = abs(stored_h) // 2
     _dimensions(w, h)
-    if bpp not in (1, 4, 8, 24, 32):
+    if bpp not in (1, 4, 8, 16, 24, 32):
         raise CursorFormatError(f'Unsupported DIB depth: {bpp}')
-    if compression not in (0, 3) or (compression == 3 and bpp not in (24, 32)):
+    if compression not in (0, 3) or (compression == 3 and bpp not in (16, 24, 32)):
         raise CursorFormatError(f'Unsupported DIB compression: {compression}')
     pos = size
-    masks = (0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000)
+    masks = (0x7c00, 0x03e0, 0x001f, 0) if bpp == 16 else (0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000)
     if compression == 3:
         if size == 40:
             if len(data) < pos + 12:
@@ -95,6 +93,10 @@ def decode_dib(data: bytes, options: ConvertOptions) -> tuple[bytes, int, int]:
                 else:
                     b, g, r = pixel
                 a = 0
+            elif bpp == 16:
+                value = struct.unpack_from('<H', data, p + x * 2)[0]
+                r, g, b = (_channel(value, mask) for mask in masks[:3])
+                a = 0
             else:
                 value = struct.unpack_from('<I', data, p + x * 4)[0]
                 r, g, b, a = (_channel(value, mask) for mask in masks)
@@ -103,6 +105,7 @@ def decode_dib(data: bytes, options: ConvertOptions) -> tuple[bytes, int, int]:
     result = bytearray()
     for r, g, b, a, bit in pixels:
         if bpp == 32:
+            # The AND mask only counts where the image has no alpha of its own.
             a = a if has_alpha else (0 if bit else 255)
         elif not bit:
             a = 255
@@ -117,6 +120,41 @@ def decode_dib(data: bytes, options: ConvertOptions) -> tuple[bytes, int, int]:
             raise ValueError('Invalid XOR policy')
         result.extend((r, g, b, a))
     return bytes(result), w, h
+
+
+def _decode_png(payload: bytes) -> tuple[bytes, int, int]:
+    """Decode a PNG-backed cursor image to straight-alpha RGBA.
+
+    The app only needs Qt to run, so importing must also work where Pillow is
+    not installed (an older ``.venv``, a system Python): Qt decodes there.
+    """
+    try:
+        from PIL import Image, UnidentifiedImageError
+    except ImportError:
+        return _decode_png_with_qt(payload)
+    try:
+        with Image.open(io.BytesIO(payload)) as im:
+            if im.format != 'PNG':
+                raise CursorFormatError('Invalid PNG')
+            w, h = im.size
+            _dimensions(w, h)
+            return im.convert('RGBA').tobytes(), w, h
+    except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
+        raise CursorFormatError('Invalid PNG cursor image') from exc
+
+
+def _decode_png_with_qt(payload: bytes) -> tuple[bytes, int, int]:
+    from PySide6.QtGui import QImage
+
+    # Qt decodes everything at once, so check the declared size before it does.
+    if len(payload) < 24 or payload[12:16] != b'IHDR':
+        raise CursorFormatError('Invalid PNG cursor image')
+    _dimensions(*struct.unpack_from('>II', payload, 16))
+    image = QImage.fromData(payload, 'PNG')
+    if image.isNull():
+        raise CursorFormatError('Invalid PNG cursor image')
+    image = image.convertToFormat(QImage.Format.Format_RGBA8888)
+    return bytes(image.constBits()), image.width(), image.height()
 
 
 def decode_cur(data: bytes, options: ConvertOptions | None = None, *, allow_ico=False) -> DecodedCursor:
@@ -134,15 +172,7 @@ def decode_cur(data: bytes, options: ConvertOptions | None = None, *, allow_ico=
             raise CursorFormatError('Cursor image extends beyond input')
         payload = data[offset:offset + length]
         if payload.startswith(_PNG):
-            try:
-                with Image.open(io.BytesIO(payload)) as im:
-                    if im.format != 'PNG':
-                        raise CursorFormatError('Invalid PNG')
-                    w, h = im.size
-                    _dimensions(w, h)
-                    rgba = im.convert('RGBA').tobytes()
-            except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError) as exc:
-                raise CursorFormatError('Invalid PNG cursor image') from exc
+            rgba, w, h = _decode_png(payload)
             depth = 32
         else:
             rgba, w, h = decode_dib(payload, options)
@@ -164,11 +194,12 @@ def _chunks(data, start, end):
             raise CursorFormatError('Truncated RIFF chunk header')
         name, size = struct.unpack_from('<4sI', data, start)
         begin = start + 8
-        next_pos = begin + size + (size & 1)
-        if next_pos > end:
+        # Tools miscount the size of containers.  What they hold is checked by itself.
+        size = min(size, end - begin) if name == b'LIST' else size
+        if begin + size > end:
             raise CursorFormatError('Truncated RIFF chunk')
         yield name, data[begin:begin+size]
-        start = next_pos
+        start = begin + size + (size & 1)
 
 
 def decode_ani(data: bytes, options: ConvertOptions | None = None) -> DecodedCursor:
@@ -178,12 +209,13 @@ def decode_ani(data: bytes, options: ConvertOptions | None = None) -> DecodedCur
     if len(data) < 12 or len(data) > _MAX_FILE:
         raise CursorFormatError('Invalid animation file size')
     magic, size, form = struct.unpack_from('<4sI4s', data)
-    if magic != b'RIFF' or form != b'ACON' or size < 4 or 8 + size > len(data):
+    if magic != b'RIFF' or form != b'ACON' or size < 4:
         raise CursorFormatError('Invalid RIFF ACON header')
     header = None
-    raw, sequence, rates = [], None, []
+    raw, sequence, rates = [], [], []
     decoded_bytes = 0
-    for name, payload in _chunks(data, 12, 8 + size):
+    # Many tools write the size of the whole file here, 8 bytes too many.
+    for name, payload in _chunks(data, 12, min(8 + size, len(data))):
         if name == b'anih':
             if len(payload) < 36:
                 raise CursorFormatError('Truncated animation header')
@@ -208,11 +240,8 @@ def decode_ani(data: bytes, options: ConvertOptions | None = None) -> DecodedCur
                     raw.append(frame)
     if header is None or not raw or not (header[8] & 1):
         raise CursorFormatError('Animation is missing icon frames or header')
-    if (header[8] & 2) and sequence is None:
-        raise CursorFormatError('Animation sequence is missing')
-    order = sequence if sequence is not None else list(range(len(raw)))
-    if not order or len(order) > _MAX_FRAMES:
-        raise CursorFormatError('Invalid number of animation steps')
+    # The header may announce a sequence the file does not have: play the images in order.
+    order = sequence or list(range(len(raw)))
     frames = []
     total = 0
     for step, index in enumerate(order):

@@ -133,7 +133,7 @@ When modifying platform integration, cursor parsing, archive handling, backup/re
 - Preserve Linux and Windows compatibility; guard platform-specific APIs appropriately.
 - Use the existing backend/factory abstractions instead of spreading platform checks through the UI.
 - Keep PySide6 imports lazy in CLI and bootstrap paths so non-GUI commands remain usable. `QtWidgets`/`QtGui` may only be imported inside functions, and settings/IPC commands must go through `cursor_shuffle/core/ipc.py`.
-- Every `PlatformBackend` protocol method must be implemented by both backends with a compatible signature; `tests/test_backend_contract.py` enforces this.
+- Every `PlatformBackend` protocol method must be implemented by both backends with a compatible signature; `tests/integration/test_backend_contract.py` enforces this.
 - Never register an OS-wide shortcut or overwrite a shared desktop config entry (GNOME `custom-keybindings`, `settings.ini`, `kdeglobals`) unless the operation can be performed safely and reversibly. A failed read is an error, never an empty list.
 - Write shared config files atomically (temp file + `os.replace`), never with an in-place truncating write.
 - Validate filesystem and archive paths, prevent path traversal, and enforce the `MAX_ARCHIVE_*`/`MAX_BACKUP_*` limits on anything that expands an archive.
@@ -176,7 +176,7 @@ The version has one source of truth: `_FALLBACK_VERSION` in `cursor_shuffle/__in
 `build-windows.ps1` reads it when `-Version` is omitted, and `installer.nsi`
 refuses to build without an explicit `VERSION`/`VI_VERSION`. Release workflows
 inject `_RELEASE_VERSION`; never add another hard-coded version number.
-`tests/test_core_logic.py::test_version_is_synchronized` fails if they diverge.
+`tests/unit/test_core_logic.py` (`test_version_is_synchronized`) fails if they diverge.
 
 When changing the application name, version, desktop integration, or runtime resources, verify `pyproject.toml`, `data/`, and everything under `packaging/` remain synchronized.
 
