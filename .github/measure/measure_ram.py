@@ -1,17 +1,22 @@
 """Temporary: memory of the packaged app before and after the tray agent (CI only).
 
-usage: measure_ram.py before=<app> after=<app>
+usage: measure_ram.py setup before=<app> after=<app>
+       measure_ram.py run <before|after> <login|window|change>
+       measure_ram.py report
+       measure_ram.py annotate <file>
 
 Both builds run against the same isolated settings and theme library.  A
 "reading" is the sum over every process that belongs to the build: resident set
 (working set on Windows), private memory (private working set on Windows) and,
-on Linux, the proportional share.  Results are printed as workflow annotations,
-which can be read through the API without the job log.
+on Linux, the proportional share.  Every command runs under a watchdog that
+reports where it is stuck instead of hanging the job.  Results are printed as
+workflow annotations, which can be read through the API without the job log.
 """
 
 from __future__ import annotations
 
 import ctypes
+import faulthandler
 import json
 import os
 import platform
@@ -20,6 +25,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -30,17 +36,33 @@ except ImportError:  # "annotate" must work when installing it is what failed
     psutil = None
 
 ROOT = Path(__file__).resolve().parents[2]
+WORK = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()).resolve() / "measure"
 WINDOWS = sys.platform == "win32"
 REPEATS = 3
 BACKGROUND_SECONDS = 60  # one timer change happens half way through
 WINDOW_SECONDS = 20
 CLOSED_SECONDS = 20  # the same change happens half way through this
+CHANGE_LIMIT = 60
+STEP_LIMITS = {"setup": 240, "login": 390, "window": 330, "change": 240, "report": 60}
 THEMES = 15
 MB = 1024 * 1024
 ROLES = ("Arrow", "Help", "AppStarting", "Wait", "Crosshair", "IBeam", "NWPen", "No", "SizeNS",
          "SizeWE", "SizeNWSE", "SizeNESW", "SizeAll", "UpArrow", "Hand")
 ANIMATED = {"AppStarting", "Wait"}
-LOGS: list[Path] = []
+PREFIXES: list[str] = []
+
+
+def logs() -> list[Path]:
+    return [WORK / "progress.log", WORK / "app.log", *WORK.glob("**/cursor-shuffle/agent.log"),
+            WORK / "watcher.log"]
+
+
+def note(text: str) -> None:
+    line = f"{time.strftime('%H:%M:%S')} {text}"
+    print(line, flush=True)
+    if WORK.is_dir():
+        with (WORK / "progress.log").open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
 
 
 def annotate(level: str, title: str, text: str) -> None:
@@ -52,6 +74,47 @@ def tail(path: Path, lines: int = 40) -> str:
     if not path.is_file():
         return f"({path.name}: none)"
     return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
+
+
+def command_output(args: list[str], limit: int = 30) -> str:
+    target = WORK / "command.txt"
+    try:
+        with target.open("w") as handle:  # a file, so nothing can keep a pipe open
+            subprocess.run(args, stdin=subprocess.DEVNULL, stdout=handle, stderr=handle, timeout=limit)
+    except (OSError, subprocess.SubprocessError) as error:
+        return f"({args[0]}: {error})"
+    return target.read_text(errors="replace")
+
+
+def diagnose() -> str:
+    """Where this script and the app's processes are right now."""
+    with (WORK / "trace.txt").open("w") as handle:
+        faulthandler.dump_traceback(file=handle, all_threads=True)
+    parts = ["----- measure script", (WORK / "trace.txt").read_text()]
+    parts += [f"----- {path.name}\n{tail(path, 30)}" for path in logs()]
+    if not WINDOWS:
+        listing = command_output(["ps", "--ppid", "2", "-p", "2", "--deselect", "-o",
+                                  "pid,ppid,stat,wchan:24,etime,args", "--forest"])
+        parts += ["----- processes", listing[-9000:]]
+        for process in app_processes(PREFIXES)[:4]:
+            dump = command_output(["sudo", "-n", str(Path(sys.executable).with_name("py-spy")),
+                                   "dump", "--pid", str(process.pid)])
+            parts += [f"----- py-spy {process.pid}", dump[-2500:]]
+    return "\n".join(parts)
+
+
+def watchdog(seconds: int, what: str) -> threading.Timer:
+    def expire() -> None:
+        try:
+            annotate("error", f"stuck in {what}", diagnose())
+        finally:
+            sys.stdout.flush()
+            os._exit(3)
+
+    timer = threading.Timer(seconds, expire)
+    timer.daemon = True
+    timer.start()
+    return timer
 
 
 # --- a theme library, the same on both systems --------------------------------
@@ -123,6 +186,7 @@ WATCHER_XML = """<node>
 
 
 def tray_watcher() -> None:
+    """A tray host that reads each item and its menu, as a panel does."""
     from jeepney import DBusAddress, HeaderFields, MessageType, new_method_call, new_method_return
     from jeepney.bus_messages import message_bus
     from jeepney.io.blocking import open_dbus_connection
@@ -156,7 +220,7 @@ def tray_watcher() -> None:
         if member == "Introspect":
             answer = new_method_return(message, "s", (WATCHER_XML,))
         elif member == "Get":
-            answer = new_method_return(message, "v", (values[message.body[1]],))
+            answer = new_method_return(message, "v", (values.get(message.body[1], ("s", "")),))
         elif member == "GetAll":
             answer = new_method_return(message, "a{sv}", (values,))
         else:
@@ -178,7 +242,7 @@ def belongs(exe: str, prefixes: list[str]) -> bool:
     return any(os.path.normcase(exe).startswith(os.path.normcase(p)) for p in prefixes)
 
 
-def app_processes(prefixes: list[str]) -> list[psutil.Process]:
+def app_processes(prefixes: list[str]) -> list:
     found = []
     for process in psutil.process_iter():
         try:
@@ -187,6 +251,16 @@ def app_processes(prefixes: list[str]) -> list[psutil.Process]:
         except (psutil.Error, OSError):
             continue
     return found
+
+
+def names_of(processes: list) -> list[str]:
+    names = []
+    for process in processes:
+        try:
+            names.append(f"{process.pid}:{process.name()}")
+        except psutil.Error:
+            continue
+    return names
 
 
 def reading(prefixes: list[str]) -> dict:
@@ -266,10 +340,8 @@ def close_windows(pids: set[int]) -> int:
 
 # --- scenarios ------------------------------------------------------------------
 class Bench:
-    def __init__(self, app: str, env: dict, config: Path, ids: list[str], extra: list[str], log):
-        self.app, self.env, self.config, self.ids, self.log = str(Path(app).resolve()), env, config, ids, log
-        # Windows: the install folder.  Linux: the AppImage, its mount, the copied agent.
-        self.prefixes = [str(Path(self.app).parent) + os.sep] if WINDOWS else [self.app, *extra]
+    def __init__(self, app: str, env: dict, config: Path, ids: list[str], log):
+        self.app, self.env, self.config, self.ids, self.log = app, env, config, ids, log
 
     def settings(self) -> dict:
         return json.loads((self.config / "settings.json").read_text(encoding="utf-8"))
@@ -285,26 +357,35 @@ class Bench:
         return now
 
     def launch(self, *args: str) -> subprocess.Popen:
+        note(f"launch {' '.join(args) or '(window)'}")
         options = {"env": self.env, "stdin": subprocess.DEVNULL, "stdout": self.log, "stderr": self.log}
         if not WINDOWS:
             options["start_new_session"] = True
         return subprocess.Popen([self.app, *args], **options)
 
     def quit(self) -> None:
-        self.launch("--quit").wait(90)
+        code = self.launch("--quit").wait(90)
+        note(f"--quit exit {code}")
         deadline = time.monotonic() + 30
-        while left := app_processes(self.prefixes):
+        while left := app_processes(PREFIXES):
+            if time.monotonic() > deadline + 30:
+                raise RuntimeError(f"cannot kill {names_of(left)}")
             if time.monotonic() > deadline:
-                print("did not quit:", [p.name() for p in left], file=self.log, flush=True)
+                note(f"did not quit: {names_of(left)}")
                 for process in left:
-                    process.kill()
+                    try:
+                        process.kill()
+                    except psutil.Error:
+                        pass
             time.sleep(0.5)
+        note("all gone")
 
     def background(self) -> dict:
         started = self.reset()
         self.launch("--background")
         time.sleep(BACKGROUND_SECONDS)
-        result = reading(self.prefixes)
+        note(f"running: {names_of(app_processes(PREFIXES))}")
+        result = reading(PREFIXES)
         result["changed"] = self.settings()["last_random_at"] > started
         self.quit()
         return result
@@ -314,10 +395,13 @@ class Bench:
         started = self.reset()
         self.launch()
         time.sleep(WINDOW_SECONDS)
-        opened = reading(self.prefixes)
-        asked = close_windows({process.pid for process in app_processes(self.prefixes)})
+        note(f"window open: {names_of(app_processes(PREFIXES))}")
+        opened = reading(PREFIXES)
+        asked = close_windows({process.pid for process in app_processes(PREFIXES)})
+        note(f"asked {asked} window(s) to close")
         time.sleep(CLOSED_SECONDS)
-        closed = reading(self.prefixes)
+        note(f"window closed: {names_of(app_processes(PREFIXES))}")
+        closed = reading(PREFIXES)
         closed["windows_closed"] = asked
         closed["changed"] = self.settings()["last_random_at"] > started
         self.quit()
@@ -331,6 +415,10 @@ class Bench:
         root = psutil.Process(process.pid)
         peak = 0
         while process.poll() is None:
+            if time.monotonic() - started > CHANGE_LIMIT:
+                annotate("error", "change did not finish", diagnose())
+                process.kill()
+                raise RuntimeError("--shuffle-force did not finish")
             total = 0
             try:
                 for member in [root, *root.children(recursive=True)]:
@@ -340,110 +428,147 @@ class Bench:
             peak = max(peak, total)
             time.sleep(0.002)
         seconds = time.monotonic() - started
+        note(f"changed in {seconds:.2f} s, exit {process.returncode}")
         if WINDOWS:
             peak = peak_working_set(process)
-        return {"peak": peak / MB, "seconds": seconds, "code": process.returncode,
-                "changed": self.settings()["last_random_at"] > before + 1}
+        result = {"peak": peak / MB, "seconds": seconds, "code": process.returncode,
+                  "changed": self.settings()["last_random_at"] > before + 1}
+        if not WINDOWS:
+            time.sleep(1)  # the image is unmounted just after the app has gone
+            if left := app_processes(PREFIXES):
+                note(f"left behind: {names_of(left)}")
+                result["left"] = len(left)
+                self.quit()
+        return result
 
 
 def median(runs: list[dict], key: str) -> float:
     return statistics.median(run[key] for run in runs)
 
 
-def main() -> None:
-    builds = dict(argument.split("=", 1) for argument in sys.argv[1:])
-    work = Path(tempfile.mkdtemp(prefix="measure-")).resolve()
-    env = dict(os.environ)
-    env.pop("APPIMAGE_EXTRACT_AND_RUN", None)
-    watcher = None
+# --- the commands -----------------------------------------------------------------
+def setup(arguments: list[str]) -> None:
+    builds = {label: str(Path(app).resolve()) for label, app in (a.split("=", 1) for a in arguments)}
+    WORK.mkdir(parents=True)
+    env: dict[str, str] = {}
     extra: list[str] = []
     if WINDOWS:
         for name, folder in (("APPDATA", "roaming"), ("LOCALAPPDATA", "local")):
-            env[name] = str(work / folder)
-            (work / folder).mkdir()
+            env[name] = str(WORK / folder)
+            (WORK / folder).mkdir()
     else:
         for name, folder in (("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"),
                              ("XDG_CACHE_HOME", "cache"), ("XDG_RUNTIME_DIR", "run")):
-            env[name] = str(work / folder)
-            (work / folder).mkdir(mode=0o700)
+            env[name] = str(WORK / folder)
+            (WORK / folder).mkdir(mode=0o700)
         env.update(XDG_CURRENT_DESKTOP="KDE", XDG_SESSION_TYPE="x11")
-        extra = ["/tmp/.mount_", str(work / "data" / "cursor-shuffle") + os.sep]
-        watcher_log = work / "watcher.log"
-        watcher = subprocess.Popen([sys.executable, __file__, "watcher"], env=env,
-                                   stdout=watcher_log.open("w"), stderr=subprocess.STDOUT)
+        extra = ["/tmp/.mount_", str(WORK / "data" / "cursor-shuffle") + os.sep]
+        watcher_log = WORK / "watcher.log"
+        note("starting the tray")
+        watcher = subprocess.Popen(
+            [sys.executable, __file__, "watcher"], env={**os.environ, **env}, stdin=subprocess.DEVNULL,
+            stdout=watcher_log.open("w"), stderr=subprocess.STDOUT, start_new_session=True)
         deadline = time.monotonic() + 20
         while "ready" not in watcher_log.read_text():
             assert watcher.poll() is None and time.monotonic() < deadline, watcher_log.read_text()
             time.sleep(0.1)
 
-    made = subprocess.run(
-        [sys.executable, __file__, "library", str(work / "packs")],
-        env={**env, "PYTHONPATH": str(ROOT), "QT_QPA_PLATFORM": "offscreen"},
-        capture_output=True, text=True, timeout=600,
-    )
-    print(made.stdout, made.stderr, sep="\n")
+    note("making the theme library")
+    out, err = WORK / "library.json", WORK / "library.log"
+    with out.open("w") as stdout, err.open("w") as stderr:
+        made = subprocess.run(
+            [sys.executable, __file__, "library", str(WORK / "packs")],
+            env={**os.environ, **env, "PYTHONPATH": str(ROOT), "QT_QPA_PLATFORM": "offscreen"},
+            stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, timeout=180)
+    print(out.read_text(), err.read_text(), sep="\n")
     made.check_returncode()
-    library = json.loads(made.stdout.strip().splitlines()[-1])
-    config = Path(library["config"])
-    config.mkdir(parents=True, exist_ok=True)
+    library = json.loads(out.read_text().strip().splitlines()[-1])
     assert len(library["ids"]) == THEMES, library
+    Path(library["config"]).mkdir(parents=True, exist_ok=True)
+    (WORK / "state.json").write_text(json.dumps(
+        {**library, "builds": builds, "env": env, "extra": extra}), encoding="utf-8")
+    note("ready")
 
-    keys = ("login", "open", "closed", "change")
-    results: dict = {label: {key: [] for key in keys} for label in builds}
-    log_path = work / "app.log"
-    LOGS.extend([log_path, config / "agent.log", work / "watcher.log"])
-    with log_path.open("w") as log:
+
+def load_state() -> dict:
+    return json.loads((WORK / "state.json").read_text(encoding="utf-8"))
+
+
+def run(label: str, scenario: str) -> None:
+    state = load_state()
+    app = state["builds"][label]
+    # Windows: the install folder.  Linux: the AppImage, its mount, the copied agent.
+    PREFIXES[:] = [str(Path(app).parent) + os.sep] if WINDOWS else [app, *state["extra"]]
+    env = {**os.environ, **state["env"]}
+    env.pop("APPIMAGE_EXTRACT_AND_RUN", None)
+    note(f"== {label} {scenario}; already running: {names_of(app_processes(PREFIXES))}")
+    results: dict[str, list] = {}
+    with (WORK / "app.log").open("a") as log:
+        bench = Bench(app, env, Path(state["config"]), state["ids"], log)
         for repeat in range(REPEATS):
-            for label, app in builds.items():
-                bench = Bench(app, env, config, library["ids"], extra, log)
-                for scenario in ("background", "window", "change"):
-                    if scenario == "background":
-                        found = {"login": bench.background()}
-                    elif scenario == "window":
-                        found = dict(zip(("open", "closed"), bench.window()))
-                    else:
-                        found = {"change": bench.change()}
-                    for key, result in found.items():
-                        results[label][key].append(result)
-                        print(repeat, label, key, json.dumps(result), flush=True)
+            if scenario == "login":
+                found = {"login": bench.background()}
+            elif scenario == "window":
+                found = dict(zip(("open", "closed"), bench.window()))
+            else:
+                found = {"change": bench.change()}
+            for key, result in found.items():
+                results.setdefault(key, []).append(result)
+                print(repeat, label, key, json.dumps(result), flush=True)
+            (WORK / f"results-{label}-{scenario}.json").write_text(json.dumps(results), encoding="utf-8")
+    annotate("notice", f"{label} {scenario}", json.dumps(results, separators=(",", ":")))
 
-    if watcher:
-        watcher.kill()
 
+def report() -> None:
+    state = load_state()
     system = f"{platform.system()} {platform.release()} ({platform.version()})"
-    lines = [f"RAM, {system}, {library['all']} themes, median of {REPEATS}",
+    lines = [f"RAM, {system}, {state['all']} themes, median of {REPEATS}",
              "build | scenario | resident MB | private MB | PSS MB | processes"]
     titles = {"login": "started at login", "open": "window open", "closed": "window closed to tray"}
-    for label, scenarios in results.items():
+    for label in state["builds"]:
+        found: dict[str, list] = {}
+        for path in sorted(WORK.glob(f"results-{label}-*.json")):
+            found.update(json.loads(path.read_text(encoding="utf-8")))
         for key, title in titles.items():
-            runs = scenarios[key]
-            names = sorted({", ".join(run["processes"]) for run in runs})
-            lines.append(f"{label} | {title} | {median(runs, 'rss'):.2f} | {median(runs, 'private'):.2f} "
-                         f"| {median(runs, 'pss'):.2f} | {' / '.join(names)}")
-        runs = scenarios["change"]
-        lines.append(f"{label} | one change (peak) | {median(runs, 'peak'):.1f} | | | "
-                     f"{median(runs, 'seconds'):.2f} s, exit {sorted({r['code'] for r in runs})}")
-    for label, scenarios in results.items():
+            if runs := found.get(key):
+                names = sorted({", ".join(item["processes"]) for item in runs})
+                lines.append(f"{label} | {title} | {median(runs, 'rss'):.2f} | {median(runs, 'private'):.2f} "
+                             f"| {median(runs, 'pss'):.2f} | {' / '.join(names)}  (n={len(runs)})")
+        if runs := found.get("change"):
+            lines.append(f"{label} | one change (peak) | {median(runs, 'peak'):.1f} | | | "
+                         f"{median(runs, 'seconds'):.2f} s, exit {sorted({r['code'] for r in runs})}")
         lines.append(f"{label}: changes happened "
-                     f"{[r['changed'] for k in ('login', 'closed', 'change') for r in scenarios[k]]}, "
-                     f"windows closed {[r['windows_closed'] for r in scenarios['closed']]}")
+                     f"{[r['changed'] for k in ('login', 'closed', 'change') for r in found.get(k, [])]}, "
+                     f"windows closed {[r['windows_closed'] for r in found.get('closed', [])]}")
     annotate("notice", "RAM table", "\n".join(lines))
-    annotate("notice", "RAM readings", json.dumps(results, separators=(",", ":")))
-    annotate("notice", "logs", "\n".join(f"----- {path.name}\n{tail(path, 25)}" for path in LOGS))
+    annotate("notice", "logs", "\n".join(f"----- {path.name}\n{tail(path, 30)}" for path in logs()))
+
+
+def main(argv: list[str]) -> None:
+    command = argv[0]
+    if command == "library":
+        make_library(Path(argv[1]))
+    elif command == "watcher":
+        tray_watcher()
+    elif command == "annotate":
+        annotate("error", "step failed", tail(Path(argv[1]), 80))
+    else:
+        what = " ".join(argv[1:]) if command == "run" else command
+        guard = watchdog(STEP_LIMITS[argv[2] if command == "run" else command], what)
+        try:
+            if command == "setup":
+                setup(argv[1:])
+            elif command == "run":
+                run(argv[1], argv[2])
+            else:
+                report()
+        except BaseException:
+            annotate("error", f"{command} failed", traceback.format_exc()[-4000:] + "\n" + diagnose())
+            raise
+        finally:
+            guard.cancel()
 
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    if sys.argv[1] == "library":
-        make_library(Path(sys.argv[2]))
-    elif sys.argv[1] == "watcher":
-        tray_watcher()
-    elif sys.argv[1] == "annotate":
-        annotate("error", "step failed", tail(Path(sys.argv[2]), 80))
-    else:
-        try:
-            main()
-        except BaseException:
-            annotate("error", "measure failed", traceback.format_exc()[-4000:] + "\n"
-                     + "\n".join(f"----- {path.name}\n{tail(path)}" for path in LOGS))
-            raise
+    main(sys.argv[1:])

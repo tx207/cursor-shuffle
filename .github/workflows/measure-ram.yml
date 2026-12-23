@@ -9,12 +9,8 @@ permissions:
 
 jobs:
   measure:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    runs-on: ubuntu-24.04  # Windows was measured by run 51223227358
+    timeout-minutes: 30
     env:
       BASE: ccd1b20d423f07f9d028298282c1b32a9e406e4f
     steps:
@@ -30,7 +26,7 @@ jobs:
           rustup toolchain install 1.88.0 --profile minimal
           rustup default 1.88.0
       - name: Install system packages
-        if: runner.os == 'Linux'
+        timeout-minutes: 5
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -38,15 +34,18 @@ jobs:
             libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libgtk-3-0 libglib2.0-0t64 libsm6 \
             libxext6 libxrender1 libfontconfig1 xvfb dbus fuse3
       - name: Install Python packages
+        timeout-minutes: 5
         shell: bash
         run: |
           set -o pipefail
           python -m venv .venv
           py=.venv/bin/python
           if [ "$RUNNER_OS" = Windows ]; then py=.venv/Scripts/python.exe; fi
-          "$py" -m pip install -r requirements.txt pyinstaller setuptools pillow psutil jeepney python-xlib 2>&1 | tee build.log
+          "$py" -m pip install -r requirements.txt pyinstaller setuptools pillow psutil jeepney python-xlib py-spy 2>&1 | tee build.log
 
       - name: Build the app before and after the change
+        id: build
+        timeout-minutes: 8
         shell: bash
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
@@ -81,23 +80,54 @@ jobs:
             fi
           } 2>&1 | tee build.log
 
-      - name: Measure
-        shell: bash
-        env:
-          PYTHONIOENCODING: utf-8
+      - name: Start an X server, a session bus and a tray
+        timeout-minutes: 5
         run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            .venv/Scripts/python.exe .github/measure/measure_ram.py \
-              before=../before/dist/cursor-shuffle/cursor-shuffle.exe \
-              after=dist/cursor-shuffle/cursor-shuffle.exe
-          else
-            before=$(echo "$PWD"/../builds/before/*.AppImage)
-            after=$(echo "$PWD"/../builds/after/*.AppImage)
-            xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session -- \
-              .venv/bin/python .github/measure/measure_ram.py "before=$before" "after=$after"
-          fi
+          Xvfb :99 -screen 0 1920x1080x24 -ac -nolisten tcp >"$RUNNER_TEMP/xvfb.log" 2>&1 &
+          for _ in $(seq 50); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.2; done
+          address=$(dbus-daemon --session --fork --print-address)
+          export DISPLAY=:99 DBUS_SESSION_BUS_ADDRESS="$address"
+          echo "DISPLAY=$DISPLAY" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=$address" >> "$GITHUB_ENV"
+          before=$(echo "$PWD"/../builds/before/*.AppImage)
+          after=$(echo "$PWD"/../builds/after/*.AppImage)
+          .venv/bin/python .github/measure/measure_ram.py setup "before=$before" "after=$after"
 
-      - name: Report a failed step
-        if: failure() && hashFiles('build.log') != ''
-        shell: bash
+      - name: "before: one change"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: .venv/bin/python .github/measure/measure_ram.py run before change
+
+      - name: "before: started at login"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: .venv/bin/python .github/measure/measure_ram.py run before login
+
+      - name: "before: window open, then closed"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: .venv/bin/python .github/measure/measure_ram.py run before window
+
+      - name: "after: one change"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: .venv/bin/python .github/measure/measure_ram.py run after change
+
+      - name: "after: started at login"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: .venv/bin/python .github/measure/measure_ram.py run after login
+
+      - name: "after: window open, then closed"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: .venv/bin/python .github/measure/measure_ram.py run after window
+
+      - name: Report
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        run: .venv/bin/python .github/measure/measure_ram.py report
+
+      - name: Report a failed build
+        if: failure() && steps.build.outcome == 'failure'
         run: python .github/measure/measure_ram.py annotate build.log
