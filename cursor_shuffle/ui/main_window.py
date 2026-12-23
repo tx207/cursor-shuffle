@@ -160,6 +160,24 @@ from .workers import (
 
 _LOG = logging.getLogger(__name__)
 
+# System-tray glyph ("D"): the tile-less sibling of the app icon. At tray
+# sizes (16-24 px) the app icon's gradient tile turns to mush, so D is a bold
+# white pointer with a single shuffle arrow rising behind its tip, legible on
+# light and dark trays alike. It is the tray icon when no theme cursor is
+# applied; with a theme active the tray shows that theme's real pointer
+# instead (see ``MainWindow._build_tray_icon``). The standalone source lives
+# in ``assets/icon-concepts/d-tray.svg``.
+_TRAY_ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">'
+    '<g transform="translate(30 8) scale(3.3)" fill="none" stroke="#2563EB" '
+    'stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M2 18h1.97c1.3 0 2.53-.62 3.3-1.66l6.46-8.68A4 4 0 0 1 17.03 6H22"/>'
+    '<path d="M18 2l4 4-4 4"/></g>'
+    '<path d="M30 24 L102 76 L68 84 L84 114 L68 122 L50 90 L29 108 Z" '
+    'fill="#FFFFFF" stroke="#14181F" stroke-width="6.5" stroke-linejoin="round"/>'
+    "</svg>"
+)
+
 
 class MainWindow(QMainWindow):
     _globalClickDetected = Signal()
@@ -1973,6 +1991,29 @@ class MainWindow(QMainWindow):
                     frames = parse(cursors / name, 32)
                     if frames:
                         return QIcon(QPixmap.fromImage(frames[0][0]))
+
+        # No applied theme cursor: draw the designed tray glyph (D) from its
+        # inline SVG at several sizes so 16 px trays and HiDPI trays both get
+        # a crisp rendering. Any renderer failure falls through to the plain
+        # polygon below so the tray is never blank.
+        try:
+            from PySide6.QtCore import QByteArray, QRectF
+            from PySide6.QtSvg import QSvgRenderer
+
+            renderer = QSvgRenderer(QByteArray(_TRAY_ICON_SVG.encode("utf-8")))
+            if renderer.isValid():
+                tray_icon = QIcon()
+                for size in (64, 32, 16):
+                    pix = QPixmap(size, size)
+                    pix.fill(Qt.GlobalColor.transparent)
+                    painter = QPainter(pix)
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                    renderer.render(painter, QRectF(0, 0, size, size))
+                    painter.end()
+                    tray_icon.addPixmap(pix)
+                return tray_icon
+        except Exception:
+            _LOG.debug("Tray SVG render failed; using polygon fallback", exc_info=True)
 
         pix = QPixmap(32, 32)
         pix.fill(Qt.GlobalColor.transparent)
