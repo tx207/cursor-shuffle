@@ -161,6 +161,32 @@ class ChangedCursorTests(unittest.TestCase):
                 self.assertEqual((pack.parent / copy / "cursors" / "default").read_bytes(), b"pointer")
 
 
+class MixedPackTests(unittest.TestCase):
+    def test_a_mixed_change_names_its_pack_like_the_window(self) -> None:
+        settings = randomizer.default_settings()
+        settings.update(shuffle_triggers=["per_role"], random_pool_mode="all")
+        themes = [{"id": name, "name": name, "path": name, "user": True} for name in ("A", "B")]
+        plan = {
+            "triggered": True, "choice": themes[0], "pool_size": 2, "role_assignments": {"default": "A"},
+            "shuffle_bag": [], "role_bags": {}, "click_counter": 0, "clicks_needed": 1,
+        }
+        with (
+            patch("cursor_shuffle.app.send_ipc_command", return_value=(False, "")),
+            patch("cursor_shuffle.app.load_settings_file", return_value=settings),
+            patch("cursor_shuffle.app.save_settings_file"),
+            patch("cursor_shuffle.app.plan_shuffle", return_value=plan),
+            patch("cursor_shuffle.app._apply_from_cli", return_value=True),
+            patch("cursor_shuffle.cursors.xcursor.scan_themes", return_value=themes),
+            patch("cursor_shuffle.cursors.cursor_customization.mixed_theme_sources", return_value={}),
+            patch("cursor_shuffle.cursors.cursor_customization.generate_mixed_cursor_theme",
+                  return_value=("CursorShuffleMixed-new", Path("new"))),
+            patch("cursor_shuffle.cursors.cursor_customization.cleanup_stale_mixed_cursor_themes"),
+            redirect_stdout(StringIO()),
+        ):
+            self.assertEqual(run_headless_cli(["--shuffle-force"]), 0)
+        self.assertEqual(settings["mixed_theme_id"], "CursorShuffleMixed-new")
+
+
 class SetModeTests(unittest.TestCase):
     def test_set_mode_can_turn_startup_off_for_good(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, \

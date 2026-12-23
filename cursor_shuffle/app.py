@@ -391,6 +391,8 @@ def run_headless_cli(args: list[str]) -> int:
         settings["shuffle_bag"] = plan["shuffle_bag"]
         settings["role_bags"] = plan["role_bags"]
         settings["per_role_last_assignments"] = assignments
+        if assignments:
+            settings["mixed_theme_id"] = applied_id
         settings["shuffle_click_counter"] = plan["click_counter"]
         settings["last_random_at"] = time.time()
         settings["default_mode"] = False
