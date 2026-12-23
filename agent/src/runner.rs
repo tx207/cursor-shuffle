@@ -65,9 +65,13 @@ pub fn run(
     errors: Option<File>,
     events: Sender<Event>,
 ) {
-    let args = job.args();
-    run_command(app, &args, timeout, errors, move |detail| {
-        let _ = events.send(Event::Done { job, detail });
+    // `args` borrows from `job`, so the callback reports a copy.
+    let finished = job.clone();
+    run_command(app, &job.args(), timeout, errors, move |detail| {
+        let _ = events.send(Event::Done {
+            job: finished,
+            detail,
+        });
     });
 }
 
@@ -148,7 +152,10 @@ fn wait(mut child: Child, timeout: Duration) -> Result<(), String> {
 /// permission to take focus (Wayland), when the tray host gave one.
 pub fn open(app: &AppCommand, extra_args: &[&str], token: Option<&str>) -> Result<(), String> {
     let mut command = app.command();
-    command.args(extra_args).stdout(Stdio::null()).stderr(Stdio::null());
+    command
+        .args(extra_args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     if let Some(token) = token {
         command.env("XDG_ACTIVATION_TOKEN", token);
         command.env("DESKTOP_STARTUP_ID", token);

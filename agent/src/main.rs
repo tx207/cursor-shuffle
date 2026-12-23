@@ -210,7 +210,11 @@ impl UpdateCheck {
 
     /// Returns when the completed check started so stale metadata is ignored.
     fn finished(&mut self, failed: bool, now: f64) -> Option<f64> {
-        let Self::Running { started_at, retried } = *self else {
+        let Self::Running {
+            started_at,
+            retried,
+        } = *self
+        else {
             return None;
         };
         if failed {
@@ -232,7 +236,9 @@ impl UpdateCheck {
         let Self::Waiting { due, .. } = *self else {
             return None;
         };
-        Some(Duration::from_secs_f64((due - now).clamp(0.05, scheduler::TICK)))
+        Some(Duration::from_secs_f64(
+            (due - now).clamp(0.05, scheduler::TICK),
+        ))
     }
 }
 
@@ -591,15 +597,12 @@ fn main() -> ExitCode {
     if options.resume {
         scheduler.resume(options.next, now(), platform::local_time());
     }
-    let update_check = UpdateCheck::new(
-        platform::update_checks_enabled() && !options.resume,
-        now(),
-    );
+    let update_check =
+        UpdateCheck::new(platform::update_checks_enabled() && !options.resume, now());
     let desktop = platform::Desktop::new(events.clone(), options.icon_roots.clone());
     let mut agent = Agent {
         scheduler,
         update_check,
-        desktop,
         desktop,
         file_state: None,
         themes: Vec::new(),
