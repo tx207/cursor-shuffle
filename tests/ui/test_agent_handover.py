@@ -125,6 +125,38 @@ class HandOverTests(unittest.TestCase):
         self.assertEqual(self.settings["shuffle_click_counter"], 4)
         self.assertAlmostEqual(window._next_random_ts, due, delta=2)
 
+    def test_open_pending_update_from_notification_uses_cached_release(self) -> None:
+        from types import SimpleNamespace
+
+        release = {"version": "9.9.9", "installer_asset": None}
+        window = self.window()
+        with (
+            patch("cursor_shuffle.ui.sys", SimpleNamespace(platform="win32")),
+            patch("cursor_shuffle.ui.load_pending_update", return_value=release) as load,
+            patch.object(window, "_show_update_available") as show_dialog,
+            patch.object(window, "check_for_updates") as check,
+        ):
+            window._open_pending_update_from_notification()
+        load.assert_called_once()
+        self.assertTrue(load.call_args.kwargs["consume"])
+        self.assertEqual(window._pending_update, release)
+        show_dialog.assert_called_once_with(release)
+        check.assert_not_called()
+
+    def test_open_pending_update_falls_back_to_manual_check(self) -> None:
+        from types import SimpleNamespace
+
+        window = self.window()
+        with (
+            patch("cursor_shuffle.ui.sys", SimpleNamespace(platform="win32")),
+            patch("cursor_shuffle.ui.load_pending_update", return_value=None),
+            patch.object(window, "_show_update_available") as show_dialog,
+            patch.object(window, "check_for_updates") as check,
+        ):
+            window._open_pending_update_from_notification()
+        show_dialog.assert_not_called()
+        check.assert_called_once_with(manual=True)
+
 
 if __name__ == "__main__":
     unittest.main()

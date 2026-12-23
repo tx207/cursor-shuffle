@@ -65,8 +65,34 @@ pub fn run(
     errors: Option<File>,
     events: Sender<Event>,
 ) {
+    let args = job.args();
+    run_command(app, &args, timeout, errors, move |detail| {
+        let _ = events.send(Event::Done { job, detail });
+    });
+}
+
+/// Check GitHub Releases once without opening a window and report back with
+/// [`Event::UpdateCheckDone`].
+pub fn check_update(
+    app: &AppCommand,
+    timeout: Duration,
+    errors: Option<File>,
+    events: Sender<Event>,
+) {
+    run_command(app, &["--check-update"], timeout, errors, move |detail| {
+        let _ = events.send(Event::UpdateCheckDone { detail });
+    });
+}
+
+fn run_command(
+    app: &AppCommand,
+    args: &[&str],
+    timeout: Duration,
+    errors: Option<File>,
+    on_done: impl FnOnce(Option<String>) + Send + 'static,
+) {
     let mut command = app.command();
-    command.args(job.args()).stdout(Stdio::null());
+    command.args(args).stdout(Stdio::null());
     // The command's error messages go to the agent log.
     let logged = errors.and_then(|file| {
         let start = file.metadata().ok()?.len();
@@ -95,7 +121,7 @@ pub fn run(
                 text => format!("{reason}: {text}"),
             }
         });
-        let _ = events.send(Event::Done { job, detail });
+        on_done(detail);
     });
 }
 
@@ -120,9 +146,9 @@ fn wait(mut child: Child, timeout: Duration) -> Result<(), String> {
 
 /// Start the window, detached from the agent. `token` is the desktop's
 /// permission to take focus (Wayland), when the tray host gave one.
-pub fn open(app: &AppCommand, token: Option<&str>) -> Result<(), String> {
+pub fn open(app: &AppCommand, extra_args: &[&str], token: Option<&str>) -> Result<(), String> {
     let mut command = app.command();
-    command.stdout(Stdio::null()).stderr(Stdio::null());
+    command.args(extra_args).stdout(Stdio::null()).stderr(Stdio::null());
     if let Some(token) = token {
         command.env("XDG_ACTIVATION_TOKEN", token);
         command.env("DESKTOP_STARTUP_ID", token);

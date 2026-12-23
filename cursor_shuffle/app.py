@@ -35,7 +35,8 @@ from .core.randomizer import (
 _VALUE_FLAGS = ("--apply", "--size", "--set-triggers", "--set-mode", "--trigger")
 _BOOL_FLAGS = (
     "--version", "-v", "--status", "--random", "--shuffle-force",
-    "--list-triggers", "--default", "--quit", "--background", "--help", "-h",
+    "--list-triggers", "--default", "--quit", "--background",
+    "--check-update", "--show-update", "--help", "-h",
 )
 # Commands that change what a running tray agent shows or schedules.
 _WRITING_FLAGS = (
@@ -45,7 +46,10 @@ _WRITING_FLAGS = (
 # What --trigger accepts: the changes that happen on their own.
 _AUTOMATIC_TRIGGERS = ("timer", "schedule", "startup", "idle")
 # Only one of these at a time.  --size goes with the last three.
-_ACTIONS = ("--quit", "--default", "--status", "--set-triggers", "--set-mode", "--random", "--shuffle-force", "--apply")
+_ACTIONS = (
+    "--quit", "--default", "--status", "--set-triggers", "--set-mode",
+    "--random", "--shuffle-force", "--apply", "--check-update",
+)
 
 _USAGE = f"""{APP_NAME} {APP_VERSION}
 
@@ -69,6 +73,8 @@ Automation
 
 Window
   --background          Start hidden (tray / background mode)
+  --check-update        Check GitHub Releases once and exit (no window)
+  --show-update         Open the window and show a pending update prompt
   --quit                Close the running window and tray agent
   --version, -v         Print the version without loading Qt
   --help, -h            Show this help
@@ -240,6 +246,34 @@ def run_headless_cli(args: list[str]) -> int:
             print(f"DEFAULT_ERROR:{detail}", file=sys.stderr)
             return 1
         print("DEFAULT")
+        return 0
+
+    if "--check-update" in args:
+        if send_ipc_command("STATUS")[0]:
+            print("SKIPPED:window-open")
+            return 0
+        from .services.update_checker import (
+            check_latest_release,
+            clear_pending_update,
+            save_pending_update,
+        )
+
+        config_dir = get_config_dir()
+        try:
+            release = check_latest_release()
+        except Exception as exc:
+            print(f"UPDATE_CHECK_ERROR:{exc}", file=sys.stderr)
+            return 1
+        if release is None:
+            clear_pending_update(config_dir)
+            print("UP_TO_DATE")
+            return 0
+        try:
+            save_pending_update(config_dir, release)
+        except OSError as exc:
+            print(f"UPDATE_CHECK_ERROR:{exc}", file=sys.stderr)
+            return 1
+        print(f"UPDATE_AVAILABLE:{release['version']}")
         return 0
 
     if "--status" in args:
@@ -459,7 +493,8 @@ def main() -> None:
             agent.notify_reload()
         sys.exit(cli_code)
 
-    background_mode = "--background" in args
+    show_update = "--show-update" in args
+    background_mode = "--background" in args and not show_update
     if background_mode:
         sent, _ = send_ipc_command("STATUS", server_name=IPC_SERVER_NAME)
         if sent or _start_agent_instead_of_a_window():
@@ -479,7 +514,10 @@ def main() -> None:
         sys.exit(1)
 
     if not background_mode:
-        sent, _ = send_ipc_command("SHOW", server_name=IPC_SERVER_NAME)
+        sent, _ = send_ipc_command(
+            "SHOW_UPDATE" if show_update else "SHOW",
+            server_name=IPC_SERVER_NAME,
+        )
         if sent:
             sys.exit(0)
 
@@ -509,7 +547,7 @@ def main() -> None:
         except Exception:
             saved_appearance = "dark"
         apply_appearance(app, saved_appearance)
-        w = MainWindow(start_hidden=background_mode, resumed=resumed)
+        w = MainWindow(start_hidden=background_mode, resumed=resumed, show_update=show_update)
         if background_mode:
             if w.tray is not None and w.tray.isVisible() and w.tray_supported:
                 w.hide()

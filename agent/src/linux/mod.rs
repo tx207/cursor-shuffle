@@ -50,6 +50,11 @@ pub fn system_is_vietnamese() -> bool {
     false
 }
 
+/// Automatic background update checks are Windows-only.
+pub fn update_checks_enabled() -> bool {
+    false
+}
+
 pub fn local_time() -> LocalTime {
     // SAFETY: both functions only write to the values passed to them.
     let tm = unsafe {
@@ -239,6 +244,11 @@ impl Desktop {
     /// Whether a panel is there to show the icon.
     pub fn has_tray(&self) -> bool {
         self.tray.as_ref().is_some_and(tray::Tray::has_host)
+    }
+
+    /// Update notifications are shown only on Windows.
+    pub fn notify_update(&mut self, _title: &str, _body: &str) -> bool {
+        false
     }
 
     /// GNOME reports idle time over D-Bus on both session types; `xprintidle`

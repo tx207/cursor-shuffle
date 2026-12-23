@@ -2,15 +2,21 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from cursor_shuffle.services.update_checker import (
+    PENDING_UPDATE_FILE,
     RELEASES_URL,
     _version_parts,
     check_latest_release,
+    clear_pending_update,
     download_release_installer,
     launch_windows_installer,
+    load_pending_update,
+    save_pending_update,
 )
 
 
@@ -228,6 +234,66 @@ class ReleaseVersionTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "size|larger"),
             ):
                 download_release_installer({**asset, "url": f"{base}/v2.0.0/{name}"})
+
+
+class PendingUpdateTests(unittest.TestCase):
+    def _release(self, version: str = "1.2.0", current_version: str = "1.1.1") -> dict:
+        name = f"Cursor_Shuffle_Setup_{version}_x64.exe"
+        url = f"https://github.com/tx207/cursor-shuffle/releases/download/v{version}/{name}"
+        return {
+            "version": version,
+            "release_url": f"https://github.com/tx207/cursor-shuffle/releases/tag/v{version}",
+            "download_url": url,
+            "installer_asset": {
+                "name": name,
+                "url": url,
+                "size": 5,
+                "digest": "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+            },
+            "current_version": current_version,
+        }
+
+    def test_save_load_consume_and_clear(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_dir = Path(tmp)
+            release = self._release()
+            saved = save_pending_update(config_dir, release, checked_at=1234.5)
+            self.assertEqual(saved, config_dir / PENDING_UPDATE_FILE)
+            raw = json.loads(saved.read_text(encoding="utf-8"))
+            self.assertEqual(raw["checked_at"], 1234.5)
+            self.assertEqual(load_pending_update(config_dir, "1.1.1"), release)
+            self.assertTrue(saved.exists())
+            self.assertEqual(load_pending_update(config_dir, "1.1.1", consume=True), release)
+            self.assertFalse(saved.exists())
+
+            save_pending_update(config_dir, release)
+            clear_pending_update(config_dir)
+            self.assertFalse(saved.exists())
+
+    def test_rejects_stale_mismatched_and_corrupt_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_dir = Path(tmp)
+            release = self._release(version="1.2.0", current_version="1.1.1")
+            save_pending_update(config_dir, release)
+            self.assertIsNone(load_pending_update(config_dir, "1.2.0"))
+            self.assertIsNone(load_pending_update(config_dir, "1.1.0"))
+
+            (config_dir / PENDING_UPDATE_FILE).write_text("{broken", encoding="utf-8")
+            self.assertIsNone(load_pending_update(config_dir, "1.1.1", consume=True))
+            self.assertFalse((config_dir / PENDING_UPDATE_FILE).exists())
+
+    def test_sanitizes_tampered_urls_and_installer_asset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config_dir = Path(tmp)
+            release = self._release()
+            release["release_url"] = "https://attacker.invalid/release"
+            release["download_url"] = "https://attacker.invalid/setup.exe"
+            release["installer_asset"]["url"] = "https://attacker.invalid/setup.exe"
+            save_pending_update(config_dir, release)
+            loaded = load_pending_update(config_dir, "1.1.1")
+            self.assertEqual(loaded["release_url"], RELEASES_URL)
+            self.assertEqual(loaded["download_url"], RELEASES_URL)
+            self.assertIsNone(loaded["installer_asset"])
 
 
 if __name__ == "__main__":

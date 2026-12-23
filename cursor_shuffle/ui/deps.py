@@ -57,6 +57,7 @@ from ..services.update_checker import (
     check_latest_release,
     download_release_installer,
     launch_windows_installer,
+    load_pending_update,
 )
 from ..cursors.windows_cursor import build_windows_theme
 from .components.widgets import make_section_title
@@ -99,6 +100,7 @@ __all__ = [
     "is_gnome_shortcut_registered",
     "is_windows",
     "launch_windows_installer",
+    "load_pending_update",
     "load_settings_file",
     "make_section_title",
     "parse_xcursor",

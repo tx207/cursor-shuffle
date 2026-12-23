@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 from urllib.request import Request, urlopen
@@ -17,6 +18,7 @@ from .. import APP_VERSION
 RELEASE_API_URL = "https://api.github.com/repos/tx207/cursor-shuffle/releases/latest"
 _RELEASES_BASE = "https://github.com/tx207/cursor-shuffle/releases"
 RELEASES_URL = f"{_RELEASES_BASE}/latest"
+PENDING_UPDATE_FILE = "pending_update.json"
 _INSTALLER_NAME = re.compile(r"^Cursor_Shuffle_Setup_(\d+\.\d+\.\d+(?:\.\d+)?)_x64\.exe$", re.IGNORECASE)
 _VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:[-+][0-9a-z.+-]*)?$", re.IGNORECASE)
 _SHA256_DIGEST = re.compile(r"sha256:([0-9a-f]{64})", re.IGNORECASE)
@@ -115,6 +117,113 @@ def check_latest_release(current_version: str = APP_VERSION, timeout: float = 8.
         "installer_asset": installer_asset,
         "current_version": current_version,
     }
+
+
+def _validated_pending_release(data: Any, current_version: str) -> dict | None:
+    """Validate a cached release payload written by ``--check-update``."""
+    if not isinstance(data, dict):
+        return None
+    current = _version_parts(current_version)
+    version = str(data.get("version", "")).strip()
+    latest = _version_parts(version)
+    if current is None or latest is None or latest <= current:
+        return None
+    if str(data.get("current_version", "")) != current_version:
+        return None
+
+    tags = (f"v{version}", version)
+    allowed_pages = (RELEASES_URL, *(f"{_RELEASES_BASE}/tag/{tag}" for tag in tags))
+    page_url = data.get("release_url")
+    if page_url not in allowed_pages:
+        page_url = RELEASES_URL
+
+    installer_asset: dict[str, Any] | None = None
+    raw_asset = data.get("installer_asset")
+    if isinstance(raw_asset, dict):
+        name = str(raw_asset.get("name", ""))
+        match = _INSTALLER_NAME.fullmatch(name)
+        url = raw_asset.get("url")
+        if match and match.group(1) == version and url in (
+            f"{_RELEASES_BASE}/download/{tag}/{name}" for tag in tags
+        ):
+            try:
+                _installer_integrity(raw_asset)
+            except ValueError:
+                pass
+            else:
+                installer_asset = {
+                    "name": name,
+                    "url": url,
+                    "size": raw_asset["size"],
+                    "digest": raw_asset["digest"],
+                }
+
+    download_url = data.get("download_url")
+    if installer_asset is not None:
+        download_url = installer_asset["url"]
+    elif download_url not in (
+        page_url,
+        *(
+            f"{_RELEASES_BASE}/download/{tag}/Cursor_Shuffle_Setup_{version}_x64.exe"
+            for tag in tags
+        ),
+    ):
+        download_url = page_url
+
+    return {
+        "version": version,
+        "release_url": page_url,
+        "download_url": download_url,
+        "installer_asset": installer_asset,
+        "current_version": current_version,
+    }
+
+
+def save_pending_update(
+    config_dir: Path,
+    release: dict,
+    *,
+    checked_at: float | None = None,
+) -> Path:
+    """Persist update metadata atomically for the tray agent and GUI handover."""
+    config_dir.mkdir(parents=True, exist_ok=True)
+    path = config_dir / PENDING_UPDATE_FILE
+    payload = {
+        **release,
+        "checked_at": time.time() if checked_at is None else float(checked_at),
+    }
+    fd, tmp_name = tempfile.mkstemp(dir=config_dir, prefix=f".{PENDING_UPDATE_FILE}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False)
+        os.replace(tmp_name, path)
+    except Exception:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+    return path
+
+
+def clear_pending_update(config_dir: Path) -> None:
+    """Remove any cached update notification metadata."""
+    (config_dir / PENDING_UPDATE_FILE).unlink(missing_ok=True)
+
+
+def load_pending_update(
+    config_dir: Path,
+    current_version: str = APP_VERSION,
+    *,
+    consume: bool = False,
+) -> dict | None:
+    """Load and validate ``pending_update.json``, optionally removing it."""
+    path = config_dir / PENDING_UPDATE_FILE
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    finally:
+        if consume:
+            path.unlink(missing_ok=True)
+    return _validated_pending_release(data, current_version)
 
 
 def download_release_installer(

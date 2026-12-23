@@ -240,10 +240,12 @@ const WM_NULL: u32 = 0x0000;
 const WM_CONTEXTMENU: u32 = 0x007B;
 const NIN_SELECT: u32 = 0x0400;
 const NIN_KEYSELECT: u32 = 0x0401;
+const NIN_BALLOONUSERCLICK: u32 = 0x0405;
 const WM_APP: u32 = 0x8000;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_UPDATE: u32 = WM_APP + 2;
 const WM_STOP: u32 = WM_APP + 3;
+const WM_BALLOON: u32 = WM_APP + 4;
 
 const NIM_ADD: u32 = 0;
 const NIM_MODIFY: u32 = 1;
@@ -252,7 +254,9 @@ const NIM_SETVERSION: u32 = 4;
 const NIF_MESSAGE: u32 = 0x01;
 const NIF_ICON: u32 = 0x02;
 const NIF_TIP: u32 = 0x04;
+const NIF_INFO: u32 = 0x10;
 const NIF_SHOWTIP: u32 = 0x80;
+const NIIF_INFO: u32 = 0x01;
 const NOTIFYICON_VERSION_4: u32 = 4;
 
 const MF_STRING: u32 = 0;
@@ -284,6 +288,11 @@ fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
 pub fn system_is_vietnamese() -> bool {
     // SAFETY: no arguments. The low ten bits are the primary language.
     unsafe { GetUserDefaultUILanguage() & 0x3ff == 0x2a }
+}
+
+/// The Windows desktop app checks GitHub Releases after autostart.
+pub fn update_checks_enabled() -> bool {
+    true
 }
 
 pub fn local_time() -> LocalTime {
@@ -422,10 +431,12 @@ fn serve(pipe: Handle, events: &Sender<Event>) {
 
 /// What the tray thread draws; written by the main thread.
 type Shared = Arc<Mutex<View>>;
+type Notice = Arc<Mutex<Option<(String, String)>>>;
 
 struct TrayState {
     events: Sender<Event>,
     shared: Shared,
+    notice: Notice,
     icon_roots: Vec<PathBuf>,
     icon: Handle,
     shown: Option<(String, u64)>,
@@ -526,6 +537,35 @@ fn notify_data(hwnd: Handle) -> NotifyIconDataW {
     data
 }
 
+fn copy_wide(target: &mut [u16], text: &str) {
+    target.fill(0);
+    let limit = target.len().saturating_sub(1);
+    for (slot, unit) in target.iter_mut().take(limit).zip(text.encode_utf16()) {
+        *slot = unit;
+    }
+}
+
+fn show_balloon(hwnd: Handle) {
+    let notice = STATE.with(|state| {
+        state
+            .borrow()
+            .as_ref()
+            .and_then(|s| s.notice.lock().ok().and_then(|mut n| n.take()))
+    });
+    let Some((title, body)) = notice else {
+        return;
+    };
+    let mut data = notify_data(hwnd);
+    data.flags = NIF_INFO;
+    data.info_flags = NIIF_INFO;
+    copy_wide(&mut data.info_title, &title);
+    copy_wide(&mut data.info, &body);
+    // SAFETY: `data` is initialised and its size field is set.
+    unsafe {
+        Shell_NotifyIconW(NIM_MODIFY, &data);
+    }
+}
+
 /// Add or refresh the notification icon.
 fn publish(hwnd: Handle, add: bool) {
     STATE.with(|state| {
@@ -547,9 +587,7 @@ fn publish(hwnd: Handle, add: bool) {
         data.flags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
         data.callback_message = WM_TRAY;
         data.icon = state.icon;
-        for (slot, unit) in data.tip.iter_mut().zip("Cursor Shuffle".encode_utf16()) {
-            *slot = unit;
-        }
+        copy_wide(&mut data.tip, "Cursor Shuffle");
         // SAFETY: `data` is initialised and its size field is set.
         unsafe {
             if add {
@@ -637,6 +675,7 @@ unsafe extern "system" fn window_proc(
         WM_TRAY => {
             match lparam as u32 & 0xffff {
                 NIN_SELECT | NIN_KEYSELECT => send(Action::Open(None)),
+                NIN_BALLOONUSERCLICK => send(Action::OpenUpdate),
                 WM_CONTEXTMENU => {
                     // Version 4 passes the anchor point in wparam.
                     let mut at = Point {
@@ -664,6 +703,10 @@ unsafe extern "system" fn window_proc(
         }
         WM_UPDATE => {
             publish(hwnd, false);
+            0
+        }
+        WM_BALLOON => {
+            show_balloon(hwnd);
             0
         }
         WM_STOP => {
@@ -752,6 +795,7 @@ fn run_tray(state: TrayState, ready: mpsc::Sender<usize>) {
 struct TrayThread {
     hwnd: usize,
     shared: Shared,
+    notice: Notice,
     thread: JoinHandle<()>,
 }
 
@@ -790,16 +834,19 @@ impl Desktop {
             return;
         }
         let shared = Arc::new(Mutex::new(view));
+        let notice = Arc::new(Mutex::new(None));
         // SAFETY: the string is NUL terminated.
         let taskbar_created = unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) };
         let events = self.events.clone();
         let icon_roots = self.icon_roots.clone();
         let for_thread = shared.clone();
+        let notice_for_thread = notice.clone();
         let (ready, hwnd) = mpsc::channel();
         let thread = thread::Builder::new().name("tray".into()).spawn(move || {
             let state = TrayState {
                 events,
                 shared: for_thread,
+                notice: notice_for_thread,
                 icon_roots,
                 icon: std::ptr::null_mut(),
                 shown: None,
@@ -811,6 +858,7 @@ impl Desktop {
             self.tray = Some(TrayThread {
                 hwnd,
                 shared,
+                notice,
                 thread,
             });
         }
@@ -818,6 +866,19 @@ impl Desktop {
 
     pub fn has_tray(&self) -> bool {
         self.tray.is_some()
+    }
+
+    pub fn notify_update(&mut self, title: &str, body: &str) -> bool {
+        let Some(tray) = &self.tray else {
+            return false;
+        };
+        let Ok(mut notice) = tray.notice.lock() else {
+            return false;
+        };
+        *notice = Some((title.to_owned(), body.to_owned()));
+        drop(notice);
+        // SAFETY: posting to a window of this process.
+        unsafe { PostMessageW(tray.hwnd as Handle, WM_BALLOON, 0, 0) != 0 }
     }
 
     pub fn idle_seconds(&mut self) -> Option<f64> {

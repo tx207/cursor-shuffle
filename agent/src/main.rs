@@ -52,6 +52,9 @@ use crate::scheduler::Scheduler;
 use crate::settings::{QuickTheme, Settings};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+const UPDATE_CHECK_DELAY: f64 = 60.0;
+const UPDATE_RETRY_DELAY: f64 = 300.0;
+const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const OPEN_DEBOUNCE: Duration = Duration::from_secs(2);
 
 /// Everything that can wake the main loop.
@@ -68,6 +71,8 @@ pub enum Event {
     },
     /// A command for the app ended; `detail` is set if it failed.
     Done { job: Job, detail: Option<String> },
+    /// A background update check ended; `detail` is set if it failed.
+    UpdateCheckDone { detail: Option<String> },
     /// A mouse button went down somewhere on the desktop.
     #[cfg_attr(windows, allow(dead_code))]
     Click,
@@ -80,6 +85,9 @@ pub enum Event {
 pub enum Action {
     /// Show the window. Wayland hosts hand out a token that lets it take focus.
     Open(Option<String>),
+    /// Show the window with the update prompt from the latest check.
+    #[cfg_attr(unix, allow(dead_code))]
+    OpenUpdate,
     Shuffle,
     DefaultCursor,
     /// Quick Apply of a theme id.
@@ -166,11 +174,88 @@ fn now() -> f64 {
         .map_or(0.0, |d| d.as_secs_f64())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum UpdateCheck {
+    Disabled,
+    Waiting { due: f64, retried: bool },
+    Running { started_at: f64, retried: bool },
+    Done,
+}
+
+impl UpdateCheck {
+    fn new(enabled: bool, now: f64) -> Self {
+        if enabled {
+            Self::Waiting {
+                due: now + UPDATE_CHECK_DELAY,
+                retried: false,
+            }
+        } else {
+            Self::Disabled
+        }
+    }
+
+    fn poll(&mut self, now: f64) -> bool {
+        let Self::Waiting { due, retried } = *self else {
+            return false;
+        };
+        if now < due {
+            return false;
+        }
+        *self = Self::Running {
+            started_at: now,
+            retried,
+        };
+        true
+    }
+
+    /// Returns when the completed check started so stale metadata is ignored.
+    fn finished(&mut self, failed: bool, now: f64) -> Option<f64> {
+        let Self::Running { started_at, retried } = *self else {
+            return None;
+        };
+        if failed {
+            *self = if retried {
+                Self::Done
+            } else {
+                Self::Waiting {
+                    due: now + UPDATE_RETRY_DELAY,
+                    retried: true,
+                }
+            };
+            return None;
+        }
+        *self = Self::Done;
+        Some(started_at)
+    }
+
+    fn wait_for(&self, now: f64) -> Option<Duration> {
+        let Self::Waiting { due, .. } = *self else {
+            return None;
+        };
+        Some(Duration::from_secs_f64((due - now).clamp(0.05, scheduler::TICK)))
+    }
+}
+
+fn read_pending_update(path: &std::path::Path, started_at: f64) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let value = json::parse(&text).ok()?;
+    let version = value.get("version")?.as_str()?.trim();
+    if version.is_empty() {
+        return None;
+    }
+    let checked_at = match value.get("checked_at")? {
+        json::Value::Num(ts) if ts.is_finite() => *ts,
+        _ => return None,
+    };
+    (checked_at >= started_at - 2.0).then(|| version.to_owned())
+}
+
 struct Agent {
     options: Options,
     log: Log,
     events: Sender<Event>,
     scheduler: Scheduler,
+    update_check: UpdateCheck,
     desktop: platform::Desktop,
     file_state: Option<(SystemTime, u64)>,
     themes: Vec<QuickTheme>,
@@ -195,6 +280,10 @@ impl Agent {
 
     fn themes_path(&self) -> PathBuf {
         self.options.config_dir.join("tray_themes.json")
+    }
+
+    fn pending_update_path(&self) -> PathBuf {
+        self.options.config_dir.join("pending_update.json")
     }
 
     /// The settings if the file changed since the last look.
@@ -267,7 +356,7 @@ impl Agent {
         }
     }
 
-    fn open(&mut self, token: Option<&str>) {
+    fn open(&mut self, token: Option<&str>, extra_args: &[&str]) {
         // A double click must not start two windows before the first one can
         // be asked to show itself.
         if self
@@ -278,7 +367,7 @@ impl Agent {
         }
         self.last_open = Some(Instant::now());
         platform::allow_foreground();
-        if let Err(e) = runner::open(&self.options.app, token) {
+        if let Err(e) = runner::open(&self.options.app, extra_args, token) {
             self.log.line(&format!("cannot open the app: {e}"));
         }
     }
@@ -286,7 +375,8 @@ impl Agent {
     fn act(&mut self, action: Action) -> Flow {
         self.reload();
         match action {
-            Action::Open(token) => self.open(token.as_deref()),
+            Action::Open(token) => self.open(token.as_deref(), &[]),
+            Action::OpenUpdate => self.open(None, &["--show-update"]),
             Action::Shuffle => {
                 if let Some(trigger) = self.scheduler.manual() {
                     self.start(Job::Shuffle(trigger));
@@ -356,6 +446,25 @@ impl Agent {
                     self.start(job);
                 }
             }
+            Event::UpdateCheckDone { detail } => {
+                if let Some(detail) = detail {
+                    self.log.line(&format!("update check failed: {detail}"));
+                    self.update_check.finished(true, now());
+                    if matches!(self.update_check, UpdateCheck::Waiting { .. }) {
+                        self.log.line("update check will retry once in 5 minutes");
+                    }
+                } else if let Some(started_at) = self.update_check.finished(false, now()) {
+                    if let Some(version) =
+                        read_pending_update(&self.pending_update_path(), started_at)
+                    {
+                        self.log.line(&format!("update available: {version}"));
+                        self.reload();
+                        let view = self.view();
+                        let body = view.labels.update_body.replace("{version}", &version);
+                        self.desktop.notify_update(view.labels.update_title, &body);
+                    }
+                }
+            }
             Event::Click => {
                 if let Some(trigger) = self.scheduler.click() {
                     self.start(Job::Shuffle(trigger));
@@ -384,6 +493,15 @@ impl Agent {
             if let Some(trigger) = self.scheduler.poll(time, platform::local_time()) {
                 self.start(Job::Shuffle(trigger));
             }
+            if !self.stopping && self.update_check.poll(time) {
+                self.log.line("check for updates");
+                runner::check_update(
+                    &self.options.app,
+                    UPDATE_CHECK_TIMEOUT,
+                    self.log.file(),
+                    self.events.clone(),
+                );
+            }
             let tick = Duration::from_secs_f64(scheduler::TICK);
             if self.scheduler.idle_wanted() && self.last_idle_check.elapsed() >= tick {
                 self.last_idle_check = Instant::now();
@@ -397,7 +515,12 @@ impl Agent {
             let view = self.view();
             self.desktop.show(view);
 
-            match events.recv_timeout(self.scheduler.wait_for(now())) {
+            let current = now();
+            let mut wait = self.scheduler.wait_for(current);
+            if let Some(update_wait) = self.update_check.wait_for(current) {
+                wait = wait.min(update_wait);
+            }
+            match events.recv_timeout(wait) {
                 Ok(event) => match self.handle(event) {
                     Flow::Continue => {}
                     Flow::Stop => return,
@@ -468,9 +591,15 @@ fn main() -> ExitCode {
     if options.resume {
         scheduler.resume(options.next, now(), platform::local_time());
     }
+    let update_check = UpdateCheck::new(
+        platform::update_checks_enabled() && !options.resume,
+        now(),
+    );
     let desktop = platform::Desktop::new(events.clone(), options.icon_roots.clone());
     let mut agent = Agent {
         scheduler,
+        update_check,
+        desktop,
         desktop,
         file_state: None,
         themes: Vec::new(),
@@ -545,5 +674,44 @@ mod tests {
         assert!(args(&["--config-dir", "/c", "--", "app"]).is_err());
         assert!(args(&["--listen", "/s", "--", "app"]).is_err());
         assert!(args(&["--nope"]).is_err());
+    }
+
+    #[test]
+    fn update_check_waits_one_minute_then_retries_once_after_five_minutes() {
+        let mut check = UpdateCheck::new(true, 100.0);
+        assert!(!check.poll(159.0));
+        assert_eq!(check.wait_for(159.0), Some(Duration::from_secs(1)));
+        assert!(check.poll(160.0));
+        assert!(!check.poll(161.0));
+        assert_eq!(check.finished(true, 165.0), None);
+        assert!(!check.poll(464.0));
+        assert!(check.poll(465.0));
+        assert_eq!(check.finished(true, 470.0), None);
+        assert_eq!(check, UpdateCheck::Done);
+        assert!(!check.poll(10_000.0));
+    }
+
+    #[test]
+    fn update_check_stops_after_success_or_when_disabled() {
+        let mut disabled = UpdateCheck::new(false, 100.0);
+        assert_eq!(disabled.wait_for(100.0), None);
+        assert!(!disabled.poll(10_000.0));
+
+        let mut check = UpdateCheck::new(true, 100.0);
+        assert!(check.poll(160.0));
+        assert_eq!(check.finished(false, 162.0), Some(160.0));
+        assert_eq!(check, UpdateCheck::Done);
+        assert_eq!(check.wait_for(162.0), None);
+    }
+
+    #[test]
+    fn pending_update_must_match_the_current_check_run() {
+        let file = std::env::temp_dir().join(format!("agent-update-{}.json", std::process::id()));
+        std::fs::write(&file, r#"{"version": "1.2.3", "checked_at": 100.0}"#).unwrap();
+        assert_eq!(read_pending_update(&file, 101.0), Some("1.2.3".into()));
+        assert_eq!(read_pending_update(&file, 105.0), None);
+        std::fs::write(&file, r#"{"version": " ", "checked_at": 200.0}"#).unwrap();
+        assert_eq!(read_pending_update(&file, 200.0), None);
+        std::fs::remove_file(&file).unwrap();
     }
 }

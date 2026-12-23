@@ -7,6 +7,8 @@ pub struct Labels {
     pub default_cursor: &'static str,
     pub quick_apply: &'static str,
     pub quit: &'static str,
+    pub update_title: &'static str,
+    pub update_body: &'static str,
 }
 
 const EN: Labels = Labels {
@@ -15,6 +17,8 @@ const EN: Labels = Labels {
     default_cursor: "System Default",
     quick_apply: "Quick Apply",
     quit: "Quit",
+    update_title: "Cursor Shuffle update available",
+    update_body: "Version {version} is available. Click this notification to install it directly.",
 };
 
 const VI: Labels = Labels {
@@ -23,6 +27,8 @@ const VI: Labels = Labels {
     default_cursor: "Mặc định hệ thống",
     quick_apply: "Áp dụng nhanh",
     quit: "Thoát",
+    update_title: "Đã có bản cập nhật Cursor Shuffle",
+    update_body: "Đã có phiên bản {version}. Nhấn thông báo này để cài đặt trực tiếp.",
 };
 
 /// `language` is the setting; "auto" follows the system like the window.

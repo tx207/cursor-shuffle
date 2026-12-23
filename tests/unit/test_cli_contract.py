@@ -30,6 +30,8 @@ class UnknownArgumentTests(unittest.TestCase):
         self.assertEqual(unknown_arguments(["--size", "30"]), [])
         self.assertEqual(unknown_arguments(["--apply", "PackA", "--background"]), [])
         self.assertEqual(unknown_arguments(["--set-triggers", "timer,idle"]), [])
+        self.assertEqual(unknown_arguments(["--check-update"]), [])
+        self.assertEqual(unknown_arguments(["--show-update"]), [])
         self.assertEqual(unknown_arguments(["--version"]), [])
 
     def test_value_flag_with_trailing_garbage(self) -> None:
@@ -43,7 +45,10 @@ class HelpAndVersionTests(unittest.TestCase):
             code = run_headless_cli(["--help"])
         self.assertEqual(code, 0)
         output = buffer.getvalue()
-        for flag in ("--random", "--apply", "--status", "--set-triggers", "--background"):
+        for flag in (
+            "--random", "--apply", "--status", "--set-triggers", "--background",
+            "--check-update", "--show-update",
+        ):
             self.assertIn(flag, output)
         self.assertIn("--help", _USAGE)
 
@@ -251,8 +256,76 @@ class TrayAgentTests(unittest.TestCase):
         ) as reload_:
             self.assertEqual(self._main(["--status"]), 0)
             reload_.assert_not_called()
+            self.assertEqual(self._main(["--check-update"]), 0)
+            reload_.assert_not_called()
             self.assertEqual(self._main(["--apply", "A"]), 0)
             reload_.assert_called_once_with()
+
+    def test_check_update_outcomes(self) -> None:
+        release = {
+            "version": "1.2.3",
+            "release_url": "https://github.com/tx207/cursor-shuffle/releases/tag/v1.2.3",
+            "download_url": "https://github.com/tx207/cursor-shuffle/releases/tag/v1.2.3",
+            "installer_asset": None,
+            "current_version": "1.1.1",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            config_dir = Path(tmp)
+            with (
+                patch("cursor_shuffle.app.get_config_dir", return_value=config_dir),
+                patch("cursor_shuffle.app.send_ipc_command", return_value=(True, "OK")),
+                patch("cursor_shuffle.services.update_checker.check_latest_release") as check,
+                redirect_stdout(StringIO()) as out,
+            ):
+                self.assertEqual(run_headless_cli(["--check-update"]), 0)
+                self.assertEqual(out.getvalue().strip(), "SKIPPED:window-open")
+                check.assert_not_called()
+
+            with (
+                patch("cursor_shuffle.app.get_config_dir", return_value=config_dir),
+                patch("cursor_shuffle.app.send_ipc_command", return_value=(False, "")),
+                patch("cursor_shuffle.services.update_checker.check_latest_release", return_value=release),
+                redirect_stdout(StringIO()) as out,
+            ):
+                self.assertEqual(run_headless_cli(["--check-update"]), 0)
+                self.assertEqual(out.getvalue().strip(), "UPDATE_AVAILABLE:1.2.3")
+                self.assertTrue((config_dir / "pending_update.json").is_file())
+
+            with (
+                patch("cursor_shuffle.app.get_config_dir", return_value=config_dir),
+                patch("cursor_shuffle.app.send_ipc_command", return_value=(False, "")),
+                patch("cursor_shuffle.services.update_checker.check_latest_release", side_effect=OSError("offline")),
+                redirect_stderr(StringIO()) as err,
+            ):
+                self.assertEqual(run_headless_cli(["--check-update"]), 1)
+                self.assertIn("offline", err.getvalue())
+                self.assertTrue((config_dir / "pending_update.json").is_file())
+
+            with (
+                patch("cursor_shuffle.app.get_config_dir", return_value=config_dir),
+                patch("cursor_shuffle.app.send_ipc_command", return_value=(False, "")),
+                patch("cursor_shuffle.services.update_checker.check_latest_release", return_value=None),
+                redirect_stdout(StringIO()) as out,
+            ):
+                self.assertEqual(run_headless_cli(["--check-update"]), 0)
+                self.assertEqual(out.getvalue().strip(), "UP_TO_DATE")
+                self.assertFalse((config_dir / "pending_update.json").exists())
+
+    def test_check_update_rejects_conflicting_flags(self) -> None:
+        for args in (["--check-update", "--default"], ["--check-update", "--size", "32"]):
+            with redirect_stderr(StringIO()):
+                self.assertEqual(run_headless_cli(args), 2, args)
+
+    def test_show_update_sends_ipc_and_overrides_background(self) -> None:
+        ipc = Mock(return_value=(True, "SHOWN"))
+        with (
+            patch.dict(sys.modules, {"PySide6.QtWidgets": Mock()}),
+            patch("cursor_shuffle.app.send_ipc_command", ipc),
+            patch("cursor_shuffle.app._start_agent_instead_of_a_window") as start_agent,
+        ):
+            self.assertEqual(self._main(["--background", "--show-update"]), 0)
+        start_agent.assert_not_called()
+        self.assertEqual(ipc.call_args.args[0], "SHOW_UPDATE")
 
     def test_background_start_leaves_the_tray_to_the_agent(self) -> None:
         with (

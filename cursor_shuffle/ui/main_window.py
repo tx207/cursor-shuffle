@@ -93,6 +93,7 @@ from ..core.randomizer import (
     TRIGGER_IDS,
     detect_conflicts,
     ensure_pool_initialized,
+    get_config_dir,
     get_shuffle_pool,
     idle_seconds,
     is_generated_theme,
@@ -184,7 +185,12 @@ _TRAY_ICON_SVG = (
 class MainWindow(QMainWindow):
     _globalClickDetected = Signal()
 
-    def __init__(self, start_hidden: bool = False, resumed: dict[str, int] | None = None):
+    def __init__(
+        self,
+        start_hidden: bool = False,
+        resumed: dict[str, int] | None = None,
+        show_update: bool = False,
+    ):
         """``resumed`` is what a tray agent handed back when this window took over."""
         super().__init__()
         self._globalClickDetected.connect(self._on_global_mouse_click)
@@ -235,6 +241,7 @@ class MainWindow(QMainWindow):
         self._update_progress_dialog: QProgressDialog | None = None
         self._update_check_manual = False
         self._pending_update = None
+        self._show_update_on_start = bool(show_update and dep("sys").platform == "win32")
 
         self.de_name, self.display_proto = dep("session_display_info")()
         self.tray_supported, self.tray_status_msg = dep("detect_gnome_tray_support")()
@@ -308,8 +315,12 @@ class MainWindow(QMainWindow):
         self.restore_schedule()
         QTimer.singleShot(600, self._maybe_show_blz_guide_first_run)
         if dep("sys").platform == "win32":
-            self._startup_work_due = max(self._startup_work_due, time.monotonic() + 3.5)
-            QTimer.singleShot(2500, lambda: self.check_for_updates(manual=False))
+            if self._show_update_on_start:
+                self._startup_work_due = max(self._startup_work_due, time.monotonic() + 1.5)
+                QTimer.singleShot(300, self._open_pending_update_from_notification)
+            else:
+                self._startup_work_due = max(self._startup_work_due, time.monotonic() + 3.5)
+                QTimer.singleShot(2500, lambda: self.check_for_updates(manual=False))
 
     # --- Appearance (dark / light / corporate / follow system) ----------------
     def _connect_style_hints(self) -> None:
@@ -1085,6 +1096,13 @@ class MainWindow(QMainWindow):
                 reply = json.dumps(status_report(self.settings), ensure_ascii=False)
             elif cmd == "SHOW":
                 self._restore_from_tray()
+                reply = "SHOWN"
+            elif cmd == "SHOW_UPDATE":
+                self._restore_from_tray()
+                if self._pending_update:
+                    QTimer.singleShot(0, self._offer_pending_update)
+                else:
+                    QTimer.singleShot(0, self._open_pending_update_from_notification)
                 reply = "SHOWN"
             elif cmd == "QUIT":
                 reply = "QUIT"
@@ -4171,6 +4189,20 @@ class MainWindow(QMainWindow):
     def _offer_pending_update(self) -> None:
         if self._pending_update:
             self._show_update_available(self._pending_update)
+
+    def _open_pending_update_from_notification(self) -> None:
+        if dep("sys").platform != "win32":
+            return
+        release = dep("load_pending_update")(get_config_dir(), consume=True)
+        if release:
+            self._pending_update = release
+            if hasattr(self, "update_status_lbl"):
+                self.update_status_lbl.setText(
+                    self.tr_key("update_available_status", version=release["version"])
+                )
+            self._show_update_available(release)
+        else:
+            self.check_for_updates(manual=True)
 
     def _download_and_install_update(self, release: dict) -> None:
         asset = release.get("installer_asset")
