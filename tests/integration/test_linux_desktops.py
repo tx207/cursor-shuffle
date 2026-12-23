@@ -351,6 +351,18 @@ class HostEnvironmentTests(unittest.TestCase):
             self.assertEqual(launch(QT_QPA_PLATFORM="wayland"), "wayland:")
             self.assertEqual(launch(QT_QPA_PLATFORM="wayland", **{FORCED_QPA_MARKER: "1"}), "wayland:")
 
+            # The menu entry is written for the user's launches, not for the
+            # background commands of the tray agent.
+            appimage = _write(root / "Cursor.AppImage", "")
+            appimage.chmod(0o755)
+            _write(root / "usr/share/icons/hicolor/scalable/apps/io.github.tx207.cursor-shuffle.svg", "<svg/>")
+            entry = root / "data/applications/io.github.tx207.cursor-shuffle.desktop"
+            installed = {"APPIMAGE": str(appimage), "XDG_DATA_HOME": str(root / "data"), "HOME": tmp}
+            launch(**installed, CURSOR_SHUFFLE_FROM_AGENT="1")
+            self.assertFalse(entry.exists())
+            launch(**installed)
+            self.assertTrue(entry.exists())
+
 
 class SharedFileTests(unittest.TestCase):
     @unittest.skipIf(sys.platform == "win32", "symlinks need privileges")

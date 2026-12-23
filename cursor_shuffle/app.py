@@ -13,6 +13,7 @@ import sys
 import time
 
 from . import APP_ID, APP_NAME, APP_SLUG, APP_VERSION
+from .core import agent
 from .core.host_env import restore_host_environment
 from .core.ipc import IPC_SERVER_NAME, send_ipc_command
 from .core.randomizer import (
@@ -29,11 +30,18 @@ from .core.randomizer import (
 )
 
 
-_VALUE_FLAGS = ("--apply", "--size", "--set-triggers", "--set-mode")
+_VALUE_FLAGS = ("--apply", "--size", "--set-triggers", "--set-mode", "--trigger")
 _BOOL_FLAGS = (
     "--version", "-v", "--status", "--random", "--shuffle-force",
     "--list-triggers", "--default", "--quit", "--background", "--help", "-h",
 )
+# Commands that change what a running tray agent shows or schedules.
+_WRITING_FLAGS = (
+    "--random", "--shuffle-force", "--apply", "--default", "--size",
+    "--set-triggers", "--set-mode",
+)
+# What --trigger accepts: the changes that happen on their own.
+_AUTOMATIC_TRIGGERS = ("timer", "schedule", "startup", "idle")
 
 _USAGE = f"""{APP_NAME} {APP_VERSION}
 
@@ -42,6 +50,8 @@ Usage: cursor-shuffle [options]
 Shuffle / apply
   --random              Rotate using the configured triggers
   --shuffle-force       Rotate immediately, ignoring triggers and cooldown
+  --trigger <id>        With --shuffle-force: an automatic change by the tray
+                        agent (cooldown applies; skipped while the window is open)
   --apply <theme-id>    Apply one theme by id
   --default             Switch every cursor back to the system default
   --size <16-64>        Cursor size in pixels
@@ -54,7 +64,7 @@ Automation
 
 Window
   --background          Start hidden (tray / background mode)
-  --quit                Ask the running window to close
+  --quit                Close the running window and tray agent
   --version, -v         Print the version without loading Qt
   --help, -h            Show this help
 
@@ -141,9 +151,20 @@ def run_headless_cli(args: list[str]) -> int:
         print(",".join(TRIGGER_IDS))
         return 0
 
+    if "--trigger" in args:
+        index = args.index("--trigger") + 1
+        if "--shuffle-force" not in args or index >= len(args) or args[index] not in _AUTOMATIC_TRIGGERS:
+            print(f"--trigger goes with --shuffle-force and one of: {', '.join(_AUTOMATIC_TRIGGERS)}",
+                  file=sys.stderr)
+            return 2
+
     if "--quit" in args:
+        resident = agent.stop()
         sent, _response = send_ipc_command("QUIT")
         if not sent:
+            if resident is not None and agent.is_running():
+                print("Timed out waiting for Cursor Shuffle to close", file=sys.stderr)
+                return 1
             return 0
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
@@ -268,9 +289,16 @@ def run_headless_cli(args: list[str]) -> int:
 
     force = "--shuffle-force" in args
     if "--random" in args or force:
-        sent, resp = send_ipc_command("RANDOM_FORCE" if force else "RANDOM")
-        if sent:
-            return _print_reply(resp)
+        automatic = args[args.index("--trigger") + 1] if "--trigger" in args else ""
+        if automatic:
+            # The window runs its own schedule.
+            if send_ipc_command("STATUS")[0]:
+                print("SKIPPED:window-open")
+                return 0
+        else:
+            sent, resp = send_ipc_command("RANDOM_FORCE" if force else "RANDOM")
+            if sent:
+                return _print_reply(resp)
         from .cursors.xcursor import scan_themes
 
         settings = load_settings_file()
@@ -279,12 +307,15 @@ def run_headless_cli(args: list[str]) -> int:
             return 0
         themes = scan_themes()
         ensure_pool_initialized(settings, themes)
-        plan = plan_shuffle(themes, settings, trigger="manual" if not force else "force")
+        plan = plan_shuffle(themes, settings, trigger=automatic or ("force" if force else "manual"))
         if not plan["pool_size"]:
             settings["shuffle_click_counter"] = plan["click_counter"]
             save_settings_file(settings)
             print("NO_THEMES", file=sys.stderr)
             return 1
+        if plan.get("reason") == "cooldown":
+            print("COOLDOWN")
+            return 0
         if not plan["triggered"] or not plan.get("choice"):
             settings["shuffle_click_counter"] = plan["click_counter"]
             save_settings_file(settings)
@@ -357,10 +388,30 @@ def run_headless_cli(args: list[str]) -> int:
     return -1
 
 
+def _start_agent_instead_of_a_window() -> bool:
+    """``--background``: leave the tray and the schedule to the agent."""
+    if agent.is_running():
+        return True
+    if not agent.available():
+        return False
+    from .cursors.xcursor import USER_THEMES, is_preview_theme_id, scan_themes
+
+    # A crash left a preview on the desktop: let the window repair that.
+    if any(is_preview_theme_id(path.name) for path in USER_THEMES.glob("*")):
+        return False
+    if not agent.wait_for_tray(10):
+        return False
+    load_settings_file()  # moves a 2.x configuration over before the agent reads it
+    agent.write_tray_themes(scan_themes())
+    return agent.start() or agent.is_running()
+
+
 def main() -> None:
     args = sys.argv[1:]
     cli_code = run_headless_cli(args)
     if cli_code >= 0:
+        if any(flag in args for flag in _WRITING_FLAGS):
+            agent.notify_reload()
         sys.exit(cli_code)
 
     unknown = unknown_arguments(args)
@@ -368,6 +419,12 @@ def main() -> None:
         print(f"Unknown option(s): {' '.join(unknown)}\n", file=sys.stderr)
         print(_USAGE, end="", file=sys.stderr)
         sys.exit(2)
+
+    background_mode = "--background" in args
+    if background_mode:
+        sent, _ = send_ipc_command("STATUS", server_name=IPC_SERVER_NAME)
+        if sent or _start_agent_instead_of_a_window():
+            sys.exit(0)
 
     # GUI path: import Qt / the window only now.
     try:
@@ -382,14 +439,8 @@ def main() -> None:
         )
         sys.exit(1)
 
-    background_mode = "--background" in args
-
     if not background_mode:
         sent, _ = send_ipc_command("SHOW", server_name=IPC_SERVER_NAME)
-        if sent:
-            sys.exit(0)
-    else:
-        sent, _ = send_ipc_command("STATUS", server_name=IPC_SERVER_NAME)
         if sent:
             sys.exit(0)
 
@@ -403,6 +454,10 @@ def main() -> None:
     app.setApplicationVersion(APP_VERSION)
     app.setDesktopFileName(APP_ID)
 
+    # The window takes the tray and the schedule over from the agent. Do this
+    # before settings are read, as the agent may still be applying a change.
+    resumed = agent.stop()
+
     try:
         from .core.randomizer import load_settings_file, sanitize_appearance
         from .ui import MainWindow, apply_appearance
@@ -415,7 +470,7 @@ def main() -> None:
         except Exception:
             saved_appearance = "dark"
         apply_appearance(app, saved_appearance)
-        w = MainWindow(start_hidden=background_mode)
+        w = MainWindow(start_hidden=background_mode, resumed=resumed)
         if background_mode:
             if w.tray is not None and w.tray.isVisible() and w.tray_supported:
                 w.hide()

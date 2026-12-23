@@ -37,6 +37,12 @@ jobs:
           cache: pip
           architecture: ${{ matrix.arch }}
 
+      - name: Set up Rust (tray agent)
+        shell: bash
+        run: |
+          rustup toolchain install 1.88.0 --profile minimal
+          rustup default 1.88.0
+
       - name: Install NSIS
         run: choco install nsis --no-progress -y
         shell: pwsh
@@ -89,6 +95,10 @@ jobs:
           $exe = "dist\cursor-shuffle\cursor-shuffle.exe"
           if (-not (Test-Path $exe)) {
             Write-Host "::error::Executable not found: $exe"
+            exit 1
+          }
+          if (-not (Test-Path "dist\cursor-shuffle\cursor-shuffle-agent.exe")) {
+            Write-Host "::error::Tray agent not found beside the executable"
             exit 1
           }
 

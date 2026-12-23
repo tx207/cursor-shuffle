@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import MutableMapping
+from pathlib import Path
 
 # Set by the AppImage's AppRun when it, not the user, chose QT_QPA_PLATFORM.
 FORCED_QPA_MARKER = "CURSOR_SHUFFLE_FORCED_QPA"
@@ -35,6 +36,22 @@ def restore_host_environment(env: MutableMapping[str, str]) -> None:
                 env.pop(name)
     if env.pop(FORCED_QPA_MARKER, None):
         env.pop("QT_QPA_PLATFORM", None)
+
+
+def frozen_executable() -> str:
+    """A path to this build that still works after the process has exited.
+
+    An AppImage runs from a temporary mount, so its ``sys.executable``
+    disappears on exit.  ``APPIMAGE`` is only trusted when the executable
+    lives in ``APPDIR``; another AppImage may have set it for its children.
+    """
+    appimage = os.environ.get("APPIMAGE", "")
+    appdir = os.environ.get("APPDIR", "")
+    if appimage and appdir:
+        mounted = Path(appdir).resolve()
+        if Path(sys.executable).resolve().is_relative_to(mounted):
+            return appimage
+    return sys.executable
 
 
 def host_env() -> dict[str, str]:

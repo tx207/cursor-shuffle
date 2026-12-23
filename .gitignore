@@ -45,3 +45,6 @@ squashfs-root/
 
 
 skills/
+
+# Rust (tray agent)
+agent/target/

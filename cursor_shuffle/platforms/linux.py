@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import APP_ID, APP_NAME
-from ..core.host_env import host_env
+from ..core.host_env import frozen_executable, host_env
 from ..core.i18n import tr
 from ..core.ipc import IPC_SERVER_NAME as IPC_SERVER_NAME  # re-exported for the UI
 from ..core.ipc import send_ipc_command as _send_ipc_command
@@ -668,21 +668,7 @@ class LinuxBackend(PlatformBackend):
             entry_script = Path(__file__).resolve().parents[2] / "main.py"
         return f"{shlex.quote(sys.executable)} {shlex.quote(str(Path(entry_script).resolve()))} {args}".strip()
 
-    @staticmethod
-    def _frozen_executable() -> str:
-        """A path to this build that still works after the process has exited.
-
-        An AppImage runs from a temporary mount, so its ``sys.executable``
-        disappears on exit.  ``APPIMAGE`` is only trusted when the executable
-        lives in ``APPDIR``; another AppImage may have set it for its children.
-        """
-        appimage = os.environ.get("APPIMAGE", "")
-        appdir = os.environ.get("APPDIR", "")
-        if appimage and appdir:
-            mounted = Path(appdir).resolve()
-            if Path(sys.executable).resolve().is_relative_to(mounted):
-                return appimage
-        return sys.executable
+    _frozen_executable = staticmethod(frozen_executable)
 
     # --- GNOME Global Shortcut ---
     @staticmethod

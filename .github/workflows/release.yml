@@ -36,7 +36,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            binutils ca-certificates file git lsb-release wget \
+            binutils ca-certificates file gcc git libc6-dev lsb-release wget \
             libgl1 libegl1 libdbus-1-3 libxkbcommon0 libxkbcommon-x11-0 \
             libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libgtk-3-0 \
             libglib2.0-0 libsm6 libxext6 libxrender1 libfontconfig1 xvfb
@@ -56,6 +56,15 @@ jobs:
           pip install --upgrade pip
           pip install -r requirements.txt
           pip install pyinstaller setuptools
+
+      # The tray agent (agent/) is Rust, and the container has no toolchain.
+      - name: Install Rust
+        run: |
+          wget -q https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
+          chmod +x rustup-init
+          ./rustup-init -y --no-modify-path --profile minimal --default-toolchain 1.88.0
+          rm rustup-init
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Download appimagetool and FUSE 3 runtime
         run: |
@@ -99,6 +108,9 @@ jobs:
           "./Cursor_Shuffle-"*"-x86_64.AppImage" --version
           # --version never imports Qt; --status does.
           "./Cursor_Shuffle-"*"-x86_64.AppImage" --status
+          # There is no session bus here, so a working tray agent reports "no tray".
+          code=0; AppDir/usr/bin/cursor-shuffle-agent --check-tray 0 || code=$?
+          test "$code" = 1
 
       - name: Upload AppImage as workflow artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

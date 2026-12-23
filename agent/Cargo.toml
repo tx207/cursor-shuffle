@@ -1,0 +1,19 @@
+[package]
+name = "cursor-shuffle-agent"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "GPL-3.0-only"
+description = "Cursor Shuffle tray agent: decides when to change the cursor theme"
+publish = false
+
+# No third-party crates: the Win32 calls are declared by hand and the Linux side
+# speaks the D-Bus wire protocol directly.
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -140,6 +140,23 @@ if (-not $SkipPyInstaller) {
         Write-Error "Error: PyInstaller failed or did not create cursor-shuffle.exe"
         exit 1
     }
+
+    # The tray agent (agent\, Rust) holds the tray icon and the schedule while the
+    # window is closed. Link the C runtime in: nothing beside it provides one.
+    Write-Host "`n==> Building the tray agent..." -ForegroundColor Yellow
+    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+        Write-Error "Error: cargo not found. Install Rust from https://rustup.rs to build the tray agent."
+        exit 1
+    }
+    $previousRustFlags = $env:RUSTFLAGS
+    $env:RUSTFLAGS = "-C target-feature=+crt-static"
+    & cargo build --release --locked --manifest-path "$ROOT\agent\Cargo.toml" --target-dir "$ROOT\agent\target"
+    $env:RUSTFLAGS = $previousRustFlags
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Error: building the tray agent failed"
+        exit 1
+    }
+    Copy-Item -Force "$ROOT\agent\target\release\cursor-shuffle-agent.exe" $DIST_DIR
 }
 
 # Create portable ZIP
