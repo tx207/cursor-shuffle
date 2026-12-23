@@ -47,6 +47,15 @@ if [ ! -x "$DIST_DIR/cursor-shuffle" ]; then
     exit 1
 fi
 
+# The tray agent (agent/, Rust) holds the tray icon and the schedule while the
+# window is closed. It goes beside the app, which copies it out of the image.
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "Error: cargo not found. Install Rust (https://rustup.rs) to build the tray agent." >&2
+    exit 1
+fi
+cargo build --release --locked --manifest-path "$ROOT/agent/Cargo.toml" --target-dir "$ROOT/agent/target"
+install -m 755 "$ROOT/agent/target/release/cursor-shuffle-agent" "$DIST_DIR/"
+
 mkdir -p \
     "$APPDIR/usr/bin" \
     "$APPDIR/usr/share/applications" \
@@ -128,7 +137,9 @@ export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-xcb}"
 
 APP_ID="io.github.tx207.cursor-shuffle"
 APPIMAGE_PATH="${APPIMAGE:-}"
-if [ -n "$APPIMAGE_PATH" ] && [ -f "$APPIMAGE_PATH" ] && [ -x "$APPIMAGE_PATH" ]; then
+# The tray agent's background commands leave the menu entry alone.
+if [ -z "${CURSOR_SHUFFLE_FROM_AGENT:-}" ] && \
+    [ -n "$APPIMAGE_PATH" ] && [ -f "$APPIMAGE_PATH" ] && [ -x "$APPIMAGE_PATH" ]; then
     DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
     APPLICATIONS_DIR="$DATA_HOME/applications"
     ICONS_DIR="$DATA_HOME/icons/hicolor/scalable/apps"

@@ -387,6 +387,18 @@ class HostEnvironmentTests(unittest.TestCase):
             self.assertEqual(launch(QT_QPA_PLATFORM="wayland"), "wayland:")
             self.assertEqual(launch(QT_QPA_PLATFORM="wayland", **{FORCED_QPA_MARKER: "1"}), "wayland:")
 
+            # The menu entry is written for the user's launches, not for the
+            # background commands of the tray agent.
+            appimage = _write(root / "Cursor.AppImage", "")
+            appimage.chmod(0o755)
+            _write(root / "usr/share/icons/hicolor/scalable/apps/io.github.tx207.cursor-shuffle.svg", "<svg/>")
+            entry = root / "data/applications/io.github.tx207.cursor-shuffle.desktop"
+            installed = {"APPIMAGE": str(appimage), "XDG_DATA_HOME": str(root / "data"), "HOME": tmp}
+            launch(**installed, CURSOR_SHUFFLE_FROM_AGENT="1")
+            self.assertFalse(entry.exists())
+            launch(**installed)
+            self.assertTrue(entry.exists())
+
 
 class GnomeShortcutTests(unittest.TestCase):
     def test_shortcuts_as_people_write_them(self) -> None:
@@ -493,6 +505,19 @@ class SharedFileTests(unittest.TestCase):
             backend.reset_to_default(24)
             self.assertEqual(settings.read_bytes(), rest)
             self.assertEqual(resources.read_bytes(), b"xterm*title: caf\xe9\n")
+
+    def test_removing_flatpak_grants_keeps_crlf_line_endings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"FLATPAK_USER_DIR": tmp}):
+            override = Path(tmp) / "overrides" / "global"
+            override.parent.mkdir()
+            override.write_bytes(
+                b"[Context]\r\nfilesystems=~/.icons:ro;xdg-data/icons:ro;xdg-download;\r\nshared=network;\r\n"
+            )
+            pb._remove_flatpak_cursor_grants()
+            self.assertEqual(
+                override.read_bytes(),
+                b"[Context]\r\nfilesystems=xdg-download;\r\nshared=network;\r\n",
+            )
 
     def test_theme_names_with_quotes_survive_dconf(self) -> None:
         stored: list[str] = []

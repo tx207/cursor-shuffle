@@ -140,6 +140,10 @@ Section "Main" SecMain
     ${EndIf}
     IfFileExists "$INSTDIR\cursor-shuffle.exe" 0 +2
     Rename "$INSTDIR\cursor-shuffle.exe" "$INSTDIR\cursor-shuffle.exe.previous"
+    ; The tray agent may be running; Windows lets a running program be renamed.
+    Delete "$INSTDIR\cursor-shuffle-agent.exe.previous"
+    IfFileExists "$INSTDIR\cursor-shuffle-agent.exe" 0 +2
+    Rename "$INSTDIR\cursor-shuffle-agent.exe" "$INSTDIR\cursor-shuffle-agent.exe.previous"
     StrCpy $PayloadMoved "1"
 
     SetOutPath "$INSTDIR"
@@ -261,6 +265,7 @@ FunctionEnd
 Function .onInstSuccess
     ; The new payload is fully installed; now remove the previous app version.
     Delete "$INSTDIR\cursor-shuffle.exe.previous"
+    Delete "$INSTDIR\cursor-shuffle-agent.exe.previous"
     RMDir /r "$INSTDIR\_internal.previous"
 
     ; Refresh shell icons and shortcuts
@@ -280,6 +285,9 @@ Function .onInstFailed
     Rename "$INSTDIR\cursor-shuffle.exe.previous" "$INSTDIR\cursor-shuffle.exe"
     IfFileExists "$INSTDIR\_internal.previous" 0 +2
     Rename "$INSTDIR\_internal.previous" "$INSTDIR\_internal"
+    IfFileExists "$INSTDIR\cursor-shuffle-agent.exe.previous" 0 +3
+    Delete "$INSTDIR\cursor-shuffle-agent.exe"
+    Rename "$INSTDIR\cursor-shuffle-agent.exe.previous" "$INSTDIR\cursor-shuffle-agent.exe"
 FunctionEnd
 
 ;--------------------------------------------------------------------
@@ -412,6 +420,8 @@ unNoRunningApp:
     ${If} $1 > 3
         Delete "$INSTDIR\cursor-shuffle.exe"
         Delete "$INSTDIR\cursor-shuffle.exe.previous"
+        Delete "$INSTDIR\cursor-shuffle-agent.exe"
+        Delete "$INSTDIR\cursor-shuffle-agent.exe.previous"
         Delete "$INSTDIR\uninstall.exe"
         RMDir /r "$INSTDIR\_internal"
         RMDir /r "$INSTDIR\_internal.previous"

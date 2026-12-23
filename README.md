@@ -226,6 +226,13 @@ Cursor Shuffle is **single-instance**: launching it again focuses the existing w
 | Print version (no Qt load) | `cursor-shuffle --version` |
 | Show every option | `cursor-shuffle --help` |
 
+**In the background.** AppImage and Windows builds include a small native tray
+agent. Closing the window to the tray (or starting with `--background`) leaves only
+that agent running, with the tray icon and the schedule; the app itself runs when
+you open the window and for each cursor change. Without the agent (a source
+checkout that has not built it, or no tray to show an icon in) the app stays in
+the background itself.
+
 `--status`, `--set-triggers`, `--set-mode`, `--size`, `--quit`, `--version`, and
 `--help` only touch settings and the local IPC socket, so they work over SSH and
 on machines without a display (no Qt GUI libraries needed). `--random` and
@@ -302,6 +309,11 @@ ruff check cursor_shuffle tests main.py
 # Run tests (headless Qt; GUI modules skip themselves when Qt cannot load)
 QT_QPA_PLATFORM=offscreen python3 -m pytest tests/ -q
 
+# Tray agent (Rust 1.82+). Both packaging scripts build it; from source it is
+# optional and picked up from agent/target/release
+cargo test --manifest-path agent/Cargo.toml
+cargo build --release --manifest-path agent/Cargo.toml
+
 # Linux: build AppImage
 pip install pyinstaller
 ./packaging/linux/build-appimage.sh        # -> Cursor_Shuffle-<version>-x86_64.AppImage
@@ -321,12 +333,14 @@ pip install pyinstaller
 
 ```text
 main.py                     thin entrypoint (--version needs no Qt)
+agent/                      tray icon + schedule while the window is closed (Rust)
 cursor_shuffle/
 ├── app.py                  CLI + GUI bootstrap (lazy Qt imports)
 ├── core/
 │   ├── randomizer.py       Shuffle Bag + triggers + pins + migration
 │   ├── i18n.py             translation (vi/en)
 │   ├── ipc.py              single-instance local socket
+│   ├── agent.py            starts, stops and queries the tray agent
 │   ├── host_env.py         clean environment for host programs
 │   └── archive_safe.py     safe ZIP/TAR extraction (path traversal protection)
 ├── cursors/

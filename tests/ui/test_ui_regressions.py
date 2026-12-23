@@ -1239,9 +1239,11 @@ class UiRegressionTests(unittest.TestCase):
             isMinimized=Mock(return_value=False),
             hide=Mock(),
             _restore_from_tray=Mock(),
+            _hand_over_to_agent_later=Mock(),
         )
         MainWindow._on_tray_activated(visible, QSystemTrayIcon.ActivationReason.Trigger)
         visible.hide.assert_called_once_with()
+        visible._hand_over_to_agent_later.assert_called_once_with()
         visible._restore_from_tray.assert_not_called()
 
         # Other activation reasons do nothing.

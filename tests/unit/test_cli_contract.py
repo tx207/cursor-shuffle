@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
@@ -14,7 +15,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from cursor_shuffle.core import randomizer
-from cursor_shuffle.app import _USAGE, run_headless_cli, unknown_arguments
+from cursor_shuffle.app import _USAGE, main, run_headless_cli, unknown_arguments
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -160,6 +161,32 @@ class ChangedCursorTests(unittest.TestCase):
                 self.assertEqual((pack.parent / copy / "cursors" / "default").read_bytes(), b"pointer")
 
 
+class MixedPackTests(unittest.TestCase):
+    def test_a_mixed_change_names_its_pack_like_the_window(self) -> None:
+        settings = randomizer.default_settings()
+        settings.update(shuffle_triggers=["per_role"], random_pool_mode="all")
+        themes = [{"id": name, "name": name, "path": name, "user": True} for name in ("A", "B")]
+        plan = {
+            "triggered": True, "choice": themes[0], "pool_size": 2, "role_assignments": {"default": "A"},
+            "shuffle_bag": [], "role_bags": {}, "click_counter": 0, "clicks_needed": 1,
+        }
+        with (
+            patch("cursor_shuffle.app.send_ipc_command", return_value=(False, "")),
+            patch("cursor_shuffle.app.load_settings_file", return_value=settings),
+            patch("cursor_shuffle.app.save_settings_file"),
+            patch("cursor_shuffle.app.plan_shuffle", return_value=plan),
+            patch("cursor_shuffle.app._apply_from_cli", return_value=True),
+            patch("cursor_shuffle.cursors.xcursor.scan_themes", return_value=themes),
+            patch("cursor_shuffle.cursors.cursor_customization.mixed_theme_sources", return_value={}),
+            patch("cursor_shuffle.cursors.cursor_customization.generate_mixed_cursor_theme",
+                  return_value=("CursorShuffleMixed-new", Path("new"))),
+            patch("cursor_shuffle.cursors.cursor_customization.cleanup_stale_mixed_cursor_themes"),
+            redirect_stdout(StringIO()),
+        ):
+            self.assertEqual(run_headless_cli(["--shuffle-force"]), 0)
+        self.assertEqual(settings["mixed_theme_id"], "CursorShuffleMixed-new")
+
+
 class SetModeTests(unittest.TestCase):
     def test_set_mode_can_turn_startup_off_for_good(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, \
@@ -171,6 +198,68 @@ class SetModeTests(unittest.TestCase):
                 self.assertEqual(run_headless_cli(["--set-mode", "theme_bag"]), 0)
             # What the next launch sees, after migration has run again.
             self.assertEqual(randomizer.load_settings_file()["shuffle_triggers"], ["timer"])
+
+
+class TrayAgentTests(unittest.TestCase):
+    """What the command line does for the tray agent (``--trigger`` and friends)."""
+
+    def _cli(self, args: list[str], *, window_open: bool = False) -> tuple[int, str, Mock]:
+        settings = randomizer.default_settings()
+        settings.update(random_pool_mode="all", shuffle_triggers=["timer"], last_random_at=time.time())
+        themes = [{"id": name, "name": name, "path": name, "user": True} for name in ("A", "B")]
+        ipc = Mock(return_value=(window_open, "OK" if window_open else ""))
+        output = StringIO()
+        with (
+            patch("cursor_shuffle.app.send_ipc_command", ipc),
+            patch("cursor_shuffle.app.load_settings_file", return_value=settings),
+            patch("cursor_shuffle.cursors.xcursor.scan_themes", return_value=themes),
+            redirect_stdout(output),
+            redirect_stderr(StringIO()),
+        ):
+            code = run_headless_cli(args)
+        return code, output.getvalue().strip(), ipc
+
+    def test_trigger_needs_shuffle_force_and_an_automatic_trigger(self) -> None:
+        for args in (["--trigger", "timer"], ["--shuffle-force", "--trigger", "manual"],
+                     ["--shuffle-force", "--trigger"]):
+            self.assertEqual(self._cli(args)[0], 2, args)
+
+    def test_an_automatic_change_respects_the_cooldown(self) -> None:
+        code, output, _ipc = self._cli(["--shuffle-force", "--trigger", "timer"])
+        self.assertEqual((code, output), (0, "COOLDOWN"))
+
+    def test_an_automatic_change_leaves_an_open_window_to_its_own_schedule(self) -> None:
+        code, output, ipc = self._cli(["--shuffle-force", "--trigger", "idle"], window_open=True)
+        self.assertEqual((code, output), (0, "SKIPPED:window-open"))
+        self.assertEqual([c.args for c in ipc.call_args_list], [("STATUS",)])
+
+    def test_quit_also_stops_the_agent(self) -> None:
+        with patch("cursor_shuffle.app.agent.stop", return_value={"next": 0, "clicks": 0}) as stop, patch(
+            "cursor_shuffle.app.agent.is_running", return_value=False
+        ):
+            self.assertEqual(self._cli(["--quit"])[0], 0)
+        stop.assert_called_once_with()
+
+    def _main(self, args: list[str]) -> int:
+        with patch.object(sys, "argv", ["cursor-shuffle", *args]), self.assertRaises(SystemExit) as exit_:
+            main()
+        return exit_.exception.code
+
+    def test_only_commands_that_change_something_wake_the_agent(self) -> None:
+        with patch("cursor_shuffle.app.run_headless_cli", return_value=0), patch(
+            "cursor_shuffle.app.agent.notify_reload"
+        ) as reload_:
+            self.assertEqual(self._main(["--status"]), 0)
+            reload_.assert_not_called()
+            self.assertEqual(self._main(["--apply", "A"]), 0)
+            reload_.assert_called_once_with()
+
+    def test_background_start_leaves_the_tray_to_the_agent(self) -> None:
+        with (
+            patch("cursor_shuffle.app.send_ipc_command", return_value=(False, "")),
+            patch("cursor_shuffle.app.agent.is_running", return_value=True),
+        ):
+            self.assertEqual(self._main(["--background"]), 0)
 
 
 class ProcessLevelTests(unittest.TestCase):

@@ -217,6 +217,18 @@ def _extract_regular_files(archive: zipfile.ZipFile, root_name: str, destination
     return backup_root
 
 
+def _install_theme(source: Path, target: Path) -> None:
+    """Copy a restored theme into place, links included."""
+    shutil.copytree(source, target, symlinks=True)
+    for link in source.rglob("*"):
+        # Windows has two kinds of link, and copytree makes one to a folder
+        # that it has not copied yet as a link to a file.
+        if link.is_symlink() and link.is_dir():
+            copy = target / link.relative_to(source)
+            copy.unlink()
+            os.symlink(os.readlink(link), copy, target_is_directory=True)
+
+
 def _validate_theme_tree(theme_dir: Path) -> list[tuple[str, str]]:
     """Check a theme and return its links as ``(path, target)``, without those leading nowhere."""
     if theme_dir.is_symlink() or not theme_dir.is_dir() or not load_theme_info(theme_dir):
@@ -408,7 +420,7 @@ def restore_backup(
                     shutil.move(str(target), str(safety))
                     moved.append((target, safety))
                 installed.append(target)
-                shutil.copytree(source, target, symlinks=True)
+                _install_theme(source, target)
         except BaseException:
             for target in reversed(installed):
                 shutil.rmtree(target, ignore_errors=True)

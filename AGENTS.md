@@ -10,10 +10,13 @@ The project targets Python 3.10 or later and is licensed under GPL-3.0-only.
 
 ```text
 main.py                  source entry point (stays at the root)
+agent/                   Rust tray agent: tray icon and schedule while the window is
+                         closed; Linux over D-Bus, Windows over Win32, no crates
 cursor_shuffle/
   app.py                 CLI and GUI bootstrap (headless flags, IPC probes)
   core/                  randomizer (Shuffle Bag, triggers, pins, settings), i18n,
-                         ipc (single-instance socket), host_env, archive_safe
+                         ipc (single-instance socket), agent (tray agent client),
+                         host_env, archive_safe
   cursors/               xcursor (discovery/parsing), cur_image (CUR/ANI decoding),
                          windows_cursor (install.inf, pack import), cursor_customization
                          (remap/mixed themes), gnome_cursor_theme (scalable assets)
@@ -42,6 +45,14 @@ scripts/                 headless UI smoke tests
 - A new screen: `ui/views/`; a reusable control or dialog: `ui/components/`;
   colours, spacing, icons or styles: `ui/theme/`.
 - A new distribution format: its own folder under `packaging/`.
+- The tray menu and the automatic triggers exist twice: in `ui/main_window.py`
+  while the window is open, and in `agent/src/` (`menu.rs`, `scheduler.rs`,
+  `settings.rs`, `i18n.rs`) while it is closed. Change both together. The agent
+  never changes a cursor or writes settings; it runs the app's CLI.
+  It also repeats how settings are read (`sanitize_settings`), how the UI
+  language is chosen (`core/i18n.py`) and which Xcursor image is shown
+  (`decode_xcursor`). After changing `_TRAY_ICON_SVG`, run
+  `python scripts/render_agent_icon.py`.
 - Tests: `tests/unit/` if they need no GUI libraries, otherwise
   `tests/integration/` or `tests/ui/`. Keep test file names unique across folders.
 
@@ -142,6 +153,10 @@ When modifying platform integration, cursor parsing, archive handling, backup/re
 - The click-driven preview may write desktop cursor settings, so it must snapshot the current cursor theme first, restore it on every dismiss/hide/quit path, and delete its `CursorShufflePreview-*` theme (see `_cleanup_interrupted_desktop_preview`). Never preview on the desktop when the snapshot cannot be read.
 
 ## Packaging
+
+Both build scripts also build the tray agent with `cargo` (Rust 1.82+). After
+changing it, run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`
+and `cargo test` in `agent/`.
 
 Linux AppImage:
 

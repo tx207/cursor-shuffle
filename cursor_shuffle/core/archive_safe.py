@@ -460,7 +460,9 @@ def check_theme_link(link: Path, root: Path, name: str) -> bool:
     """Raise if ``link`` leads out of ``root``; False if it leads nowhere."""
     if _is_link_loop(link.absolute()):
         return False
-    if not link.resolve().is_relative_to(root.resolve()):
+    # Resolved from the real folder: for a missing target Windows keeps the
+    # spelling it was given (8.3 names such as RUNNER~1), unlike for ``root``.
+    if not (link.parent.resolve() / link.name).resolve().is_relative_to(root.resolve()):
         raise ValueError(tr("err_symlink_escape", name=name, target=os.readlink(link)))
     return link.exists()
 

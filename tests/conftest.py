@@ -13,6 +13,9 @@ from pathlib import Path
 # Qt must stay headless on CI and on developer machines without a display.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_LOGGING_RULES", "qt.qpa.*=false")
+# Never start, stop or signal the developer's tray agent; tests that exercise
+# the agent name their own.
+os.environ["CURSOR_SHUFFLE_AGENT"] = ""
 
 # Make ``import cursor_shuffle`` work regardless of how pytest was invoked
 # (``pytest`` vs ``python -m pytest``), where it was invoked from, and which

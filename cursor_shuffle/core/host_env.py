@@ -44,6 +44,22 @@ def restore_host_environment(env: MutableMapping[str, str]) -> None:
         env.pop("QT_QPA_PLATFORM", None)
 
 
+def frozen_executable() -> str:
+    """A path to this build that still works after the process has exited.
+
+    An AppImage runs from a temporary mount, so its ``sys.executable``
+    disappears on exit.  ``APPIMAGE`` is only trusted when the executable
+    lives in ``APPDIR``; another AppImage may have set it for its children.
+    """
+    appimage = os.environ.get("APPIMAGE", "")
+    appdir = os.environ.get("APPDIR", "")
+    if appimage and appdir:
+        mounted = Path(appdir).resolve()
+        if Path(sys.executable).resolve().is_relative_to(mounted):
+            return appimage
+    return sys.executable
+
+
 def host_env() -> dict[str, str]:
     """Return a copy of the environment that is safe for a host program."""
     env = os.environ.copy()

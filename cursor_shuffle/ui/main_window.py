@@ -46,6 +46,7 @@ from PySide6.QtGui import (
 from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QInputDialog,
@@ -81,6 +82,7 @@ from ..cursors.windows_cursor import (
     usable_themes,
 )
 from ..core.archive_safe import find_themes, is_archive
+from ..core import agent
 from ..core.i18n import Translator, set_default_language
 from ..platforms.linux import IPC_SERVER_NAME, update_ini_section
 from ..core.randomizer import (
@@ -182,7 +184,8 @@ _TRAY_ICON_SVG = (
 class MainWindow(QMainWindow):
     _globalClickDetected = Signal()
 
-    def __init__(self, start_hidden: bool = False):
+    def __init__(self, start_hidden: bool = False, resumed: dict[str, int] | None = None):
+        """``resumed`` is what a tray agent handed back when this window took over."""
         super().__init__()
         self._globalClickDetected.connect(self._on_global_mouse_click)
         self._mouse_listener = dep("GlobalMouseClickListener")(self._globalClickDetected.emit)
@@ -190,6 +193,16 @@ class MainWindow(QMainWindow):
         self.settings = dep("load_settings_file")()
         self.i18n = Translator(self.settings.get("language", "auto"))
         set_default_language(self.settings.get("language", "auto"))
+        self._resumed = resumed
+        if resumed and "clicks" in sanitize_triggers(self.settings.get("shuffle_triggers")):
+            # The agent counted mouse clicks while there was no window.
+            self.settings["shuffle_click_counter"] = resumed["clicks"]
+            self.save_settings()
+        self._keep_resident = False
+        self._startup_work_due = 0.0  # when the delayed start-up jobs will have run
+        self._hand_over_timer = QTimer(self)
+        self._hand_over_timer.setSingleShot(True)
+        self._hand_over_timer.timeout.connect(self._hand_over_to_agent)
         # Views read the palette when constructing their controls and icons.
         self._style_hints = None
         self._appearance_mode = self._apply_appearance(
@@ -295,6 +308,7 @@ class MainWindow(QMainWindow):
         self.restore_schedule()
         QTimer.singleShot(600, self._maybe_show_blz_guide_first_run)
         if dep("sys").platform == "win32":
+            self._startup_work_due = max(self._startup_work_due, time.monotonic() + 3.5)
             QTimer.singleShot(2500, lambda: self.check_for_updates(manual=False))
 
     # --- Appearance (dark / light / corporate / follow system) ----------------
@@ -709,8 +723,11 @@ class MainWindow(QMainWindow):
             self.conflict_lbl.setText("\n".join(lines))
             self.conflict_lbl.setVisible(bool(lines))
 
-    def _arm_timer(self) -> None:
-        """(Re)arm the single-shot interval timer from settings + last rotation."""
+    def _arm_timer(self, next_ts: float = 0.0) -> None:
+        """(Re)arm the single-shot interval timer from settings + last rotation.
+
+        ``next_ts`` continues the countdown of a tray agent.
+        """
         if getattr(self, "_default_mode", False) or "timer" not in sanitize_triggers(
             self.settings.get("shuffle_triggers")
         ):
@@ -724,6 +741,8 @@ class MainWindow(QMainWindow):
         rem_sec = (
             max(5.0, interval_sec - elapsed) if 0 < elapsed < interval_sec else float(interval_sec)
         )
+        if 0 < next_ts - time.time() <= interval_sec:
+            rem_sec = next_ts - time.time()
         self.timer.start(int(rem_sec * 1000))
         self._next_random_ts = time.time() + rem_sec
 
@@ -945,6 +964,9 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        if hasattr(self, "_hand_over_timer"):
+            self._hand_over_timer.stop()
+            self._keep_resident = False
         if hasattr(self, "countdown_ticker") and self.timer.isActive():
             self.countdown_ticker.setInterval(1000)
         if hasattr(self, "preview"):
@@ -2039,10 +2061,7 @@ class MainWindow(QMainWindow):
         if not self.tray:
             return
         self.tray_quick_menu.clear()
-        source_themes = [t for t in self.themes if not is_generated_theme(t)]
-        user_list = [t for t in source_themes if t["user"]]
-        display_list = user_list if user_list else source_themes[:12]
-        for t in display_list[:15]:
+        for t in agent.quick_apply_themes(self.themes):
             # A single "&" would underline the letter behind it.
             act = QAction(t["name"].replace("&", "&&"), self.tray_quick_menu)
             act.setCheckable(True)
@@ -2061,6 +2080,7 @@ class MainWindow(QMainWindow):
         ):
             if self.isVisible() and not self.isMinimized():
                 self.hide()
+                self._hand_over_to_agent_later()
             else:
                 self._restore_from_tray()
 
@@ -2070,6 +2090,43 @@ class MainWindow(QMainWindow):
         self.show()
         self.raise_()
         self.activateWindow()
+
+    # --- Tray agent ----------------------------------------------------------
+    def _hand_over_to_agent_later(self) -> None:
+        """Replace this hidden window with the tray agent to free its memory."""
+        if agent.available():
+            self._hand_over_timer.start(0)
+
+    def _has_unfinished_work(self) -> bool:
+        """Whether exiting now would cut something short."""
+        return bool(
+            self._apply_in_progress
+            or time.monotonic() < self._startup_work_due
+            or self._background_tasks
+            or self._update_check_task is not None
+            or self._update_download_task is not None
+            or QApplication.activePopupWidget() is not None
+            or any(dialog.isVisible() for dialog in self.findChildren(QDialog))
+        )
+
+    def _hand_over_to_agent(self) -> None:
+        if self._quitting or self.isVisible() or self._keep_resident:
+            return
+        # An agent still here is finishing the change it was told to stop after.
+        if self._has_unfinished_work() or agent.is_running():
+            self._hand_over_timer.start(3000)
+            return
+        self._restore_desktop_cursor_preview()
+        if self._desktop_preview_snapshot is not None:
+            return  # restoring failed; only this window still knows the old theme
+        agent.write_tray_themes(self.themes)
+        next_ts = self._next_random_ts if self.timer.isActive() else 0.0
+        # A second launch must not be answered by a window that is about to exit.
+        self.ipc_server.close()
+        if agent.start(resume=True, next_ts=next_ts):
+            self._quit_application()
+        else:
+            self.setup_ipc_server()
 
     def _shutdown_preview_workers(self) -> None:
         self._stop_toast_animation()
@@ -2137,6 +2194,7 @@ class MainWindow(QMainWindow):
         if behavior == "tray" and self.tray is not None and self.tray.isVisible():
             event.ignore()
             self.hide()
+            self._hand_over_to_agent_later()
             return
         if behavior == "minimize":
             event.ignore()
@@ -3265,16 +3323,25 @@ class MainWindow(QMainWindow):
         return True
 
     def restore_schedule(self) -> None:
+        # Only the schedule set up at launch takes over from the tray agent.
+        resumed, self._resumed = self._resumed, None
         if getattr(self, "_default_mode", False):
             self._set_default_mode(True)
             self._tick_countdown()
             return
         triggers = sanitize_triggers(self.settings.get("shuffle_triggers"))
-        if "startup" in triggers:
+        # Taking over from the tray agent is not the start of a session.
+        if "startup" in triggers and resumed is None:
             delay_ms = max(0, int(self.settings.get("startup_delay_seconds", 1) or 0)) * 1000
+            self._startup_work_due = time.monotonic() + delay_ms / 1000 + 1
             QTimer.singleShot(delay_ms, lambda: self.randomize(trigger="startup"))
+        if resumed is not None:
+            # The agent has seen to this minute's scheduled change.
+            from datetime import datetime
 
-        self._arm_timer()
+            self._schedule_fired_key = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+        self._arm_timer(resumed["next"] if resumed else 0.0)
         self._update_status_indicator()
         self._tick_countdown()
 
@@ -4059,6 +4126,7 @@ class MainWindow(QMainWindow):
         if self.isVisible():
             self._show_update_available(release)
         elif self.tray is not None and self.tray.isVisible():
+            self._keep_resident = True  # the notification needs this process
             self.tray.showMessage(
                 self.tr_key("update_notification_title"),
                 self.tr_key("update_notification_body", version=release["version"]),

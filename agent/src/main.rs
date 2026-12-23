@@ -1,0 +1,549 @@
+//! Cursor Shuffle's resident part: the tray icon and the schedule while the
+//! window is closed. Changing the cursor, and the window itself, are the Python
+//! app, which runs only while it is doing something.
+//!
+//! ```text
+//! cursor-shuffle-agent --config-dir DIR --listen SOCKET [--icon-root DIR]...
+//!                      [--resume] [--next SECONDS] -- PROGRAM [ARG]...
+//! cursor-shuffle-agent --check-tray SECONDS
+//! ```
+//! `PROGRAM [ARG]...` is how to start the app. All paths (and the name of the
+//! command socket or pipe) come from the app, which passes them in, so that the
+//! agent never has to guess where settings and themes live.
+//!
+//! The app stops the agent while its window is open and starts it again when the
+//! window closes to the tray. `--resume` marks such a start, which is not the
+//! start of a session, and `--next` (seconds since the Unix epoch) carries the
+//! window's countdown over. `--check-tray` only reports, by its exit status,
+//! whether an icon would be shown.
+//!
+//! The socket (a named pipe on Windows) takes one line per connection and
+//! answers with one line: `STATUS`, `RELOAD` or `QUIT`. The reply to `QUIT`
+//! hands the countdown and the click count back; a change in progress is
+//! finished before the agent exits.
+
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
+#[cfg(unix)]
+mod dbus;
+mod i18n;
+mod icon;
+mod json;
+mod log;
+mod menu;
+#[cfg_attr(unix, path = "linux/mod.rs")]
+#[cfg_attr(windows, path = "windows.rs")]
+mod platform;
+mod runner;
+mod scheduler;
+mod settings;
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::i18n::Labels;
+use crate::icon::Image;
+use crate::log::Log;
+use crate::runner::{AppCommand, Job};
+use crate::scheduler::Scheduler;
+use crate::settings::{QuickTheme, Settings};
+
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+const OPEN_DEBOUNCE: Duration = Duration::from_secs(2);
+
+/// Everything that can wake the main loop.
+pub enum Event {
+    /// The user picked something in the tray.
+    #[cfg_attr(unix, allow(dead_code))]
+    Action(Action),
+    /// A line from another process; the answer goes back through `reply`.
+    Control {
+        command: String,
+        reply: Sender<String>,
+        /// Disconnects once the answer has been written.
+        written: Receiver<()>,
+    },
+    /// A command for the app ended; `detail` is set if it failed.
+    Done { job: Job, detail: Option<String> },
+    /// A mouse button went down somewhere on the desktop.
+    #[cfg_attr(windows, allow(dead_code))]
+    Click,
+    /// A D-Bus message for us, or `None` when the bus went away.
+    #[cfg(unix)]
+    Bus(Option<Box<dbus::Message>>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Show the window. Wayland hosts hand out a token that lets it take focus.
+    Open(Option<String>),
+    Shuffle,
+    DefaultCursor,
+    /// Quick Apply of a theme id.
+    Apply(String),
+    Quit,
+}
+
+/// What the tray shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct View {
+    pub labels: Labels,
+    pub can_shuffle: bool,
+    /// The active theme, whose arrow is the icon; empty for the system default.
+    pub theme: String,
+    /// Quick Apply entries.
+    pub themes: Vec<QuickTheme>,
+    /// Changes with every rotation, as a generated theme keeps its name.
+    pub revision: u64,
+}
+
+impl View {
+    pub fn image(&self, roots: &[PathBuf]) -> Image {
+        icon::theme_image(roots, &self.theme).unwrap_or_else(icon::default_image)
+    }
+}
+
+struct Options {
+    config_dir: PathBuf,
+    listen: PathBuf,
+    icon_roots: Vec<PathBuf>,
+    resume: bool,
+    next: Option<f64>,
+    app: AppCommand,
+}
+
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Options, String> {
+    let mut args = args.into_iter();
+    let mut config_dir = None;
+    let mut listen = None;
+    let mut icon_roots = Vec::new();
+    let mut resume = false;
+    let mut next = None;
+    let mut app = AppCommand::default();
+    while let Some(arg) = args.next() {
+        let mut value = || {
+            args.next()
+                .ok_or_else(|| format!("{} needs a value", arg.to_string_lossy()))
+        };
+        match arg.to_str() {
+            Some("--config-dir") => config_dir = Some(PathBuf::from(value()?)),
+            Some("--listen") => listen = Some(PathBuf::from(value()?)),
+            Some("--icon-root") => icon_roots.push(PathBuf::from(value()?)),
+            Some("--resume") => resume = true,
+            Some("--next") => {
+                next = value()?.to_str().and_then(|text| text.parse().ok());
+                if next.is_none() {
+                    return Err("--next needs a time in seconds".into());
+                }
+            }
+            Some("--") => {
+                app.program = args.next().ok_or("no app command after --")?;
+                app.args = args.collect();
+                break;
+            }
+            _ => return Err(format!("unknown argument {}", arg.to_string_lossy())),
+        }
+    }
+    if app.program.is_empty() {
+        return Err("no app command after --".into());
+    }
+    Ok(Options {
+        config_dir: config_dir.ok_or("--config-dir is required")?,
+        listen: listen.ok_or("--listen is required")?,
+        icon_roots,
+        resume,
+        next,
+        app,
+    })
+}
+
+fn now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+struct Agent {
+    options: Options,
+    log: Log,
+    events: Sender<Event>,
+    scheduler: Scheduler,
+    desktop: platform::Desktop,
+    file_state: Option<(SystemTime, u64)>,
+    themes: Vec<QuickTheme>,
+    themes_state: Option<(SystemTime, u64)>,
+    /// A menu pick made while a command was running.
+    pending: Option<Job>,
+    /// Told to quit; exits once the running command has ended.
+    stopping: bool,
+    last_idle_check: Instant,
+    last_open: Option<Instant>,
+}
+
+enum Flow {
+    Continue,
+    Stop,
+}
+
+impl Agent {
+    fn settings_path(&self) -> PathBuf {
+        self.options.config_dir.join("settings.json")
+    }
+
+    fn themes_path(&self) -> PathBuf {
+        self.options.config_dir.join("tray_themes.json")
+    }
+
+    /// The settings if the file changed since the last look.
+    fn read_if_changed(&mut self) -> Option<Settings> {
+        let state = stat(&self.settings_path());
+        if state == self.file_state {
+            return None;
+        }
+        self.file_state = state;
+        match settings::load(&self.settings_path()) {
+            Ok(settings) => Some(settings),
+            Err(e) => {
+                // Keep going on what we had; the next write is picked up.
+                self.log.line(&format!("cannot read settings: {e}"));
+                None
+            }
+        }
+    }
+
+    fn reload(&mut self) {
+        if let Some(settings) = self.read_if_changed() {
+            self.scheduler.reload(settings, now());
+        }
+        let state = stat(&self.themes_path());
+        if state != self.themes_state {
+            self.themes_state = state;
+            self.themes = settings::load_themes(&self.themes_path());
+        }
+    }
+
+    fn view(&self) -> View {
+        let settings = self.scheduler.settings();
+        let theme = if settings.default_mode {
+            String::new()
+        } else {
+            settings.active_theme.clone()
+        };
+        View {
+            labels: i18n::labels(
+                &settings.language,
+                |name| std::env::var(name).ok(),
+                platform::system_is_vietnamese,
+            ),
+            can_shuffle: !settings.default_mode,
+            theme,
+            themes: self.themes.clone(),
+            revision: settings.last_random_at.to_bits(),
+        }
+    }
+
+    fn start(&mut self, job: Job) {
+        let trigger = job.trigger();
+        self.log.line(&format!("run {job:?}"));
+        self.scheduler.started(trigger, now());
+        runner::run(
+            &self.options.app,
+            job,
+            COMMAND_TIMEOUT,
+            self.log.file(),
+            self.events.clone(),
+        );
+    }
+
+    /// A menu pick: run it now, or as soon as the running command ends.
+    fn pick(&mut self, job: Job) {
+        if self.scheduler.busy() {
+            self.pending = Some(job);
+        } else {
+            self.start(job);
+        }
+    }
+
+    fn open(&mut self, token: Option<&str>) {
+        // A double click must not start two windows before the first one can
+        // be asked to show itself.
+        if self
+            .last_open
+            .is_some_and(|at| at.elapsed() < OPEN_DEBOUNCE)
+        {
+            return;
+        }
+        self.last_open = Some(Instant::now());
+        platform::allow_foreground();
+        if let Err(e) = runner::open(&self.options.app, token) {
+            self.log.line(&format!("cannot open the app: {e}"));
+        }
+    }
+
+    fn act(&mut self, action: Action) -> Flow {
+        self.reload();
+        match action {
+            Action::Open(token) => self.open(token.as_deref()),
+            Action::Shuffle => {
+                if let Some(trigger) = self.scheduler.manual() {
+                    self.start(Job::Shuffle(trigger));
+                }
+            }
+            Action::DefaultCursor => self.pick(Job::DefaultCursor),
+            Action::Apply(theme_id) => self.pick(Job::Apply(theme_id)),
+            Action::Quit => return Flow::Stop,
+        }
+        Flow::Continue
+    }
+
+    fn control(&mut self, command: &str) -> (String, Flow) {
+        self.reload();
+        let reply = match command {
+            "STATUS" => format!(
+                "AGENT tray={} next={} clicks={} pid={} version={}",
+                u8::from(self.desktop.has_tray()),
+                self.scheduler.next_due().map_or(0, |due| due as u64),
+                self.scheduler.click_count(),
+                std::process::id(),
+                env!("CARGO_PKG_VERSION"),
+            ),
+            "RELOAD" => "OK".into(),
+            "QUIT" => {
+                self.stopping = true;
+                format!(
+                    "OK next={} clicks={}",
+                    self.scheduler.next_due().map_or(0, |due| due as u64),
+                    self.scheduler.click_count(),
+                )
+            }
+            _ => "ERROR:unknown-command".into(),
+        };
+        if self.stopping && !self.scheduler.busy() {
+            return (reply, Flow::Stop);
+        }
+        (reply, Flow::Continue)
+    }
+
+    fn handle(&mut self, event: Event) -> Flow {
+        match event {
+            Event::Action(action) => return self.act(action),
+            Event::Control {
+                command,
+                reply,
+                written,
+            } => {
+                let (answer, flow) = self.control(command.trim());
+                let _ = reply.send(answer);
+                if let Flow::Stop = flow {
+                    // Do not exit before the caller has its answer.
+                    let _ = written.recv_timeout(Duration::from_secs(1));
+                }
+                return flow;
+            }
+            Event::Done { job, detail } => {
+                if let Some(detail) = detail {
+                    self.log.line(&format!("{job:?} failed: {detail}"));
+                }
+                let settings = self.read_if_changed();
+                self.scheduler.finished(settings, now());
+                if self.stopping {
+                    return Flow::Stop;
+                }
+                if let Some(job) = self.pending.take() {
+                    self.start(job);
+                }
+            }
+            Event::Click => {
+                if let Some(trigger) = self.scheduler.click() {
+                    self.start(Job::Shuffle(trigger));
+                }
+            }
+            #[cfg(unix)]
+            Event::Bus(Some(message)) => {
+                if let Some(action) = self.desktop.handle(*message) {
+                    return self.act(action);
+                }
+            }
+            #[cfg(unix)]
+            Event::Bus(None) => {
+                // The session is over; a later login starts a fresh agent.
+                self.log.line("session bus closed");
+                return Flow::Stop;
+            }
+        }
+        Flow::Continue
+    }
+
+    fn run(&mut self, events: &Receiver<Event>) {
+        loop {
+            self.reload();
+            let time = now();
+            if let Some(trigger) = self.scheduler.poll(time, platform::local_time()) {
+                self.start(Job::Shuffle(trigger));
+            }
+            let tick = Duration::from_secs_f64(scheduler::TICK);
+            if self.scheduler.idle_wanted() && self.last_idle_check.elapsed() >= tick {
+                self.last_idle_check = Instant::now();
+                let idle = self.desktop.idle_seconds();
+                if let Some(trigger) = self.scheduler.idle_sample(idle) {
+                    self.start(Job::Shuffle(trigger));
+                }
+            }
+            self.desktop
+                .listen_for_clicks(self.scheduler.clicks_wanted());
+            let view = self.view();
+            self.desktop.show(view);
+
+            match events.recv_timeout(self.scheduler.wait_for(now())) {
+                Ok(event) => match self.handle(event) {
+                    Flow::Continue => {}
+                    Flow::Stop => return,
+                },
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        }
+    }
+}
+
+/// The seconds of a `--check-tray` command line.
+fn tray_check(args: &[OsString]) -> Option<Duration> {
+    match args {
+        [flag, seconds] if flag == "--check-tray" => {
+            let seconds = seconds.to_str()?.parse().ok()?;
+            Some(Duration::from_secs(seconds))
+        }
+        _ => None,
+    }
+}
+
+/// Cheap change detection for the files the app writes.
+fn stat(path: &std::path::Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+fn main() -> ExitCode {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if let Some(wait) = tray_check(&args) {
+        return if platform::tray_available(wait) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    let options = match parse_args(args) {
+        Ok(options) => options,
+        Err(e) => {
+            eprintln!("cursor-shuffle-agent: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let _ = std::fs::create_dir_all(&options.config_dir);
+    let log = Log::new(options.config_dir.join("agent.log"));
+    let (events, receiver) = mpsc::channel();
+
+    let endpoint = match platform::Endpoint::listen(&options.listen, events.clone()) {
+        Ok(Some(endpoint)) => endpoint,
+        Ok(None) => return ExitCode::SUCCESS, // another agent is running
+        Err(e) => {
+            log.line(&format!("cannot listen for commands: {e}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    log.line(concat!("agent ", env!("CARGO_PKG_VERSION"), " started"));
+
+    let settings = settings::load(&options.config_dir.join("settings.json")).unwrap_or_else(|e| {
+        log.line(&format!("cannot read settings: {e}"));
+        // Do nothing on our own until the file can be read.
+        Settings {
+            timer: false,
+            ..Settings::default()
+        }
+    });
+    let mut scheduler = Scheduler::new(settings, now());
+    if options.resume {
+        scheduler.resume(options.next, now(), platform::local_time());
+    }
+    let desktop = platform::Desktop::new(events.clone(), options.icon_roots.clone());
+    let mut agent = Agent {
+        scheduler,
+        desktop,
+        file_state: None,
+        themes: Vec::new(),
+        themes_state: None,
+        pending: None,
+        stopping: false,
+        last_idle_check: Instant::now(),
+        last_open: None,
+        log,
+        events,
+        options,
+    };
+    agent.file_state = stat(&agent.settings_path());
+    agent.reload();
+
+    agent.run(&receiver);
+    // Nobody answers commands from here on.
+    drop(receiver);
+    endpoint.close();
+    agent.log.line("agent stopped");
+    ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Result<Options, String> {
+        parse_args(list.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn the_app_command_is_everything_after_the_separator() {
+        let options = args(&[
+            "--config-dir",
+            "/c",
+            "--listen",
+            "/s",
+            "--icon-root",
+            "/a",
+            "--icon-root",
+            "/b",
+            "--",
+            "py",
+            "main.py",
+            "--config-dir",
+        ])
+        .unwrap();
+        assert_eq!(options.icon_roots.len(), 2);
+        assert_eq!(options.app.program, "py");
+        assert_eq!(options.app.args, ["main.py", "--config-dir"]);
+    }
+
+    #[test]
+    fn a_tray_check_takes_seconds_and_nothing_else() {
+        let check =
+            |list: &[&str]| tray_check(&list.iter().map(OsString::from).collect::<Vec<_>>());
+        assert_eq!(
+            check(&["--check-tray", "10"]),
+            Some(Duration::from_secs(10))
+        );
+        assert_eq!(check(&["--check-tray"]), None);
+        assert_eq!(check(&["--check-tray", "soon"]), None);
+        assert_eq!(check(&["--check-tray", "1", "--resume"]), None);
+    }
+
+    #[test]
+    fn incomplete_command_lines_are_refused() {
+        assert!(args(&[]).is_err());
+        assert!(args(&["--config-dir", "/c", "--listen", "/s"]).is_err());
+        assert!(args(&["--config-dir", "/c", "--listen", "/s", "--"]).is_err());
+        assert!(args(&["--config-dir", "/c", "--", "app"]).is_err());
+        assert!(args(&["--listen", "/s", "--", "app"]).is_err());
+        assert!(args(&["--nope"]).is_err());
+    }
+}
