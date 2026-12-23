@@ -11,10 +11,10 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from ..core.archive_safe import validate_internal_symlinks
-from ..core.i18n import tr
-from ..core.randomizer import CANONICAL_ROLES, is_generated_theme, is_mixed_theme
-from .windows_cursor import SYMLINK_ALIASES, theme_dirname
+from cursor_shuffle.core.archive_safe import validate_internal_symlinks
+from cursor_shuffle.core.i18n import tr
+from cursor_shuffle.core.randomizer import CANONICAL_ROLES, is_generated_theme, is_mixed_theme
+from cursor_engines.windows_pack import SYMLINK_ALIASES, theme_dirname
 from .xcursor import (
     PREVIEW_THEME_PREFIX,
     find_cursor_file,

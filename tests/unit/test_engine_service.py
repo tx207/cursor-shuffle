@@ -59,7 +59,7 @@ def test_ping_capabilities_and_folder_actions() -> None:
 
 def test_pack_folders_actions_use_the_host_context() -> None:
     stored: dict = {}
-    from cursor_shuffle.core.folder_tree import FolderTree
+    from cursor_engines.folder_tree import FolderTree
 
     def _set(data):
         stored.clear()

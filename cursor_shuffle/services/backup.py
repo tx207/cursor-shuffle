@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
 from .. import APP_VERSION
-from ..core.archive_safe import check_theme_link, create_links
-from ..core.i18n import tr
-from ..core.randomizer import (
+from cursor_shuffle.core.archive_safe import check_theme_link, create_links
+from cursor_shuffle.core.i18n import tr
+from cursor_shuffle.core.randomizer import (
     canonical_role_assignments,
     default_settings,
     get_config_dir,

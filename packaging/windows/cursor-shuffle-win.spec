@@ -15,7 +15,7 @@ a = Analysis(
     binaries=[],
     datas=[(str(ROOT / 'data'), 'data')],
     hiddenimports=[
-        'cursor_shuffle.cursors.wincursor',
+        'cursor_engines.wincursor',
         'PIL.PngImagePlugin',
         'PySide6.QtCore',
         'PySide6.QtGui',

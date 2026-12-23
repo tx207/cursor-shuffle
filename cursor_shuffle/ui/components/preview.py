@@ -48,7 +48,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ...core.folder_tree import ROOT_ID, FolderTree
+from cursor_engines.folder_tree import ROOT_ID, FolderTree
 from ...core.i18n import Translator
 from ...cursors.xcursor import (
     CursorFileGroup,

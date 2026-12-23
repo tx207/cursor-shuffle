@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 
 from ..services.update_checker import check_latest_release, download_release_installer
-from ..cursors.windows_cursor import WindowsImportCancelled
+from cursor_engines.windows_pack import WindowsImportCancelled
 from ..cursors.xcursor import get_cached_xcursor_images, prime_thumbnail_cache
 
 

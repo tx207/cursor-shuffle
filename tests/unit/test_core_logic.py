@@ -41,7 +41,7 @@ from cursor_shuffle.cursors.cursor_customization import (
     create_preview_cursor_theme,
     remove_preview_cursor_themes,
 )
-from cursor_shuffle.cursors.windows_cursor import parse_install_inf
+from cursor_engines.windows_pack import parse_install_inf
 from cursor_shuffle.cursors.xcursor import (
     PREVIEW_THEME_PREFIX,
     find_cursor_file,

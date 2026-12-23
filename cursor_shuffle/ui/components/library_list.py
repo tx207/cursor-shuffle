@@ -315,7 +315,7 @@ class ThemeLibraryList(QListWidget):
     """Library list with one explicit checkbox hit-area and drag-drop import.
 
     Rows are packs grouped into collapsible folders (see
-    :mod:`cursor_shuffle.core.folder_tree`): folder heading rows are not
+    :mod:`cursor_engines.folder_tree`): folder heading rows are not
     selectable, dragging a pack/folder row reorders/regroups it (reported
     via :signal:`nodeDropRequested`), and dropping OS files still imports.
     """

@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from cursor_shuffle import APP_VERSION
-from cursor_shuffle.core.folder_tree import FolderTree
+from cursor_engines.folder_tree import FolderTree
 
 __all__ = [
     "ENGINE_ACTIONS",

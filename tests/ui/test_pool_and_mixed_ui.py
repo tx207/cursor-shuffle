@@ -28,7 +28,7 @@ import cursor_shuffle.ui
 from cursor_shuffle.core.i18n import Translator
 from cursor_shuffle.core.randomizer import CANONICAL_ROLES, default_settings, migrate_triggers
 from cursor_shuffle.cursors.cursor_customization import custom_theme_id
-from cursor_shuffle.cursors.windows_cursor import WindowsImportResult
+from cursor_engines.windows_pack import WindowsImportResult
 from cursor_shuffle.cursors.xcursor import load_theme_info
 from cursor_shuffle.platforms.linux import GlobalMouseClickListener
 from cursor_shuffle.ui import MainWindow
@@ -234,7 +234,7 @@ class ImportUiTests(_WindowTestCase):
     def test_a_folder_with_very_many_files_is_searched_in_the_background(self) -> None:
         self._theme(self.source / "repo" / "a" / "b" / "Deep", "Deep")
         (self.source / "repo" / "1.txt").write_bytes(b"")
-        with patch("cursor_shuffle.cursors.windows_cursor._QUICK_SCAN_NAMES", 1):
+        with patch("cursor_engines.windows_pack._QUICK_SCAN_NAMES", 1):
             self._import(self.source / "repo")
         self.assertEqual(self._installed(), {"Deep"})
 

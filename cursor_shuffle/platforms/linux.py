@@ -20,7 +20,7 @@ from typing import Any
 
 from .. import APP_ID, APP_NAME
 from ..core.host_env import frozen_executable, host_env, user_dir
-from ..core.i18n import tr
+from cursor_shuffle.core.i18n import tr
 from ..core.ipc import IPC_SERVER_NAME as IPC_SERVER_NAME  # re-exported for the UI
 from ..core.ipc import ipc_server_name_for_user
 from ..core.ipc import send_ipc_command as _send_ipc_command

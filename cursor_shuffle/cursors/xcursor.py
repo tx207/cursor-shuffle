@@ -3,7 +3,7 @@
 Linux themes use the standard Xcursor raw-ARGB representation.  Windows
  themes created by Cursor Shuffle use the same ``index.theme``/``cursors``
 layout, but contain native ``.cur``/``.ani`` files; those are decoded by
-:mod:`cursor_shuffle.cursors.windows_cursor` when previews are requested.
+:mod:`cursor_engines.windows_pack` when previews are requested.
 """
 
 from __future__ import annotations
@@ -24,8 +24,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from PySide6.QtGui import QIcon, QImage
 
 from .. import APP_ID
-from ..core.randomizer import CANONICAL_ROLES
-from .windows_cursor import (
+from cursor_shuffle.core.randomizer import CANONICAL_ROLES
+from cursor_engines.windows_pack import (
     SYMLINK_ALIASES,
     XCURSOR_ROLE_NAMES,
     map_windows_filename,
@@ -360,7 +360,7 @@ def parse_xcursor_images(
     if should_cancel is not None and should_cancel():
         return []
     if filepath.suffix.lower() in (".cur", ".ani"):
-        from .cur_image import parse_windows_cursor
+        from cursor_shuffle.cursors.cur_image import parse_windows_cursor
 
         frames = parse_windows_cursor(filepath, preferred_size)
         return [] if should_cancel is not None and should_cancel() else frames
@@ -636,7 +636,7 @@ def extract_preview_frames(
     if cursor_file is None or (should_cancel is not None and should_cancel()):
         return []
     if cursor_file.suffix.lower() in (".cur", ".ani"):
-        from .cur_image import parse_windows_cursor
+        from cursor_shuffle.cursors.cur_image import parse_windows_cursor
 
         frames = parse_windows_cursor(cursor_file, preferred_size)
     elif should_cancel is None:

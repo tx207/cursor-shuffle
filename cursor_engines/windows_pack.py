@@ -25,9 +25,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterator
 
-from ..core.archive_safe import decode_unmarked, extract_archive_safely
-from ..core.i18n import tr
-from ..core.randomizer import CANONICAL_ROLES
+from cursor_shuffle.core.archive_safe import decode_unmarked, extract_archive_safely
+from cursor_shuffle.core.i18n import tr
+from cursor_shuffle.core.randomizer import CANONICAL_ROLES
 
 __all__ = [
     "CANONICAL_ROLES",
@@ -48,14 +48,14 @@ __all__ = [
 
 def parse_windows_cursor(filepath: Path, preferred_size: int = 24):
     """Lazy re-export of the native CUR/ANI preview decoder."""
-    from .cur_image import parse_windows_cursor as decoder
+    from cursor_shuffle.cursors.cur_image import parse_windows_cursor as decoder
 
     return decoder(Path(filepath), preferred_size)
 
 
 def validate_windows_cursor_bytes(data: bytes) -> bool:
     """Lazy re-export of structural CUR/ANI validation."""
-    from .cur_image import validate_windows_cursor_bytes as validator
+    from cursor_shuffle.cursors.cur_image import validate_windows_cursor_bytes as validator
 
     return validator(data)
 

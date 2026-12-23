@@ -1,8 +1,8 @@
 """Windows ``.cur``/``.ani`` pack → Linux Xcursor conversion engine.
 
 Thin, stable facade over the app's built-in converter
-(:func:`cursor_shuffle.cursors.windows_cursor.build_windows_theme` with
-``native=False`` and :mod:`cursor_shuffle.cursors.wincursor`).  It accepts
+(:func:`cursor_engines.windows_pack.build_windows_theme` with
+``native=False`` and :mod:`cursor_engines.wincursor`).  It accepts
 the same sources the app imports — a folder, a ZIP, an ``.inf`` file, or a
 single ``.cur``/``.ani`` — maps the files to the 15 canonical roles (honouring
 the pack's INF scheme when present), converts every image to standard
@@ -21,8 +21,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from cursor_shuffle.cursors.wincursor import ConvertOptions, CursorFormatError, convert_cursor_file
-from cursor_shuffle.cursors.windows_cursor import WindowsImportResult, build_windows_theme
+from cursor_engines.wincursor import ConvertOptions, CursorFormatError, convert_cursor_file
+from cursor_engines.windows_pack import WindowsImportResult, build_windows_theme
 
 __all__ = [
     "ConvertOptions",

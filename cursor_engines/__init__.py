@@ -4,6 +4,9 @@
 Module          Engine
 ==============  ================================================================
 ``folder_tree``          Nested, collapsible folders over opaque item ids
+``windows_pack``         Windows pack import: role mapping, INF schemes,
+                         theme building (native or converted)
+``wincursor``            Low-level ``.cur``/``.ani`` decode + Xcursor encode
 ``windows_to_xcursor``   Windows ``.cur``/``.ani`` packs → Xcursor themes
 ``xcursor_to_windows``   Xcursor themes → Windows ``.cur``/``.ani`` packs
 ``service``              JSON request dispatch shared by window and CLI
@@ -16,23 +19,29 @@ Quick start (from the repository root, or anywhere after ``pip install .``)::
     from cursor_engines.windows_to_xcursor import convert_windows_pack_to_xcursor
 
 See ``README.md`` in this folder for the full import guide and examples.
+
+Imports are lazy (PEP 562): touching ``cursor_engines.folder_tree`` — as
+``cursor_shuffle.core.randomizer`` does at startup — must not drag the
+converters or Qt-adjacent modules in with it.
 """
 
-from .folder_tree import ROOT_ID, FolderRow, FolderTree
-from .windows_to_xcursor import (
-    ConvertOptions,
-    convert_windows_file_to_xcursor,
-    convert_windows_pack_to_xcursor,
-    convert_windows_zip_to_xcursor,
-)
-from .xcursor_to_windows import (
-    WINDOWS_ROLE_SLOTS,
-    convert_xcursor_file_to_windows,
-    convert_xcursor_theme_to_windows,
-    encode_ani,
-    encode_cur,
-    encode_windows_cursor,
-)
+from typing import Any
+
+_LAZY: dict[str, str] = {
+    "ROOT_ID": "folder_tree",
+    "FolderRow": "folder_tree",
+    "FolderTree": "folder_tree",
+    "ConvertOptions": "windows_to_xcursor",
+    "convert_windows_file_to_xcursor": "windows_to_xcursor",
+    "convert_windows_pack_to_xcursor": "windows_to_xcursor",
+    "convert_windows_zip_to_xcursor": "windows_to_xcursor",
+    "WINDOWS_ROLE_SLOTS": "xcursor_to_windows",
+    "convert_xcursor_file_to_windows": "xcursor_to_windows",
+    "convert_xcursor_theme_to_windows": "xcursor_to_windows",
+    "encode_ani": "xcursor_to_windows",
+    "encode_cur": "xcursor_to_windows",
+    "encode_windows_cursor": "xcursor_to_windows",
+}
 
 __all__ = [
     "ROOT_ID",
@@ -49,3 +58,16 @@ __all__ = [
     "encode_cur",
     "encode_windows_cursor",
 ]
+
+
+def __getattr__(name: str) -> Any:
+    module_name = _LAZY.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    import importlib
+
+    return getattr(importlib.import_module(f".{module_name}", __name__), name)
+
+
+def __dir__() -> list[str]:
+    return sorted(__all__)

@@ -22,11 +22,11 @@ except ImportError:  # Allows parser/unit tests on non-Windows hosts.
     winreg = None  # type: ignore[assignment]
 
 from .. import APP_ID, APP_NAME
-from ..core.i18n import tr
+from cursor_shuffle.core.i18n import tr
 from ..core.ipc import ipc_server_name_for_user
 from ..core.ipc import send_ipc_command as _send_ipc_command
 from .factory import PlatformBackend
-from ..core.randomizer import CANONICAL_ROLES
+from cursor_shuffle.core.randomizer import CANONICAL_ROLES
 
 
 # ---------------------------------------------------------------------------

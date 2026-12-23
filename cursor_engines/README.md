@@ -1,13 +1,17 @@
 # cursor_engines — hướng dẫn import các engine
 
-Thư mục này gom ba engine có thể import dùng lại được của Cursor Shuffle,
-mỗi engine là **một file riêng**:
+Thư mục này chứa **implementation thật** của các engine dùng lại được,
+đã chuyển hẳn ra khỏi package `cursor_shuffle` (app import ngược lại từ
+đây), mỗi engine là **một file riêng**:
 
 | File | Engine | Import chính |
 |---|---|---|
 | `folder_tree.py` | Thư mục lồng nhau (tạo/đổi tên/ungroup, collapse, kéo-thả, reconcile) trên các item id bất kỳ | `from cursor_engines.folder_tree import FolderTree` |
+| `windows_pack.py` | Import pack Windows: bảng role/alias, parse `install.inf`, map role, build theme (giữ nguyên `.cur`/`.ani` hoặc convert) | `from cursor_engines.windows_pack import build_windows_theme` |
+| `wincursor/` | Decode `.cur`/`.ani` cấp thấp + encode Xcursor (`decode_cur`, `encode_xcursor`, `read_xcursor`, `ConvertOptions`) | `from cursor_engines.wincursor import convert_cursor_file` |
 | `windows_to_xcursor.py` | Chuyển pack Windows `.cur`/`.ani` (folder, ZIP, `.inf`, file lẻ) → theme Xcursor | `from cursor_engines.windows_to_xcursor import convert_windows_pack_to_xcursor` |
 | `xcursor_to_windows.py` | Chuyển theme Xcursor → pack Windows `.cur`/`.ani` (kèm `install.inf`) | `from cursor_engines.xcursor_to_windows import convert_xcursor_theme_to_windows` |
+| `service.py` / `remote.py` | Dispatch JSON + client gọi instance đang chạy ở tray (mục 5) | `from cursor_engines.service import handle_engine_request` |
 
 `__init__.py` re-export sẵn các tên chính, nên import gọn theo kiểu sau cũng được:
 
@@ -30,11 +34,11 @@ pip install /duong/dan/cursor-shuffle
 ```
 
 Nếu project của bạn nằm ngoài repo, thêm gốc repo vào `sys.path` trước khi
-import — hoặc dùng Cách 2. Lưu ý `cursor_engines` là lớp import ổn định phủ
-lên các module thật trong package `cursor_shuffle` (`core/folder_tree.py`,
-`cursors/windows_cursor.py`, `cursors/wincursor/…`), nên muốn mang sang máy
-khác thì mang theo cả package `cursor_shuffle` (hoặc cài như trên). Riêng
-FolderTree là ngoại lệ: xem mục vendoring bên dưới.
+import — hoặc dùng Cách 2. Các implementation nằm ngay trong thư mục này;
+chỉ `windows_pack` còn dùng vài phần nhỏ của `cursor_shuffle`
+(`core/archive_safe`, `core/i18n.tr`, `CANONICAL_ROLES` từ `core/randomizer`),
+nên muốn mang sang máy khác thì mang theo package `cursor_shuffle` (hoặc
+cài như trên). Riêng FolderTree là ngoại lệ stdlib-only: xem mục vendoring.
 
 ## 1. Folder engine — `folder_tree.py`
 
@@ -72,7 +76,7 @@ Dữ liệu vào luôn được sanitize: id item trùng bị loại, độ sâu
 `FolderTree.sanitize_data(data)` dùng ở tầng settings.
 
 **Vendoring một file:** FolderTree không phụ thuộc gì khác, nên mang sang
-project khác chỉ cần copy nguyên file `cursor_shuffle/core/folder_tree.py`
+project khác chỉ cần copy nguyên file `cursor_engines/folder_tree.py`
 thành `folder_tree.py` của bạn và sửa import tương ứng — không cần cả
 `cursor_engines`.
 
@@ -107,7 +111,7 @@ print(result.converted_files, result.copied_files, result.other_schemes)
 - Pack nhiều scheme theo `.inf`: engine chọn scheme của `install.inf` được
   chỉ định (hoặc scheme đầu tiên); số scheme còn lại nằm ở `result.other_schemes`.
 - `ConvertOptions` gồm: `shadow`, `scale`, `default_jiffy_rate`, `min_delay_ms`,
-  `inherit_theme`, `xor_policy` — xem `cursor_shuffle/cursors/wincursor/models.py`.
+  `inherit_theme`, `xor_policy` — xem `cursor_engines/wincursor/models.py`.
 
 ## 3. Xcursor → Windows — `xcursor_to_windows.py`
 
@@ -151,7 +155,7 @@ import/inspect lại bằng chính codebase này được ngay:
   (bỏ qua `destination` thì tự thêm đuôi `.cur`/`.ani` đúng loại). Có sẵn cả
   encoder mức bytes nếu bạn tự quản lý file: `encode_windows_cursor(decoded)`,
   `encode_cur(decoded)`, `encode_ani(decoded)` — đầu vào là `DecodedCursor`
-  của `cursor_shuffle.cursors.wincursor` (đọc bằng `read_xcursor`).
+  của `cursor_engines.wincursor` (đọc bằng `read_xcursor`).
 - Giới hạn định dạng Windows: ảnh > 256 px không đặt tên được trong CUR
   directory, nên converter **bỏ qua các size đó kèm warning** thay vì fail cả pack.
 
@@ -244,8 +248,8 @@ Lưu ý:
   `wait`, `progress`, `help`, `crosshair`, `not-allowed`, `pencil`, `fleur`,
   `size_ver`, `size_hor`, `size_fdiag`, `size_bdiag`, `up-arrow`) cộng hai
   role phụ `pin`/`person`. Bảng ánh xạ tên file ↔ role ↔ slot Windows nằm ở
-  `cursor_shuffle/cursors/windows_cursor.py` (`XCURSOR_ROLE_NAMES`,
-  `SYMLINK_ALIASES`) và `WINDOWS_ROLE_SLOTS` trong `xcursor_to_windows.py`.
+  `cursor_engines/windows_pack.py` (`XCURSOR_ROLE_NAMES`, `SYMLINK_ALIASES`)
+  và `WINDOWS_ROLE_SLOTS` trong `xcursor_to_windows.py`.
 - Cả hai converter đều cài **nguyên tử** (staging + đổi tên) và tự đánh số
   nếu tên thư mục đã tồn tại — không ghi đè dữ liệu cũ.
 - Test mẫu cho cả ba engine: `tests/unit/test_cursor_engines.py`.

@@ -15,7 +15,7 @@ from typing import Any
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-from ..core.archive_safe import export_theme_zip, extract_themes_safely, validate_internal_symlinks
+from cursor_shuffle.core.archive_safe import export_theme_zip, extract_themes_safely, validate_internal_symlinks
 from ..platforms.linux import (
     GlobalMouseClickListener,
     apply_theme,
@@ -46,7 +46,7 @@ from ..cursors.cursor_customization import (
     generate_mixed_cursor_theme,
     remove_preview_cursor_themes,
 )
-from ..core.randomizer import (
+from cursor_shuffle.core.randomizer import (
     load_settings_file,
     plan_shuffle,
     sanitize_appearance,
@@ -59,7 +59,7 @@ from ..services.update_checker import (
     launch_windows_installer,
     load_pending_update,
 )
-from ..cursors.windows_cursor import build_windows_theme
+from cursor_engines.windows_pack import build_windows_theme
 from .components.widgets import make_section_title
 from ..cursors.xcursor import (
     IS_FLATPAK,

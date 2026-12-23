@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 
-from cursor_shuffle.core.folder_tree import FolderTree
+from cursor_engines.folder_tree import FolderTree
 
 
 def make_tree():

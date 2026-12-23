@@ -151,7 +151,7 @@ Automation separates **when** a switch happens from **what** changes:
 
 ### Live Previews, Backups & Localization
 - **Async live previews** with animation playback, hotspot overlay, and LRU caching. Linux alias names that point at the same image/role (`left_ptr`, `arrow`, `X_cursor`, hash-named files…) are grouped into a single tile (aliases are listed in its tooltip and remapped together), and cursors can be **dragged into collapsible folders** — right-click a tile for “Move to folder” if you prefer the menu. The preview header's collapse toggle shrinks the panel to a one-row strip of the main cursors, leaving the space to the pack library.
-- **Pack folders:** Drag packs in the library to reorder them or drop them onto a folder heading; create folders with the folder button above the library (or “New folder with this item” from a pack's right-click menu), collapse/expand, rename, and ungroup like a file manager. Search still finds packs inside collapsed folders. Both pack folders and per-pack cursor folders are powered by the same reusable, Qt-free engine (`cursor_shuffle/core/folder_tree.py`) and are saved in settings (and backups). The folder engine plus both pack converters (Windows ↔ Xcursor) are also gathered as importable, one-per-file engines in `cursor_engines/` — see `cursor_engines/README.md` for import examples. Other apps can drive those engines on the running (tray-hidden) instance without opening a window — on Linux (local socket) and Windows (named pipe) alike — via `cursor-shuffle --engine '<json>'` / `cursor_engines.remote`.
+- **Pack folders:** Drag packs in the library to reorder them or drop them onto a folder heading; create folders with the folder button above the library (or “New folder with this item” from a pack's right-click menu), collapse/expand, rename, and ungroup like a file manager. Search still finds packs inside collapsed folders. Both pack folders and per-pack cursor folders are powered by the same reusable, Qt-free engine (`cursor_engines/folder_tree.py`) and are saved in settings (and backups). The folder engine plus both pack converters (Windows ↔ Xcursor) live as importable, one-per-file engines in `cursor_engines/` (moved out of the app package) — see `cursor_engines/README.md` for import examples. Other apps can drive those engines on the running (tray-hidden) instance without opening a window — on Linux (local socket) and Windows (named pipe) alike — via `cursor-shuffle --engine '<json>'` / `cursor_engines.remote`.
 - **Click-driven cursor preview:** a single click applies one application-wide override cursor (animated frames keep playing) and, on Linux (except niri and COSMIC), a temporary desktop theme so the pointer changes outside the window too. One more click, Esc, closing the window, or quitting puts the previous cursor theme back — the throwaway theme lives in `~/.local/share/icons/CursorShufflePreview-*`, never appears in the library, and is cleaned up on the next launch if a crash ever leaves it behind.
 - **Portable ZIP backup & restore** storing a manifest, imported themes, and settings. *(Backups preserve each OS's stored format and do not convert between Windows and Linux.)*
 - **Bilingual UI:** Full English (`en`) and Vietnamese (`vi`) translations.
@@ -216,8 +216,8 @@ Cursor Shuffle does **not** include any cursor themes. **You download and instal
 For headless conversion after installing the Python dependencies:
 
 ```bash
-python -m cursor_shuffle.cursors.wincursor Arrow.cur ./left_ptr
-python -m cursor_shuffle.cursors.wincursor pack.zip ~/.local/share/icons --scale 1.5 --shadow
+python -m cursor_engines.wincursor Arrow.cur ./left_ptr
+python -m cursor_engines.wincursor pack.zip ~/.local/share/icons --scale 1.5 --shadow
 ```
 
 For a single cursor, the destination is an Xcursor file. For a ZIP, folder or
@@ -226,7 +226,7 @@ The converter rejects unsafe archives and limits extracted data and image sizes.
 On Linux it writes canonical Xcursor files (for example `left_ptr`, `watch`,
 `xterm`, and `hand2`) and relative compatibility symlinks, including Cursor
 Shuffle's internal role names. Missing roles point to a converted fallback.
-The role and alias definitions live in `cursor_shuffle/cursors/windows_cursor.py`.
+The role and alias definitions live in `cursor_engines/windows_pack.py`.
 
 *(The app also includes a guide under **Import → Download BLZ cursor packs…** pointing to the third-party creator whose packs appear in the screenshots; please follow each creator's own license and attribution terms.)*
 
@@ -405,9 +405,13 @@ cursor_shuffle/
 ├── cursors/
 │   ├── xcursor.py          Xcursor parser (QImage), LRU cache, scanner
 │   ├── cur_image.py        CUR/ANI decoder + animated frames
-│   ├── windows_cursor.py   pack import + install.inf + built-in conversion
 │   ├── cursor_customization.py  theme remapping + per-role mixed themes
 │   └── gnome_cursor_theme.py    cursors_scalable generator for GNOME Shell
+cursor_engines/              importable engines (used by the app itself)
+├── folder_tree.py          folder/collapse/move engine (Qt-free)
+├── windows_pack.py         Windows pack import + install.inf + role mapping
+├── wincursor/              CUR/ANI decode + Xcursor encode
+└── (windows_to_xcursor, xcursor_to_windows, service, remote)
 ├── platforms/
 │   ├── factory.py          runtime OS detection -> backend
 │   ├── linux.py            gsettings/dconf/GTK/KDE/Hyprland

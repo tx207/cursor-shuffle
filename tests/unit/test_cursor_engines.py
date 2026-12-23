@@ -9,8 +9,8 @@ from cursor_engines import FolderTree
 from cursor_engines.folder_tree import ROOT_ID
 from cursor_engines.windows_to_xcursor import convert_windows_pack_to_xcursor
 from cursor_engines.xcursor_to_windows import convert_xcursor_theme_to_windows
-from cursor_shuffle.cursors.wincursor import decode_ani, decode_cur, read_xcursor
-from cursor_shuffle.cursors.windows_cursor import parse_install_inf
+from cursor_engines.wincursor import decode_ani, decode_cur, read_xcursor
+from cursor_engines.windows_pack import parse_install_inf
 
 
 def _xcursor_bytes(frames) -> bytes:

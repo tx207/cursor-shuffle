@@ -10,13 +10,13 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from cursor_shuffle.cursors.wincursor import (
+from cursor_engines.wincursor import (
     ConvertOptions, CursorFormatError, UnsafeArchiveError, convert_cursor_file,
     convert_theme_dir, convert_zip, decode_ani, decode_cur, encode_xcursor,
     read_xcursor,
 )
-from cursor_shuffle.cursors.wincursor.effects import apply_effects
-from cursor_shuffle.cursors.windows_cursor import parse_install_inf
+from cursor_engines.wincursor.effects import apply_effects
+from cursor_engines.windows_pack import parse_install_inf
 
 
 def png(w=2, h=2, color=(200, 100, 50, 128)):
@@ -227,7 +227,7 @@ def test_pack_import_does_not_require_pillow(tmp_path):
     (pack/'Wait.ani').write_bytes(ani([static, static], sequence=(0, 1), rates=(2, 2)))
     script = ('import sys; sys.modules["PIL"] = None\n'
               'from pathlib import Path\n'
-              'from cursor_shuffle.cursors.windows_cursor import build_windows_theme\n'
+              'from cursor_engines.windows_pack import build_windows_theme\n'
               'build_windows_theme(Path(sys.argv[1]), Path(sys.argv[2]), native=False)\n')
     out = tmp_path/'themes'
     subprocess.run([sys.executable, '-c', script, str(pack), str(out)],
@@ -305,7 +305,7 @@ def test_archive_safety_and_headless(tmp_path):
     source.write_bytes(payload)
     env = os.environ.copy()
     env.pop('DISPLAY', None)
-    subprocess.run([sys.executable, '-m', 'cursor_shuffle.cursors.wincursor', str(source), str(dest)], env=env, check=True)
+    subprocess.run([sys.executable, '-m', 'cursor_engines.wincursor', str(source), str(dest)], env=env, check=True)
     assert dest.read_bytes().startswith(b'Xcur')
 
 
@@ -353,7 +353,7 @@ def test_zip_symlink_count_and_size_limits(tmp_path, monkeypatch):
 
 
 def test_native_import_preserves_originals_and_unique_names(tmp_path):
-    from cursor_shuffle.cursors.windows_cursor import build_windows_theme
+    from cursor_engines.windows_pack import build_windows_theme
 
     pack = tmp_path/'pack'
     pack.mkdir()
@@ -379,7 +379,7 @@ def test_unsafe_inf_path_is_rejected(tmp_path):
 
 
 def test_missing_default_and_optional_roles(tmp_path):
-    from cursor_shuffle.cursors.windows_cursor import build_windows_theme
+    from cursor_engines.windows_pack import build_windows_theme
 
     pack = tmp_path/'pack'
     pack.mkdir()
@@ -422,7 +422,7 @@ def test_extended_and_bitfield_headers():
 
 def test_import_uses_standard_cursor_names_and_relative_aliases(tmp_path):
     """Every supplied role keeps its own file, including otherwise-conflicting aliases."""
-    from cursor_shuffle.cursors.windows_cursor import SYMLINK_ALIASES, XCURSOR_ROLE_NAMES
+    from cursor_engines.windows_pack import SYMLINK_ALIASES, XCURSOR_ROLE_NAMES
     from cursor_shuffle.cursors.xcursor import find_cursor_file, load_theme_info
 
     # Explicit expected names come from the Windows slot -> Xcursor contract,
@@ -528,7 +528,7 @@ def test_missing_roles_use_canonical_fallback_without_link_cycles(tmp_path):
 
 
 def test_decorated_filenames_choose_specific_windows_roles():
-    from cursor_shuffle.cursors.windows_cursor import map_windows_filename
+    from cursor_engines.windows_pack import map_windows_filename
 
     cases = {
         'Custom Arrow (Working).ani': 'progress',
@@ -596,7 +596,7 @@ def _scheme_inf(path, title, *names, more='', encoding='utf-8'):
 
 
 def test_inf_of_any_name_beats_file_name_guessing(tmp_path):
-    from cursor_shuffle.cursors.windows_cursor import build_windows_theme
+    from cursor_engines.windows_pack import build_windows_theme
 
     pack = tmp_path/'pack'
     blobs = _cursor_files(pack, 'Help.cur', 'Arrow.cur', 'Text Alt.cur', 'Text.cur')
@@ -609,7 +609,7 @@ def test_inf_of_any_name_beats_file_name_guessing(tmp_path):
 
 
 def test_folder_of_several_schemes_is_not_mixed(tmp_path):
-    from cursor_shuffle.cursors.windows_cursor import build_windows_theme
+    from cursor_engines.windows_pack import build_windows_theme
 
     pack = tmp_path/'pack'
     blobs = _cursor_files(pack, 'a-arrow.cur', 'a-wait.cur', 'b-arrow.cur', 'b-help.cur', 'Pin.cur')
@@ -629,7 +629,7 @@ def test_folder_of_several_schemes_is_not_mixed(tmp_path):
 
 
 def test_unrelated_inf_files_are_ignored(tmp_path):
-    from cursor_shuffle.cursors.windows_cursor import build_windows_theme
+    from cursor_engines.windows_pack import build_windows_theme
 
     pack = tmp_path/'pack'
     _cursor_files(pack, 'Arrow.cur', 'Wait.cur')
@@ -641,7 +641,7 @@ def test_unrelated_inf_files_are_ignored(tmp_path):
 
 def test_inf_in_a_windows_code_page(tmp_path):
     """Packs are written in the code page of their author's PC, without saying which."""
-    from cursor_shuffle.cursors.windows_cursor import build_windows_theme
+    from cursor_engines.windows_pack import build_windows_theme
 
     for title, filename, encoding in (
         ('割绳子 - 大', '正常选择.cur', 'gbk'),
@@ -657,7 +657,7 @@ def test_inf_in_a_windows_code_page(tmp_path):
 
 
 def test_inf_values_that_windows_uses_at_once_come_first(tmp_path):
-    from cursor_shuffle.cursors.windows_cursor import build_windows_theme
+    from cursor_engines.windows_pack import build_windows_theme
 
     pack = tmp_path/'pack'
     blobs = _cursor_files(pack, '1.cur', '2.cur', '3.cur')
@@ -695,7 +695,7 @@ def test_names_in_the_strings_of_an_inf_are_not_roles(tmp_path):
 
 
 def test_inf_takes_cursors_from_another_folder(tmp_path):
-    from cursor_shuffle.cursors.windows_cursor import build_windows_theme
+    from cursor_engines.windows_pack import build_windows_theme
 
     # Several colours share the files in "base", named in a list of files to copy ...
     copied = tmp_path/'copied'
@@ -731,7 +731,7 @@ def test_inf_takes_cursors_from_another_folder(tmp_path):
 
 
 def test_cursors_in_a_hidden_folder_are_found(tmp_path):
-    from cursor_shuffle.cursors.windows_cursor import build_windows_theme
+    from cursor_engines.windows_pack import build_windows_theme
 
     pack = tmp_path/'pack'
     hidden = _cursor_files(pack/'.windows', 'Arrow.cur', 'Wait.cur', '._Arrow.cur')
@@ -747,7 +747,7 @@ def test_cursors_in_a_hidden_folder_are_found(tmp_path):
 
 
 def test_unreadable_cursor_does_not_stop_the_others(tmp_path):
-    from cursor_shuffle.cursors.windows_cursor import build_windows_theme
+    from cursor_engines.windows_pack import build_windows_theme
 
     pack = tmp_path/'pack'
     blobs = _cursor_files(pack, 'Arrow.cur', 'Help.cur', 'Wait.cur')
@@ -770,7 +770,7 @@ def test_unreadable_cursor_does_not_stop_the_others(tmp_path):
 
 
 def test_theme_names_keep_letters_of_every_language(tmp_path):
-    from cursor_shuffle.cursors.windows_cursor import build_windows_theme
+    from cursor_engines.windows_pack import build_windows_theme
 
     for name, expected in (
         ('Con trỏ đẹp', 'Con-trỏ-đẹp'), ('光标', '光标'), ('हिन्दी', 'हिन्दी'), ('Kem - White', 'Kem-White'),
@@ -786,7 +786,7 @@ def test_theme_names_keep_letters_of_every_language(tmp_path):
 
 
 def test_surest_file_name_wins_when_there_is_no_inf(tmp_path):
-    from cursor_shuffle.cursors.windows_cursor import build_windows_theme
+    from cursor_engines.windows_pack import build_windows_theme
 
     pack = tmp_path/'pack'
     expected = {
@@ -804,7 +804,7 @@ def test_surest_file_name_wins_when_there_is_no_inf(tmp_path):
 
 
 def test_dropped_packs_are_told_apart_from_themes(tmp_path):
-    from cursor_shuffle.cursors.windows_cursor import looks_like_windows_pack
+    from cursor_engines.windows_pack import looks_like_windows_pack
 
     def archive(name, *members):
         with zipfile.ZipFile(tmp_path/name, 'w') as z:
@@ -835,7 +835,7 @@ def test_dropped_packs_are_told_apart_from_themes(tmp_path):
 
 
 def test_each_platform_gets_the_format_it_reads(tmp_path):
-    from cursor_shuffle.cursors.windows_cursor import looks_like_windows_pack
+    from cursor_engines.windows_pack import looks_like_windows_pack
 
     # Members ending in "/" are the folder entries most ZIP tools write.
     windows_theme = ('W/cursors/', 'W/index.theme', 'W/cursors/default.cur')
@@ -858,7 +858,7 @@ def test_each_platform_gets_the_format_it_reads(tmp_path):
 
 
 def test_cursors_behind_many_other_files_are_still_imported(tmp_path, monkeypatch):
-    from cursor_shuffle.cursors import windows_cursor
+    from cursor_engines import windows_pack as windows_cursor
 
     for name in ('1.png', '2.png', '3.png'):
         (tmp_path/name).write_bytes(b'x')
@@ -872,7 +872,7 @@ def test_cursors_behind_many_other_files_are_still_imported(tmp_path, monkeypatc
 
 
 def test_themes_made_for_the_other_platform_are_left_out(tmp_path):
-    from cursor_shuffle.cursors.windows_cursor import usable_themes
+    from cursor_engines.windows_pack import usable_themes
 
     xcursor, windows = tmp_path/'X', tmp_path/'W'
     for theme, cursor in ((xcursor, 'left_ptr'), (windows, 'default.cur')):
@@ -891,7 +891,7 @@ def test_native_theme_cursors_can_be_remapped(tmp_path):
     pytest.importorskip('PySide6.QtGui', exc_type=ImportError)
     from cursor_shuffle.cursors.cursor_customization import generate_custom_cursor_theme
     from cursor_shuffle.cursors.cur_image import parse_windows_cursor
-    from cursor_shuffle.cursors.windows_cursor import build_windows_theme
+    from cursor_engines.windows_pack import build_windows_theme
 
     pack = tmp_path/'pack'
     _cursor_files(pack, 'Arrow.cur')

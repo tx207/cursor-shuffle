@@ -70,7 +70,7 @@ from ..cursors.cursor_customization import (  # noqa: F401 - patched via ui_modu
     generate_mixed_cursor_theme,
     remove_preview_cursor_themes,
 )
-from ..core.archive_safe import (  # noqa: F401 - dialogs/main window use them
+from cursor_shuffle.core.archive_safe import (  # noqa: F401 - dialogs/main window use them
     export_theme_zip,
     extract_themes_safely,
     validate_internal_symlinks,

@@ -28,9 +28,9 @@ import struct
 import tempfile
 from pathlib import Path
 
-from cursor_shuffle.cursors.wincursor import CursorFormatError, read_xcursor
-from cursor_shuffle.cursors.wincursor.models import AnimFrame, CursorBitmap, DecodedCursor
-from cursor_shuffle.cursors.windows_cursor import (
+from cursor_engines.wincursor import CursorFormatError, read_xcursor
+from cursor_engines.wincursor.models import AnimFrame, CursorBitmap, DecodedCursor
+from cursor_engines.windows_pack import (
     CANONICAL_ROLES,
     WindowsImportResult,
     install_theme,
@@ -252,7 +252,7 @@ def convert_xcursor_theme_to_windows(
     ``install_root`` is the folder the finished theme is installed into,
     producing ``<install_root>/<ThemeName>/`` with ``cursors/*.cur|*.ani``,
     ``index.theme`` (``Platform=Windows``) and ``install.inf`` — the same
-    layout :func:`cursor_shuffle.cursors.windows_cursor.build_windows_theme`
+    layout :func:`cursor_engines.windows_pack.build_windows_theme`
     writes with ``native=True``, so the result installs and round-trips
     through this codebase unchanged.  Missing canonical roles are filled
     from ``default`` (or the first role found) with a warning each.

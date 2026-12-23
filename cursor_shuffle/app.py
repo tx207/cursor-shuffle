@@ -179,7 +179,7 @@ def _headless_engine_context():
         return load_settings_file().get("pack_folders") or {}
 
     def set_pack_folders(data) -> dict:
-        from .core.folder_tree import FolderTree
+        from cursor_engines.folder_tree import FolderTree
 
         settings = load_settings_file()
         tree = FolderTree.from_dict(data)

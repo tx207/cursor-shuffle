@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import APP_SLUG, APP_VERSION, LEGACY_CONFIG_DIRS
-from .folder_tree import FolderTree
+from cursor_engines.folder_tree import FolderTree
 from .host_env import user_dir
 
 HOME = Path.home()

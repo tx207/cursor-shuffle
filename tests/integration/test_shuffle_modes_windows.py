@@ -54,12 +54,12 @@ from cursor_shuffle.ui import (  # noqa: E402
     CheckerboardCanvas,
     CursorPreviewWidget,
 )
-from cursor_shuffle.cursors import windows_cursor as wc_module  # noqa: E402
+from cursor_engines import windows_pack as wc_module  # noqa: E402
 from cursor_shuffle.ui.views.about import (  # noqa: E402
     launch_uninstaller,
     windows_uninstall_executable,
 )
-from cursor_shuffle.cursors.windows_cursor import (  # noqa: E402
+from cursor_engines.windows_pack import (  # noqa: E402
     build_windows_theme,
     map_windows_filename,
     parse_install_inf,

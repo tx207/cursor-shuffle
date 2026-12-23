@@ -16,15 +16,18 @@ cursor_shuffle/
   app.py                 CLI and GUI bootstrap (headless flags, IPC probes)
   core/                  randomizer (Shuffle Bag, triggers, pins, settings), i18n,
                          ipc (single-instance socket), agent (tray agent client),
-                         host_env, archive_safe, folder_tree (reusable Qt-free
-                         folder/collapse/move engine for packs and cursors)
+                         host_env, archive_safe
   cursors/               xcursor (discovery/parsing), cur_image (CUR/ANI decoding),
-                         windows_cursor (install.inf, pack import), cursor_customization
-                         (remap/mixed themes), gnome_cursor_theme (scalable assets)
+                         cursor_customization (remap/mixed themes),
+                         gnome_cursor_theme (scalable assets)
   platforms/             factory (backend protocol and selection), linux, windows,
                          distro_info
   services/              backup (backup/restore, update snapshot), update_checker
   ui/                    PySide6 interface (see "UI Layering")
+cursor_engines/          importable engines, moved out of the app package:
+                         folder_tree, windows_pack + wincursor (Windows pack
+                         import/conversion), windows_to_xcursor,
+                         xcursor_to_windows, service/remote (tray IPC calling)
 tests/
   unit/                  run without a Qt GUI stack
   integration/           backends, themes, backup; need the Qt GUI libraries
@@ -44,11 +47,12 @@ site/                    GitHub Pages website; `python site/build.py` writes sit
 - A new OS integration: a method on the protocol in `platforms/factory.py`,
   implemented in both `platforms/linux.py` and `platforms/windows.py`.
 - A background feature that is neither cursor parsing nor OS integration: `services/`.
-- Reusable folder grouping/reordering for any item list: `core/folder_tree.py`
+- Reusable folder grouping/reordering for any item list: `cursor_engines/folder_tree.py`
   (Qt-free; persist its `to_dict()`, reload with `from_dict` + `reconcile`).
-- Importable engine facades (folder tree + Windows ↔ Xcursor pack converters,
-  one per file): top-level `cursor_engines/` — guide in its README; the
-  Xcursor→Windows encoder lives in `cursor_engines/xcursor_to_windows.py`.
+- Importable engines live in top-level `cursor_engines/` (the app imports them
+  from there; implementations moved out of `cursor_shuffle/`): folder tree,
+  Windows pack import/conversion (`windows_pack`, `wincursor`), both converters,
+  and the tray-IPC service/remote — guide in `cursor_engines/README.md`.
   Other apps reach them on the resident (tray-hidden) window via `ENGINE:<json>`
   IPC commands (`cursor_engines/service.py` dispatch, `MainWindow._handle_engine_ipc`;
   conversions run on `_BackgroundTask`), or headless via

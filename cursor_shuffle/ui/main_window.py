@@ -75,18 +75,18 @@ from ..cursors.cursor_customization import (
     mixed_theme_sources,
     remove_custom_cursor_theme,
 )
-from ..cursors.windows_cursor import (
+from cursor_engines.windows_pack import (
     install_theme,
     looks_like_windows_pack,
     theme_dirname,
     usable_themes,
 )
-from ..core.archive_safe import find_themes, is_archive
+from cursor_shuffle.core.archive_safe import find_themes, is_archive
 from ..core import agent
-from ..core.folder_tree import ROOT_ID, FolderTree
-from ..core.i18n import Translator, set_default_language
+from cursor_engines.folder_tree import ROOT_ID, FolderTree
+from cursor_shuffle.core.i18n import Translator, set_default_language
 from ..platforms.linux import IPC_SERVER_NAME, readable_shortcut, update_ini_section
-from ..core.randomizer import (
+from cursor_shuffle.core.randomizer import (
     CANONICAL_ROLES,
     CONFIG_DIR,
     LEGACY_MODE_TO_TRIGGERS,
