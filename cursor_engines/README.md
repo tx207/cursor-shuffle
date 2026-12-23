@@ -1,0 +1,178 @@
+# cursor_engines — hướng dẫn import các engine
+
+Thư mục này gom ba engine có thể import dùng lại được của Cursor Shuffle,
+mỗi engine là **một file riêng**:
+
+| File | Engine | Import chính |
+|---|---|---|
+| `folder_tree.py` | Thư mục lồng nhau (tạo/đổi tên/ungroup, collapse, kéo-thả, reconcile) trên các item id bất kỳ | `from cursor_engines.folder_tree import FolderTree` |
+| `windows_to_xcursor.py` | Chuyển pack Windows `.cur`/`.ani` (folder, ZIP, `.inf`, file lẻ) → theme Xcursor | `from cursor_engines.windows_to_xcursor import convert_windows_pack_to_xcursor` |
+| `xcursor_to_windows.py` | Chuyển theme Xcursor → pack Windows `.cur`/`.ani` (kèm `install.inf`) | `from cursor_engines.xcursor_to_windows import convert_xcursor_theme_to_windows` |
+
+`__init__.py` re-export sẵn các tên chính, nên import gọn theo kiểu sau cũng được:
+
+```python
+from cursor_engines import FolderTree, convert_windows_pack_to_xcursor, convert_xcursor_theme_to_windows
+```
+
+## Chuẩn bị
+
+Yêu cầu Python ≥ 3.10. Các engine **không cần Qt** để chạy (riêng chiều
+Windows → Xcursor có thể dùng Pillow, hoặc Qt dự phòng, chỉ khi gặp cursor
+nén PNG). Hai cách để import được:
+
+```bash
+# Cách 1: chạy trong clone của repo này (thư mục làm việc = gốc repo)
+cd /duong/dan/cursor-shuffle
+
+# Cách 2: cài project vào môi trường Python của bạn (có sẵn cả cursor_engines)
+pip install /duong/dan/cursor-shuffle
+```
+
+Nếu project của bạn nằm ngoài repo, thêm gốc repo vào `sys.path` trước khi
+import — hoặc dùng Cách 2. Lưu ý `cursor_engines` là lớp import ổn định phủ
+lên các module thật trong package `cursor_shuffle` (`core/folder_tree.py`,
+`cursors/windows_cursor.py`, `cursors/wincursor/…`), nên muốn mang sang máy
+khác thì mang theo cả package `cursor_shuffle` (hoặc cài như trên). Riêng
+FolderTree là ngoại lệ: xem mục vendoring bên dưới.
+
+## 1. Folder engine — `folder_tree.py`
+
+Engine tổ chức **item id bất kỳ** (id pack, tên cursor, id file…) thành cây
+thư mục có thứ tự, collapse được. Qt-free, chỉ dùng stdlib.
+
+```python
+from cursor_engines.folder_tree import FolderTree, ROOT_ID
+
+# Nạp cấu trúc đã lưu trong settings/JSON (hỏng cũng không crash, chỉ bị làm sạch)
+tree = FolderTree.from_dict(settings.get("pack_folders"))
+
+# Đồng bộ với dữ liệu thật: bỏ item đã mất, thêm item mới vào cuối, giữ nguyên vị trí cũ
+tree.reconcile([theme["id"] for theme in themes])
+
+folder_id = tree.create_folder("Favorites")          # -> "folder-…"
+tree.move_into("pack-b", folder_id)                  # kéo-thả vào thư mục
+tree.move_before("pack-a", "pack-c")                 # sắp xếp lại thứ tự
+tree.set_collapsed(folder_id, True)
+tree.rename_folder(folder_id, "Yêu thích")
+
+# Duyệt theo thứ tự hiển thị (header thư mục + item, kể cả item bị ancestor đóng)
+for row in tree.flatten(include_collapsed=True):
+    print(row.kind, row.node_id, row.depth, row.under_collapsed)
+
+# Lưu lại: dict JSON-ready, ném vào settings là xong
+settings["pack_folders"] = tree.to_dict()
+```
+
+Các thao tác chính: `create_folder`, `rename_folder`, `delete_folder`
+(ungroup — item con được đẩy lên thay vị trí thư mục, không xoá dữ liệu),
+`set_collapsed`/`toggle_collapsed`, `move`/`move_into`/`move_before`,
+`parent_of`, `descendant_item_ids`, `flatten(include_collapsed=...)`.
+Dữ liệu vào luôn được sanitize: id item trùng bị loại, độ sâu tối đa 8,
+`FolderTree.sanitize_data(data)` dùng ở tầng settings.
+
+**Vendoring một file:** FolderTree không phụ thuộc gì khác, nên mang sang
+project khác chỉ cần copy nguyên file `cursor_shuffle/core/folder_tree.py`
+thành `folder_tree.py` của bạn và sửa import tương ứng — không cần cả
+`cursor_engines`.
+
+## 2. Windows → Xcursor — `windows_to_xcursor.py`
+
+```python
+from pathlib import Path
+from cursor_engines.windows_to_xcursor import (
+    ConvertOptions,
+    convert_windows_pack_to_xcursor,
+    convert_windows_file_to_xcursor,
+)
+
+def progress(percent: int, message: str) -> None:   # tuỳ chọn; raise để huỷ
+    print(percent, message)
+
+result = convert_windows_pack_to_xcursor(
+    "pack.zip",                 # folder, ZIP, file .inf, hoặc file .cur/.ani lẻ
+    "installed-themes",         # thư mục đích (install root)
+    theme_name=None,            # tên hiển thị/tên thư mục; mặc định theo INF/tên pack
+    options=ConvertOptions(inherit_theme="Adwaita", scale=1.0),
+    progress=progress,
+)
+print(result.theme_path)     # installed-themes/<ThemeName>  (index.theme + cursors/)
+print(result.roles_found)    # ['default', 'pointer', ...]   role tìm được
+print(result.warnings)       # file hỏng, role thiếu đã dùng fallback, scheme bị bỏ qua…
+print(result.converted_files, result.copied_files, result.other_schemes)
+```
+
+- File lẻ: `convert_windows_file_to_xcursor("Arrow.cur", "left_ptr")` —> một file Xcursor.
+- ZIP: `convert_windows_zip_to_xcursor("pack.zip", root)` (gọi lại hàm trên).
+- Pack nhiều scheme theo `.inf`: engine chọn scheme của `install.inf` được
+  chỉ định (hoặc scheme đầu tiên); số scheme còn lại nằm ở `result.other_schemes`.
+- `ConvertOptions` gồm: `shadow`, `scale`, `default_jiffy_rate`, `min_delay_ms`,
+  `inherit_theme`, `xor_policy` — xem `cursor_shuffle/cursors/wincursor/models.py`.
+
+## 3. Xcursor → Windows — `xcursor_to_windows.py`
+
+Chiều ngược lại, dùng để xuất pack cho Windows:
+
+```python
+from cursor_engines.xcursor_to_windows import (
+    convert_xcursor_theme_to_windows,
+    convert_xcursor_file_to_windows,
+)
+
+result = convert_xcursor_theme_to_windows(
+    "MyTheme",                  # thư mục theme Xcursor (index.theme + cursors/)
+    "installed-themes",         # install root, giống chiều Windows -> Xcursor
+    theme_name=None,
+    progress=lambda p, m: print(p, m),
+)
+print(result.theme_path)        # installed-themes/<ThemeName>/
+print(result.roles_found)       # role đọc được từ theme gốc
+print(result.warnings)          # role thiếu -> đã điền bằng bản default
+```
+
+Cấu trúc kết quả — đúng layout theme Windows native của ứng dụng, nên
+import/inspect lại bằng chính codebase này được ngay:
+
+```
+<ThemeName>/
+├── index.theme        # Platform=Windows, CursorFormat=cur-ani
+├── install.inf        # scheme theo đúng thứ tự slot Windows (Arrow, Help, …)
+└── cursors/
+    ├── Arrow.cur  Help.cur  AppStarting.ani  Wait.ani  Hand.cur  …
+```
+
+- Cursor tĩnh → `.cur` (mỗi kích thước một entry ICONDIR), cursor động → `.ani`
+  (RIFF/ACON giữ nguyên thứ tự frame và delay). Role thiếu được điền từ
+  `default` (hoặc role đầu tiên có) và ghi warning; `pin`/`person` giữ nguyên
+  nếu theme gốc có.
+- Theme kế thừa (`Inherits=`) được resolve như trong app: role thiếu được lấy
+  từ theme cha.
+- File lẻ: `convert_xcursor_file_to_windows("left_ptr", "Arrow.cur")`
+  (bỏ qua `destination` thì tự thêm đuôi `.cur`/`.ani` đúng loại). Có sẵn cả
+  encoder mức bytes nếu bạn tự quản lý file: `encode_windows_cursor(decoded)`,
+  `encode_cur(decoded)`, `encode_ani(decoded)` — đầu vào là `DecodedCursor`
+  của `cursor_shuffle.cursors.wincursor` (đọc bằng `read_xcursor`).
+- Giới hạn định dạng Windows: ảnh > 256 px không đặt tên được trong CUR
+  directory, nên converter **bỏ qua các size đó kèm warning** thay vì fail cả pack.
+
+## 4. Round-trip hai chiều
+
+```python
+from cursor_engines import convert_windows_pack_to_xcursor, convert_xcursor_theme_to_windows
+
+win = convert_windows_pack_to_xcursor("pack.zip", "out-xcursor")
+back = convert_xcursor_theme_to_windows(win.theme_path, "out-windows")
+assert back.roles_found  # theme Windows xuất ra lại import về Xcursor được
+```
+
+## 5. Ghi chú
+
+- Tên role nội bộ thống nhất 15 role chuẩn (`default`, `pointer`, `text`,
+  `wait`, `progress`, `help`, `crosshair`, `not-allowed`, `pencil`, `fleur`,
+  `size_ver`, `size_hor`, `size_fdiag`, `size_bdiag`, `up-arrow`) cộng hai
+  role phụ `pin`/`person`. Bảng ánh xạ tên file ↔ role ↔ slot Windows nằm ở
+  `cursor_shuffle/cursors/windows_cursor.py` (`XCURSOR_ROLE_NAMES`,
+  `SYMLINK_ALIASES`) và `WINDOWS_ROLE_SLOTS` trong `xcursor_to_windows.py`.
+- Cả hai converter đều cài **nguyên tử** (staging + đổi tên) và tự đánh số
+  nếu tên thư mục đã tồn tại — không ghi đè dữ liệu cũ.
+- Test mẫu cho cả ba engine: `tests/unit/test_cursor_engines.py`.

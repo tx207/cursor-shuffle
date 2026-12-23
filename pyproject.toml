@@ -24,7 +24,7 @@ cursor-shuffle = "cursor_shuffle.app:main"
 cursor-shuffle-cli = "cursor_shuffle.app:main"
 
 [tool.setuptools.packages.find]
-include = ["cursor_shuffle*"]
+include = ["cursor_shuffle*", "cursor_engines*"]
 
 [tool.ruff]
 target-version = "py310"
