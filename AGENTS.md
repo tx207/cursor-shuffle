@@ -49,6 +49,10 @@ site/                    GitHub Pages website; `python site/build.py` writes sit
 - Importable engine facades (folder tree + Windows ↔ Xcursor pack converters,
   one per file): top-level `cursor_engines/` — guide in its README; the
   Xcursor→Windows encoder lives in `cursor_engines/xcursor_to_windows.py`.
+  Other apps reach them on the resident (tray-hidden) window via `ENGINE:<json>`
+  IPC commands (`cursor_engines/service.py` dispatch, `MainWindow._handle_engine_ipc`;
+  conversions run on `_BackgroundTask`), or headless via
+  `cursor-shuffle --engine '<json>'` when no window is resident.
 - A new screen: `ui/views/`; a reusable control or dialog: `ui/components/`;
   colours, spacing, icons or styles: `ui/theme/`.
 - A new distribution format: its own folder under `packaging/`.

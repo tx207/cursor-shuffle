@@ -1821,6 +1821,87 @@ class UiRegressionTests(unittest.TestCase):
                 window.close()
                 window.deleteLater()
 
+    def test_engine_ipc_serves_hidden_window(self) -> None:
+        """Another app can drive the engines over IPC while the window is
+        hidden in the tray: ping answers at once, a conversion answers when
+        its background task finishes — and the window never shows."""
+        import json
+
+        class _Sock:
+            def __init__(self, command: str) -> None:
+                self.command = command.encode()
+                self.reply = b""
+
+            def waitForReadyRead(self, _ms: int) -> bool:
+                return True
+
+            def readAll(self) -> bytes:
+                return self.command
+
+            def write(self, data: bytes) -> None:
+                self.reply += data
+
+            def flush(self) -> None:
+                pass
+
+            def disconnectFromServer(self) -> None:
+                pass
+
+        def ipc(window, command: str) -> _Sock:
+            sock = _Sock(command)
+            pending = iter([True, False])
+            window.ipc_server = SimpleNamespace(
+                hasPendingConnections=lambda: next(pending),
+                nextPendingConnection=lambda: sock,
+            )
+            window._on_ipc_connection()
+            return sock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            theme = Path(tmp) / "Demo"
+            (theme / "cursors").mkdir(parents=True)
+            (theme / "index.theme").write_text("[Icon Theme]\nName=Demo\n", encoding="utf-8")
+            _write_solid_xcursor(theme / "cursors" / "left_ptr", b"\x00\x00\xff\xff")
+
+            settings = {
+                "random_included_initialized": True,
+                "language": "en",
+                "hotkey": "",
+                "blz_guide_seen": True,
+                "shuffle_triggers": [],
+            }
+            with (
+                patch("cursor_shuffle.ui.load_settings_file", return_value=dict(settings)),
+                patch("cursor_shuffle.ui.save_settings_file"),
+                patch.object(MainWindow, "refresh", lambda self, *args, **kwargs: None),
+            ):
+                window = MainWindow(start_hidden=True)
+            try:
+                self.assertFalse(window.isVisible())
+                reply = json.loads(ipc(window, 'ENGINE:{"action": "ping"}').reply)
+                self.assertTrue(reply["ok"], reply)
+                self.assertEqual(reply["result"]["mode"], "window")
+                self.assertFalse(reply["result"]["window_visible"])
+
+                request = json.dumps({"action": "convert.xcursor_to_windows", "params": {
+                    "source": str(theme), "install_root": str(Path(tmp) / "installed"),
+                }})
+                sock = ipc(window, "ENGINE:" + request)
+                for _ in range(200):
+                    self.app.processEvents()
+                    if sock.reply:
+                        break
+                    time.sleep(0.02)
+                reply = json.loads(sock.reply)
+                self.assertTrue(reply["ok"], reply)
+                converted = Path(reply["result"]["theme_path"]) / "cursors" / "Arrow.cur"
+                self.assertTrue(converted.is_file())
+                self.assertFalse(window.isVisible())
+            finally:
+                window._quitting = True
+                window.close()
+                window.deleteLater()
+
     def test_details_panel_is_concise_while_pack_info_keeps_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             theme_path = Path(tmp) / "Demo"

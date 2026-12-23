@@ -1047,6 +1047,11 @@ class MainWindow(QMainWindow):
                 continue
             sock.waitForReadyRead(200)
             cmd = bytes(sock.readAll()).decode("utf-8", errors="surrogateescape").strip()
+            if cmd.startswith("ENGINE:"):
+                # cursor_engines request from another app: answered (possibly
+                # asynchronously) by _handle_engine_ipc, which owns the socket.
+                self._handle_engine_ipc(sock, cmd.split(":", 1)[1].strip())
+                continue
             reply = "ERROR:unknown-command"
             if cmd == "DEFAULT":
                 reply = "DEFAULT" if self.apply_default_cursor() else "DEFAULT_ERROR"
@@ -1142,6 +1147,93 @@ class MainWindow(QMainWindow):
             sock.write(reply.encode("utf-8", "surrogateescape"))
             sock.flush()
             sock.disconnectFromServer()
+
+    # --- cursor_engines requests over IPC (other-app calling surface) -------
+    def _engine_context(self):
+        """The live capabilities handed to ``cursor_engines.service``."""
+        from cursor_engines.service import EngineContext
+
+        return EngineContext(
+            mode="window",
+            window_visible=self.isVisible(),
+            get_pack_folders=lambda: dict(self.settings.get("pack_folders") or {}),
+            set_pack_folders=self._engine_set_pack_folders,
+        )
+
+    def _engine_set_pack_folders(self, data) -> dict:
+        """Replace the library's pack folders from an engine request."""
+        tree = FolderTree.from_dict(data)
+        self._pack_tree = tree
+        tree.reconcile([theme["id"] for theme in self.themes])
+        self.settings["pack_folders"] = tree.to_dict()
+        self.save_settings()
+        self._refresh_library_rows()
+        return tree.to_dict()
+
+    @staticmethod
+    def _write_engine_reply(sock, reply: dict) -> None:
+        try:
+            sock.write(json.dumps(reply, ensure_ascii=False).encode("utf-8", "surrogateescape"))
+            sock.flush()
+        except (RuntimeError, OSError):
+            pass  # the caller went away; nothing left to answer to
+        try:
+            sock.disconnectFromServer()
+        except (RuntimeError, OSError):
+            pass
+
+    def _handle_engine_ipc(self, sock, payload: str) -> None:
+        """Serve one ``ENGINE:<json>`` request without opening (or blocking) the UI.
+
+        Folder transforms and pack-folder writes run here on the GUI thread;
+        pack conversions run on a background task and the reply is written
+        when they finish, so a hidden tray window stays responsive and other
+        IPC commands keep flowing meanwhile.
+        """
+        from cursor_engines.service import handle_engine_request, is_slow_engine_action
+
+        try:
+            request = json.loads(payload)
+        except ValueError as exc:
+            self._write_engine_reply(sock, {
+                "id": None, "ok": False,
+                "error": {"code": "bad_request", "message": f"ENGINE payload is not valid JSON: {exc}"},
+            })
+            return
+        try:
+            context = self._engine_context()
+        except Exception:
+            from cursor_engines.service import EngineContext
+
+            context = EngineContext(mode="window", window_visible=self.isVisible())
+        action = request.get("action") if isinstance(request, dict) else None
+        if not is_slow_engine_action(action):
+            self._write_engine_reply(sock, handle_engine_request(request, context))
+            return
+        request_id = request.get("id") if isinstance(request, dict) else None
+        task = _BackgroundTask(
+            lambda progress: handle_engine_request(request, context, progress=progress), self
+        )
+        self._background_tasks.append(task)
+
+        def _finish(reply: dict) -> None:
+            if task in self._background_tasks:
+                self._background_tasks.remove(task)
+            self._write_engine_reply(sock, reply)
+            task.deleteLater()
+
+        def _failed(message: str) -> None:
+            _finish({"id": request_id, "ok": False,
+                     "error": {"code": "engine_error", "message": message}})
+
+        def _cancelled() -> None:
+            _finish({"id": request_id, "ok": False,
+                     "error": {"code": "cancelled", "message": "Engine request cancelled"}})
+
+        task.succeeded.connect(_finish)
+        task.failed.connect(_failed)
+        task.cancelled.connect(_cancelled)
+        task.start()
 
     # --- UI Construction -----------------------------------------------------
     def build_ui(self) -> None:

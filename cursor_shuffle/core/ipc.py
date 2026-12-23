@@ -13,8 +13,9 @@ IPC_SERVER_NAME = f"cursor-shuffle-{getpass.getuser()}"
 
 
 # The window answers once the work is done, and to apply a theme it runs several
-# desktop tools.
+# desktop tools.  ENGINE: requests (cursor_engines) may convert whole packs.
 _SLOW_COMMANDS = ("APPLY:", "DEFAULT", "RANDOM", "SIZE:")
+_ENGINE_REPLY_TIMEOUT_MS = 600_000
 
 
 def send_ipc_command(
@@ -40,7 +41,12 @@ def send_ipc_command(
     sock.write(command.encode("utf-8", "surrogateescape"))
     sock.flush()
     response = b""
-    reply_timeout_ms = 60_000 if command.startswith(_SLOW_COMMANDS) else 1_000
+    if command.startswith("ENGINE:"):
+        reply_timeout_ms = _ENGINE_REPLY_TIMEOUT_MS
+    elif command.startswith(_SLOW_COMMANDS):
+        reply_timeout_ms = 60_000
+    else:
+        reply_timeout_ms = 1_000
     # The window closes the connection behind its answer.
     while sock.waitForReadyRead(reply_timeout_ms):
         response += bytes(sock.readAll())

@@ -165,7 +165,71 @@ back = convert_xcursor_theme_to_windows(win.theme_path, "out-windows")
 assert back.roles_found  # theme Windows xuất ra lại import về Xcursor được
 ```
 
-## 5. Ghi chú
+## 5. Gọi engine khi app đang chạy trong system tray (không mở cửa sổ)
+
+Các engine có thể được app khác điều khiển trong lúc Cursor Shuffle đang
+thường trú ở tray — kể cả khi cửa sổ đang ẩn. Cơ chế dùng đúng kênh IPC sẵn
+có của ứng dụng (local socket theo user ở GUI process, named pipe trên
+Windows), mở rộng thêm một loại lệnh `ENGINE:<json>`:
+
+```
+app khác ── cursor-shuffle --engine '<json>' ──┬─ GUI đang thường trú (ẩn ở tray)
+        (CLI tiến trình ngắn)                   │   → QLocalSocket "ENGINE:<json>"
+                                                │   → MainWindow: thư mục chạy ngay,
+                                                │     conversion chạy nền (_BackgroundTask)
+                                                └─ không có GUI (chỉ Rust tray agent,
+                                                   hoặc không chạy gì) → chính CLI đó
+                                                   chạy dispatch headless, không hiện cửa sổ
+```
+
+Từ Python, bọc sẵn client (không cần Qt trong app gọi):
+
+```python
+from cursor_engines.remote import ping, pack_folders_get, pack_folders_set
+from cursor_engines.remote import convert_windows_pack_to_xcursor, convert_xcursor_theme_to_windows
+
+print(ping())   # {'pong': True, 'version': '…', 'mode': 'window', 'window_visible': False}
+                # mode == 'headless' nếu không có cửa sổ thường trú
+
+folders = pack_folders_get()                 # đọc pack_folders của instance đang chạy
+pack_folders_set(folders["tree"])            # ghi vào instance đang chạy (list cập nhật ngay)
+
+result = convert_windows_pack_to_xcursor("pack.zip", "installed-themes")
+result = convert_xcursor_theme_to_windows("MyTheme", "installed-themes")
+```
+
+Từ ngôn ngữ khác, gọi thẳng CLI (in đúng một dòng JSON ra stdout, sai thì
+exit khác 0 và JSON lỗi ở stderr):
+
+```bash
+cursor-shuffle --engine-ping
+cursor-shuffle --engine '{"action":"convert.xcursor_to_windows","params":{"source":"MyTheme","install_root":"installed-themes"}}'
+```
+
+Protocol: request `{"id": tuỳ chọn, "action": "...", "params": {...}}` →
+reply `{"id": ..., "ok": true, "result": {...}}` hoặc
+`{"id": ..., "ok": false, "error": {"code": "...", "message": "..."}}`.
+Action gồm `ping`, `capabilities`, `folder.sanitize`, `folder.reconcile`,
+`folder.flatten`, `pack_folders.get`, `pack_folders.set`,
+`convert.windows_to_xcursor`, `convert.windows_zip_to_xcursor`,
+`convert.windows_file_to_xcursor`, `convert.xcursor_to_windows`,
+`convert.xcursor_file_to_windows` (tham số như các mục 2–3 ở trên). Phần
+dispatch dùng chung nằm ở `cursor_engines/service.py`; cửa sổ thường trú
+nối vào ở `MainWindow._handle_engine_ipc`.
+
+Lưu ý:
+
+- Conversion chạy trên tiến trình thường trú nên trả lời có thể mất vài giây
+  tới vài phút với pack lớn (timeout mặc định 10 phút phía client); trong lúc
+  đó UI không bị khóa và các lệnh IPC khác vẫn được xử lý.
+- `pack_folders.set` qua cửa sổ thường trú có hiệu lực tức thì trong library;
+  ở chế độ headless nó ghi vào settings file và GUI sẽ reconcile khi mở lần tới.
+- Kênh là local socket theo từng user (`cursor-shuffle-<user>`), tức chỉ app
+  cùng user gọi được — không có bề mặt mạng. Khi chỉ còn Rust tray agent
+  thường trú (GUI đã thoát), agent không proxy lệnh này; CLI `--engine` tự
+  chạy headless thay thế, cho kết quả y hệt.
+
+## 6. Ghi chú
 
 - Tên role nội bộ thống nhất 15 role chuẩn (`default`, `pointer`, `text`,
   `wait`, `progress`, `help`, `crosshair`, `not-allowed`, `pencil`, `fleur`,

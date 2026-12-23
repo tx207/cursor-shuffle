@@ -6,6 +6,8 @@ Module          Engine
 ``folder_tree``          Nested, collapsible folders over opaque item ids
 ``windows_to_xcursor``   Windows ``.cur``/``.ani`` packs → Xcursor themes
 ``xcursor_to_windows``   Xcursor themes → Windows ``.cur``/``.ani`` packs
+``service``              JSON request dispatch shared by window and CLI
+``remote``               Call a running tray instance from another app
 ==============  ================================================================
 
 Quick start (from the repository root, or anywhere after ``pip install .``)::
