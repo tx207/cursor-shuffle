@@ -87,19 +87,24 @@ def command_output(args: list[str], limit: int = 30) -> str:
 
 
 def diagnose() -> str:
-    """Where this script and the app's processes are right now."""
+    """Where this script and the app's processes are right now, most useful first."""
+    alive = app_processes(PREFIXES)
+    states = []
+    for process in alive:
+        try:
+            states.append(f"{process.pid} {process.name()} {process.status()}")
+        except psutil.Error:
+            continue
+    parts = [f"app processes: {states}", "----- progress", tail(WORK / "progress.log", 8)]
     with (WORK / "trace.txt").open("w") as handle:
-        faulthandler.dump_traceback(file=handle, all_threads=True)
-    parts = ["----- measure script", (WORK / "trace.txt").read_text()]
-    parts += [f"----- {path.name}\n{tail(path, 30)}" for path in logs()]
+        faulthandler.dump_traceback(file=handle, all_threads=False)
+    parts += ["----- measure script", (WORK / "trace.txt").read_text()[-700:]]
     if not WINDOWS:
-        listing = command_output(["ps", "--ppid", "2", "-p", "2", "--deselect", "-o",
-                                  "pid,ppid,stat,wchan:24,etime,args", "--forest"])
-        parts += ["----- processes", listing[-9000:]]
-        for process in app_processes(PREFIXES)[:4]:
+        for process in alive[:2]:
             dump = command_output(["sudo", "-n", str(Path(sys.executable).with_name("py-spy")),
                                    "dump", "--pid", str(process.pid)])
-            parts += [f"----- py-spy {process.pid}", dump[-2500:]]
+            parts += [f"----- py-spy {process.pid}", dump[-900:]]
+    parts += [f"----- {path.name}\n{tail(path, 6)}" for path in logs()[1:]]
     return "\n".join(parts)
 
 
@@ -246,7 +251,10 @@ def app_processes(prefixes: list[str]) -> list:
     found = []
     for process in psutil.process_iter():
         try:
-            if process.pid != os.getpid() and belongs(process.exe(), prefixes):
+            # A zombie has ended, but psutil still reports the exe path it cached
+            # while the process ran, so ask for the status as well.
+            if process.pid != os.getpid() and belongs(process.exe(), prefixes) \
+                    and process.status() != psutil.STATUS_ZOMBIE:
                 found.append(process)
         except (psutil.Error, OSError):
             continue
@@ -363,22 +371,26 @@ class Bench:
             options["start_new_session"] = True
         return subprocess.Popen([self.app, *args], **options)
 
-    def quit(self) -> None:
+    def quit(self) -> bool:
+        """``--quit``; false if something had to be killed afterwards."""
         code = self.launch("--quit").wait(90)
         note(f"--quit exit {code}")
         deadline = time.monotonic() + 30
-        while left := app_processes(PREFIXES):
-            if time.monotonic() > deadline + 30:
-                raise RuntimeError(f"cannot kill {names_of(left)}")
-            if time.monotonic() > deadline:
-                note(f"did not quit: {names_of(left)}")
-                for process in left:
-                    try:
-                        process.kill()
-                    except psutil.Error:
-                        pass
-            time.sleep(0.5)
-        note("all gone")
+        while (left := app_processes(PREFIXES)) and time.monotonic() < deadline:
+            time.sleep(0.2)
+        if not left:
+            note("all gone")
+            return True
+        note(f"did not quit, killing: {names_of(left)}")
+        for process in left:
+            try:
+                process.kill()
+            except psutil.Error:
+                pass
+        time.sleep(3)
+        if left := app_processes(PREFIXES):
+            raise RuntimeError(f"cannot kill {names_of(left)}")
+        return False
 
     def background(self) -> dict:
         started = self.reset()
@@ -387,7 +399,7 @@ class Bench:
         note(f"running: {names_of(app_processes(PREFIXES))}")
         result = reading(PREFIXES)
         result["changed"] = self.settings()["last_random_at"] > started
-        self.quit()
+        result["quit_clean"] = self.quit()
         return result
 
     def window(self) -> tuple[dict, dict]:
@@ -404,7 +416,7 @@ class Bench:
         closed = reading(PREFIXES)
         closed["windows_closed"] = asked
         closed["changed"] = self.settings()["last_random_at"] > started
-        self.quit()
+        closed["quit_clean"] = self.quit()
         return opened, closed
 
     def change(self) -> dict:
@@ -539,7 +551,8 @@ def report() -> None:
                          f"{median(runs, 'seconds'):.2f} s, exit {sorted({r['code'] for r in runs})}")
         lines.append(f"{label}: changes happened "
                      f"{[r['changed'] for k in ('login', 'closed', 'change') for r in found.get(k, [])]}, "
-                     f"windows closed {[r['windows_closed'] for r in found.get('closed', [])]}")
+                     f"windows closed {[r['windows_closed'] for r in found.get('closed', [])]}, "
+                     f"quit cleanly {[r['quit_clean'] for k in ('login', 'closed') for r in found.get(k, [])]}")
     annotate("notice", "RAM table", "\n".join(lines))
     annotate("notice", "logs", "\n".join(f"----- {path.name}\n{tail(path, 30)}" for path in logs()))
 
@@ -563,7 +576,7 @@ def main(argv: list[str]) -> None:
             else:
                 report()
         except BaseException:
-            annotate("error", f"{command} failed", traceback.format_exc()[-4000:] + "\n" + diagnose())
+            annotate("error", f"{command} failed", traceback.format_exc()[-900:] + "\n" + diagnose())
             raise
         finally:
             guard.cancel()
