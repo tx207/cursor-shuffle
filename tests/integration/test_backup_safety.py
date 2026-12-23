@@ -218,6 +218,15 @@ class UnusualThemeTests(unittest.TestCase):
                 self.assertEqual(_contents(target), expected)
 
 
+    def test_a_dead_link_that_points_outside_is_still_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            theme = _theme(root / "icons", "Outside")
+            _symlink(os.path.join("..", "..", "nowhere"), theme / "cursors" / "help")
+            with self.assertRaises(ValueError):
+                create_backup(root / "icons", default_settings(), root / "backup.zip")
+
+
 class DamagedBackupTests(unittest.TestCase):
     def test_a_file_that_is_not_a_zip_is_an_invalid_backup(self) -> None:
         # BadZipFile escaped the window's except clause, which showed nothing.

@@ -1159,10 +1159,11 @@ def _remove_flatpak_cursor_grants() -> None:
             section = line.strip()
         key, separator, value = line.partition("=")
         if section == "[Context]" and separator and key.strip() == "filesystems":
-            kept = [item for item in value.split(";") if item and item not in ours]
+            ending = "\r" if value.endswith("\r") else ""  # of a CRLF file
+            kept = [item for item in value.removesuffix("\r").split(";") if item and item not in ours]
             if not kept:
                 continue
-            line = f"filesystems={';'.join(kept)};"
+            line = f"filesystems={';'.join(kept)};{ending}"
         lines.append(line)
     _write_text_atomic(target, "\n".join(lines) + "\n")
 

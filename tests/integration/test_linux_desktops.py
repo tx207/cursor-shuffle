@@ -506,6 +506,19 @@ class SharedFileTests(unittest.TestCase):
             self.assertEqual(settings.read_bytes(), rest)
             self.assertEqual(resources.read_bytes(), b"xterm*title: caf\xe9\n")
 
+    def test_removing_flatpak_grants_keeps_crlf_line_endings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"FLATPAK_USER_DIR": tmp}):
+            override = Path(tmp) / "overrides" / "global"
+            override.parent.mkdir()
+            override.write_bytes(
+                b"[Context]\r\nfilesystems=~/.icons:ro;xdg-data/icons:ro;xdg-download;\r\nshared=network;\r\n"
+            )
+            pb._remove_flatpak_cursor_grants()
+            self.assertEqual(
+                override.read_bytes(),
+                b"[Context]\r\nfilesystems=xdg-download;\r\nshared=network;\r\n",
+            )
+
     def test_theme_names_with_quotes_survive_dconf(self) -> None:
         stored: list[str] = []
         name = "Kem's \\ theme"
