@@ -36,6 +36,7 @@ htmlcov/
 
 # Packaging tools
 tools/
+!site/tools/
 runtime-*
 build-repo/
 build-dir/
