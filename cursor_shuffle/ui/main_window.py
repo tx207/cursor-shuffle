@@ -1155,6 +1155,7 @@ class MainWindow(QMainWindow):
 
         return EngineContext(
             mode="window",
+            version=APP_VERSION,
             window_visible=self.isVisible(),
             get_pack_folders=lambda: dict(self.settings.get("pack_folders") or {}),
             set_pack_folders=self._engine_set_pack_folders,
@@ -1205,7 +1206,9 @@ class MainWindow(QMainWindow):
         except Exception:
             from cursor_engines.service import EngineContext
 
-            context = EngineContext(mode="window", window_visible=self.isVisible())
+            context = EngineContext(
+                mode="window", version=APP_VERSION, window_visible=self.isVisible()
+            )
         action = request.get("action") if isinstance(request, dict) else None
         if not is_slow_engine_action(action):
             self._write_engine_reply(sock, handle_engine_request(request, context))

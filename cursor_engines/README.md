@@ -12,6 +12,7 @@ Thư mục này chứa **implementation thật** của các engine dùng lại �
 | `windows_to_xcursor.py` | Chuyển pack Windows `.cur`/`.ani` (folder, ZIP, `.inf`, file lẻ) → theme Xcursor | `from cursor_engines.windows_to_xcursor import convert_windows_pack_to_xcursor` |
 | `xcursor_to_windows.py` | Chuyển theme Xcursor → pack Windows `.cur`/`.ani` (kèm `install.inf`) | `from cursor_engines.xcursor_to_windows import convert_xcursor_theme_to_windows` |
 | `service.py` / `remote.py` | Dispatch JSON + client gọi instance đang chạy ở tray (mục 5) | `from cursor_engines.service import handle_engine_request` |
+| `archive.py` | Giải nén ZIP an toàn cho pack importer (chặn traversal/symlink, giới hạn kích thước) | `from cursor_engines.archive import extract_archive_safely` |
 
 `__init__.py` re-export sẵn các tên chính, nên import gọn theo kiểu sau cũng được:
 
@@ -34,11 +35,19 @@ pip install /duong/dan/cursor-shuffle
 ```
 
 Nếu project của bạn nằm ngoài repo, thêm gốc repo vào `sys.path` trước khi
-import — hoặc dùng Cách 2. Các implementation nằm ngay trong thư mục này;
-chỉ `windows_pack` còn dùng vài phần nhỏ của `cursor_shuffle`
-(`core/archive_safe`, `core/i18n.tr`, `CANONICAL_ROLES` từ `core/randomizer`),
-nên muốn mang sang máy khác thì mang theo package `cursor_shuffle` (hoặc
-cài như trên). Riêng FolderTree là ngoại lệ stdlib-only: xem mục vendoring.
+import — hoặc dùng Cách 2. Toàn bộ thư mục này **độc lập với app**: không
+module nào import `cursor_shuffle` (hay Qt), kể cả `windows_pack` (bảng
+`CANONICAL_ROLES`, thông điệp lỗi và bộ giải nén ZIP an toàn đều nằm trong
+engine — xem `archive.py`). Một app khác import và chạy engine trực tiếp
+được, không cần khởi động Cursor Shuffle. Ngược lại, chính app lại import
+các engine này (kể cả lấy `CANONICAL_ROLES` từ `windows_pack`).
+
+Thông điệp của engine mặc định là tiếng Anh. Host muốn bản dịch của mình thì
+đăng ký translator `(key, **kwargs) -> str` qua
+`cursor_engines.windows_pack.set_translator(...)` và
+`cursor_engines.archive.set_translator(...)` — Cursor Shuffle tự làm việc
+này mỗi khi đổi ngôn ngữ (`set_default_language`), nên trải nghiệm trong app
+vẫn tiếng Việt/Anh như trước.
 
 ## 1. Folder engine — `folder_tree.py`
 

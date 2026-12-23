@@ -54,7 +54,7 @@ from cursor_shuffle.ui import (  # noqa: E402
     CheckerboardCanvas,
     CursorPreviewWidget,
 )
-from cursor_engines import windows_pack as wc_module  # noqa: E402
+from cursor_shuffle.cursors.cur_image import parse_windows_cursor  # noqa: E402
 from cursor_shuffle.ui.views.about import (  # noqa: E402
     launch_uninstaller,
     windows_uninstall_executable,
@@ -521,7 +521,7 @@ class TestWindowsCursorImport(unittest.TestCase):
             )
             # A static cursor is one frame; the other sizes are not an animation.
             for asked, expected in ((24, 32), (32, 32), (40, 48), (64, 48)):
-                frames = wc_module.parse_windows_cursor(path, asked)
+                frames = parse_windows_cursor(path, asked)
                 self.assertEqual([frame[0].width() for frame in frames], [expected], asked)
 
     def test_preview_prefers_the_deepest_colour_image_of_a_size(self):
@@ -538,7 +538,7 @@ class TestWindowsCursorImport(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Arrow.cur"
             path.write_bytes(data + mono + colour)
-            frames = wc_module.parse_windows_cursor(path, 32)
+            frames = parse_windows_cursor(path, 32)
         self.assertEqual(len(frames), 1)
         self.assertEqual(frames[0][0].pixelColor(0, 0).red(), 255)
 
@@ -898,7 +898,7 @@ class TestMixedThemeAndCursorFix(unittest.TestCase):
                 patch.object(ui_module, "get_system_theme_dirs", return_value=()),
             ):
                 icon = ui_module.MainWindow._build_tray_icon(window)
-            expected = wc_module.parse_windows_cursor(source / "Arrow.cur", 32)[0][0]
+            expected = parse_windows_cursor(source / "Arrow.cur", 32)[0][0]
             self.assertEqual(icon.pixmap(16, 16).toImage().pixelColor(8, 8), expected.pixelColor(8, 8))
 
     def test_thumbnail_cache_miss_returns_none_not_crash(self):

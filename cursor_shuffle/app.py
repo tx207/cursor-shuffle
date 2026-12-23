@@ -188,7 +188,8 @@ def _headless_engine_context():
         return tree.to_dict()
 
     return EngineContext(
-        mode="headless", get_pack_folders=get_pack_folders, set_pack_folders=set_pack_folders
+        mode="headless", version=APP_VERSION,
+        get_pack_folders=get_pack_folders, set_pack_folders=set_pack_folders
     )
 
 

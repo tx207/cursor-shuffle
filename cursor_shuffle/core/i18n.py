@@ -1041,7 +1041,16 @@ def set_translator(translator: Translator) -> None:
 
 def set_default_language(language: str) -> None:
     """Set the process-wide translator to ``language``."""
-    set_translator(Translator(language))
+    translator = Translator(language)
+    set_translator(translator)
+    # The importable engines carry their own (English) messages so they can be
+    # used without this package; point them at the app's translator to keep
+    # the localized wording when the app hosts them.
+    from cursor_engines import archive as _engine_archive
+    from cursor_engines import windows_pack as _engine_windows_pack
+
+    _engine_archive.set_translator(translator.tr)
+    _engine_windows_pack.set_translator(translator.tr)
 
 
 def tr(key: str, **kwargs: Any) -> str:

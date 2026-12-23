@@ -23,8 +23,11 @@ project)::
 
 from __future__ import annotations
 
+import os
+import re
 import shutil
 import struct
+import sys
 import tempfile
 from pathlib import Path
 
@@ -32,11 +35,12 @@ from cursor_engines.wincursor import CursorFormatError, read_xcursor
 from cursor_engines.wincursor.models import AnimFrame, CursorBitmap, DecodedCursor
 from cursor_engines.windows_pack import (
     CANONICAL_ROLES,
+    SYMLINK_ALIASES,
     WindowsImportResult,
     install_theme,
+    map_windows_filename,
     theme_dirname,
 )
-from cursor_shuffle.cursors.xcursor import find_cursor_file, load_theme_info
 
 __all__ = [
     "WINDOWS_ROLE_SLOTS",
@@ -238,6 +242,117 @@ def _write_install_inf(path: Path, display_name: str, file_by_role: dict[str, st
     path.write_text(text, encoding="utf-8")
 
 
+def _index_theme_values(index_file: Path) -> dict[str, str]:
+    """The entries of ``[Icon Theme]``, with lower-case keys; raises OSError."""
+    values: dict[str, str] = {}
+    section = ""
+    for line in index_file.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            section = line.lower()
+        # Programs that only look for cursors do not mind a missing section.
+        elif "=" in line and not line.startswith(("#", ";")) and section in ("", "[icon theme]"):
+            key, value = line.split("=", 1)
+            values[key.strip().lower()] = value.strip()
+    return values
+
+
+def _theme_search_roots() -> tuple[Path, ...]:
+    """Standard icon-theme roots, for ``Inherits=`` resolution without the app."""
+    if sys.platform == "win32":
+        local_app_data = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        return (local_app_data / "cursor-shuffle" / "themes", Path.home() / ".icons")
+    xdg_data_home = os.environ.get("XDG_DATA_HOME")
+    home_local = Path(xdg_data_home) if xdg_data_home else Path.home() / ".local" / "share"
+    roots = [xdg_data_home and (home_local / "icons"), Path.home() / ".icons",
+             Path("/usr/share/icons"), Path("/usr/local/share/icons")]
+    extra = (
+        Path(entry) / "icons"
+        for entry in os.environ.get("XDG_DATA_DIRS", "").split(os.pathsep)
+        if os.path.isabs(entry)
+    )
+    return tuple(dict.fromkeys(path for path in (*roots, *extra) if path))
+
+
+def _parent_themes(inherits: str) -> list[Path]:
+    """The installed themes that an ``Inherits`` value names, in the order tried."""
+    parents: list[Path] = []
+    for part in re.split("[,;]", inherits):
+        # Spaces separate names, too, unless a theme has one in its name.
+        for name in dict.fromkeys((part.strip(), *part.split())):
+            found = [root / name for root in _theme_search_roots()
+                     if name and (root / name / "cursors").is_dir()]
+            parents += found
+            if found and name == part.strip():
+                break
+    return parents
+
+
+def _find_cursor_file(theme_dir: Path, role: str, _visited: set[Path] | None = None) -> Path | None:
+    """Find a role file, following safe aliases and theme inheritance.
+
+    Engine-local copy of the app's discovery rules: canonical name first,
+    then the pack's compatibility aliases, ``.cur``/``.ani`` variants and
+    Windows-native slot names; symlinks must stay inside the theme folder.
+    """
+    theme_dir = Path(theme_dir)
+    if not role or Path(role).name != role or "/" in role or "\\" in role:
+        return None
+    try:
+        resolved_root = theme_dir.resolve()
+    except OSError:
+        return None
+    visited = set() if _visited is None else _visited
+    if resolved_root in visited:
+        return None
+    visited.add(resolved_root)
+    cursors_dir = theme_dir / "cursors"
+    if not cursors_dir.is_dir():
+        return None
+
+    names = (role, *SYMLINK_ALIASES.get(role, ()))
+    candidates = [cursors_dir / name for name in names]
+    candidates.extend(cursors_dir / f"{role}{suffix}" for suffix in (".cur", ".ani"))
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        if candidate.is_symlink():
+            try:
+                if not candidate.resolve().is_relative_to(resolved_root):
+                    continue
+            except OSError:
+                continue
+        return candidate
+
+    # Native packs may use canonical role names with different suffixes.
+    try:
+        entries = sorted(cursors_dir.iterdir(), key=lambda path: path.name.lower())
+    except OSError:
+        entries = []
+    if entries and any(entry.suffix.lower() in (".cur", ".ani") for entry in entries):
+        for entry in entries:
+            if entry.is_file() and map_windows_filename(entry.name) == role:
+                return entry
+
+    try:
+        inherits = _index_theme_values(theme_dir / "index.theme").get("inherits", "")
+    except OSError:
+        inherits = ""
+    for parent in _parent_themes(inherits):
+        found = _find_cursor_file(parent, role, visited)
+        if found is not None:
+            return found
+    return None
+
+
+def _theme_display_name(theme_dir: Path) -> str:
+    """The ``Name=`` of a theme's index.theme, or an empty string."""
+    try:
+        return _index_theme_values(Path(theme_dir) / "index.theme").get("name", "")
+    except OSError:
+        return ""
+
+
 def convert_xcursor_theme_to_windows(
     source: Path,
     install_root: Path,
@@ -264,8 +379,9 @@ def convert_xcursor_theme_to_windows(
     source = Path(source).expanduser().resolve()
     if not (source / "cursors").is_dir():
         raise ValueError(f"Not an Xcursor theme folder (missing cursors/): {source}")
-    info = load_theme_info(source, include_missing=False) or {}
-    display_name = " ".join((theme_name or info.get("name") or source.name).splitlines()).strip()
+    display_name = " ".join(
+        (theme_name or _theme_display_name(source) or source.name).splitlines()
+    ).strip()
     display_name = display_name or source.name
     dir_base = theme_dirname(theme_name or display_name)
     install_root = Path(install_root)
@@ -280,7 +396,7 @@ def convert_xcursor_theme_to_windows(
         ordered_roles: list[str] = []
         for index, role in enumerate(roles):
             report(5 + 80 * index // len(roles), f"Converting {role}…")
-            cursor_path = find_cursor_file(source, role)
+            cursor_path = _find_cursor_file(source, role)
             if cursor_path is None:
                 continue
             try:

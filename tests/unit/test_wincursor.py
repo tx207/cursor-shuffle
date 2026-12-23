@@ -320,7 +320,7 @@ def test_failed_conversion_does_not_install_partial_theme(tmp_path):
 
 
 def test_zip_symlink_count_and_size_limits(tmp_path, monkeypatch):
-    from cursor_shuffle.core import archive_safe
+    from cursor_engines import archive as archive_safe
 
     monkeypatch.setattr(archive_safe, 'MAX_ARCHIVE_MEMBERS', 3)
     monkeypatch.setattr(archive_safe, 'MAX_ARCHIVE_ENTRY_BYTES', 1000)

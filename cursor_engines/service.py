@@ -33,8 +33,19 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable
 
-from cursor_shuffle import APP_VERSION
 from cursor_engines.folder_tree import FolderTree
+
+
+def _default_engine_version() -> str:
+    """The installed distribution's version, without importing the app package."""
+    try:
+        from importlib.metadata import version
+    except ImportError:  # Python < 3.8 fallback; the project needs newer anyway.
+        return ""
+    try:
+        return version("cursor-shuffle")
+    except Exception:
+        return ""
 
 __all__ = [
     "ENGINE_ACTIONS",
@@ -92,13 +103,13 @@ class EngineContext:
         self,
         *,
         mode: str = "headless",
-        version: str = APP_VERSION,
+        version: str = "",
         window_visible: bool = False,
         get_pack_folders: Callable[[], dict] | None = None,
         set_pack_folders: Callable[[dict], dict] | None = None,
     ) -> None:
         self.mode = mode
-        self.version = version
+        self.version = version or _default_engine_version()
         self.window_visible = window_visible
         self.get_pack_folders = get_pack_folders
         self.set_pack_folders = set_pack_folders

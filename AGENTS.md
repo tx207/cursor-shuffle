@@ -27,7 +27,10 @@ cursor_shuffle/
 cursor_engines/          importable engines, moved out of the app package:
                          folder_tree, windows_pack + wincursor (Windows pack
                          import/conversion), windows_to_xcursor,
-                         xcursor_to_windows, service/remote (tray IPC calling)
+                         xcursor_to_windows, service/remote (tray IPC calling),
+                         archive (safe ZIP). Independent of the app: nothing
+                         here imports cursor_shuffle or Qt (the app registers
+                         its translator via set_translator hooks instead);
 tests/
   unit/                  run without a Qt GUI stack
   integration/           backends, themes, backup; need the Qt GUI libraries
@@ -53,6 +56,11 @@ site/                    GitHub Pages website; `python site/build.py` writes sit
   from there; implementations moved out of `cursor_shuffle/`): folder tree,
   Windows pack import/conversion (`windows_pack`, `wincursor`), both converters,
   and the tray-IPC service/remote — guide in `cursor_engines/README.md`.
+  Keep it that way: engine modules must not import `cursor_shuffle` or Qt
+  (`tests/unit/test_engine_independence.py` enforces it in a subprocess);
+  `CANONICAL_ROLES` is owned by `windows_pack` and re-exported by
+  `core/randomizer`, and localized engine messages come from translators the
+  app registers in `set_default_language`.
   Other apps reach them on the resident (tray-hidden) window via `ENGINE:<json>`
   IPC commands (`cursor_engines/service.py` dispatch, `MainWindow._handle_engine_ipc`;
   conversions run on `_BackgroundTask`), or headless via

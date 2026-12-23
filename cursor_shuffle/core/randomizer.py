@@ -16,6 +16,7 @@ from typing import Any
 
 from .. import APP_SLUG, APP_VERSION, LEGACY_CONFIG_DIRS
 from cursor_engines.folder_tree import FolderTree
+from cursor_engines.windows_pack import CANONICAL_ROLES
 from .host_env import user_dir
 
 HOME = Path.home()
@@ -25,24 +26,9 @@ WIN_CONFIG_DIR = APPDATA / "cursor-shuffle"
 CONFIG_DIR = WIN_CONFIG_DIR if sys.platform == "win32" else XDG_CONFIG_HOME / "cursor-shuffle"
 CONFIG_FILE = CONFIG_DIR / "settings.json"
 
-# Canonical Xcursor roles, in the order used by the classic 15-role schemes.
-CANONICAL_ROLES: tuple[str, ...] = (
-    "default",
-    "help",
-    "progress",
-    "wait",
-    "crosshair",
-    "text",
-    "pencil",
-    "not-allowed",
-    "size_ver",
-    "size_hor",
-    "size_fdiag",
-    "size_bdiag",
-    "fleur",
-    "up-arrow",
-    "pointer",
-)
+# CANONICAL_ROLES is owned by cursor_engines.windows_pack (the engine must be
+# importable without this app package) and re-exported above for the many
+# app modules that read it from here.
 
 # Trigger situations
 TRIGGER_IDS: tuple[str, ...] = (

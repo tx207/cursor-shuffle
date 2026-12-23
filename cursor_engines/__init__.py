@@ -11,7 +11,15 @@ Module          Engine
 ``xcursor_to_windows``   Xcursor themes → Windows ``.cur``/``.ani`` packs
 ``service``              JSON request dispatch shared by window and CLI
 ``remote``               Call a running tray instance from another app
+``archive``              Safe ZIP extraction used by the pack importer
 ==============  ================================================================
+
+The package is independent of the Cursor Shuffle app: no module here imports
+``cursor_shuffle`` (or Qt), so another application can import and run the
+engines directly — even in a process where the app package is unavailable.
+Hosts that want the app's localized messages can register a translator with
+``cursor_engines.windows_pack.set_translator`` / ``cursor_engines.archive``
+``.set_translator``; the app does this itself when it sets its language.
 
 Quick start (from the repository root, or anywhere after ``pip install .``)::
 
