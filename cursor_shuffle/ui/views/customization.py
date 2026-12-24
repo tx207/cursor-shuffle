@@ -96,10 +96,10 @@ class CustomizationView:
             window.app_cursor_app_edit, "lbl_app_cursor_app", setter="setPlaceholderText"
         )
         app_row.addWidget(window.app_cursor_app_edit, 1)
-        window.btn_app_cursor_detect = QPushButton(window.tr_key("btn_app_cursor_detect"))
-        window._bind_translation(window.btn_app_cursor_detect, "btn_app_cursor_detect")
-        window.btn_app_cursor_detect.clicked.connect(window._on_app_cursor_detect)
-        app_row.addWidget(window.btn_app_cursor_detect)
+        window.btn_app_cursor_choose = QPushButton(window.tr_key("btn_app_cursor_choose"))
+        window._bind_translation(window.btn_app_cursor_choose, "btn_app_cursor_choose")
+        window.btn_app_cursor_choose.clicked.connect(window._on_app_cursor_choose)
+        app_row.addWidget(window.btn_app_cursor_choose)
         layout.addLayout(app_row)
 
         pack_row = QHBoxLayout()

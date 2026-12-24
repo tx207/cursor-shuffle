@@ -63,6 +63,15 @@ class PlatformBackend(Protocol):
         cannot report a focused window (e.g. GNOME on Wayland).
         """
 
+    def foreground_app_id_status(self) -> tuple[str | None, str]:
+        """``(app_id, status)`` for the focused app, without raising.
+
+        ``status`` is one of ``"ok"``, ``"wayland_unsupported"``,
+        ``"no_window"`` or ``"unavailable"`` (see
+        ``core/app_picker.py``).  The app picker uses it to show a friendly
+        Wayland hint instead of a generic failure.
+        """
+
 
 # Runtime backend instance (set by get_backend)
 _backend_instance: PlatformBackend | None = None

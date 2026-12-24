@@ -1170,6 +1170,27 @@ class LinuxBackend(PlatformBackend):
         except Exception:
             return None
 
+    def foreground_app_id_status(self) -> tuple[str | None, str]:
+        """``(app_id, status)``; Wayland without Hyprland/X11 is unsupported.
+
+        The identifier itself comes from :meth:`foreground_app_id`
+        (``WM_CLASS`` via libX11, or ``hyprctl`` on Hyprland — the same
+        report the Rust agent's ``linux/foreground.rs`` polls, so picker
+        rules and tray rules agree).  ``_NET_WM_PID`` is deliberately not
+        used as a fallback: a PID-derived binary name would not match the
+        agent's ``WM_CLASS`` report and would silently break tray rules.
+        """
+        app_id = self.foreground_app_id()
+        if app_id:
+            return app_id, "ok"
+        from ..core.app_picker import classify_foreground_failure
+
+        return None, classify_foreground_failure(
+            is_wayland=self._is_wayland_session(),
+            has_display=bool(os.environ.get("DISPLAY")),
+            is_hyprland=bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")),
+        )
+
     @staticmethod
     def _is_wayland_session() -> bool:
         stype = os.environ.get("XDG_SESSION_TYPE", "").strip().lower()

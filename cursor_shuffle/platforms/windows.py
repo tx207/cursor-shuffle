@@ -559,6 +559,18 @@ $shortcut.Save()
             pass
         return None
 
+    def foreground_app_id_status(self) -> tuple[str | None, str]:
+        """``(app_id, status)`` via Win32 (``GetForegroundWindow`` chain).
+
+        This is the same report the Rust agent's ``windows.rs``
+        ``foreground_app_id`` polls (``GetForegroundWindow`` ->
+        ``GetWindowThreadProcessId`` -> ``QueryFullProcessImageNameW``,
+        ``.exe`` stripped, window-class fallback), so picker rules and
+        tray rules agree.
+        """
+        app_id = self.foreground_app_id()
+        return (app_id, "ok") if app_id else (None, "no_window")
+
     # -----------------------------------------------------------------------
     # Global Mouse Click Listener (Win32 button-state polling)
     # -----------------------------------------------------------------------

@@ -4196,11 +4196,14 @@ class MainWindow(QMainWindow):
             empty.setObjectName("mutedText")
             layout.addWidget(empty)
 
-    def _on_app_cursor_detect(self) -> None:
-        app_id = self._foreground_app_id()
-        if not app_id:
-            self.show_toast(self.tr_key("app_cursor_no_app"), kind="error", timeout_ms=3000)
-            return
+    def _on_app_cursor_choose(self) -> None:
+        from .components.app_picker import AppPickerDialog
+
+        dialog = AppPickerDialog(self, i18n=self.i18n)
+        dialog.selected.connect(self._on_app_cursor_picked)
+        dialog.exec()
+
+    def _on_app_cursor_picked(self, app_id: str) -> None:
         self.app_cursor_app_edit.setText(app_id)
 
     def _on_app_cursor_add(self) -> None:
