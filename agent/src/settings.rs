@@ -156,7 +156,7 @@ impl Settings {
         // The interval used to be whole minutes; convert legacy files once.
         let interval_secs = match get("interval_seconds") {
             Some(value) => int_in(Some(value), 30, 86_400, 1800) as f64,
-            None => match get("interval_minutes").and_then(number) {
+            None => match number(get("interval_minutes")) {
                 Some(minutes) => (60.0 * minutes).clamp(30.0, 86_400.0),
                 None => 1800.0,
             },
@@ -376,10 +376,7 @@ mod tests {
                 "app_cursor_mappings": {" Firefox ": "a", "code": "b", "x": " ", "y": 3}}"#,
         );
         assert_eq!(s.hotkey, "Ctrl+Shift+K");
-        assert_eq!(
-            s.pack_hotkeys,
-            [("a".to_owned(), "Ctrl+Alt+1".to_owned())]
-        );
+        assert_eq!(s.pack_hotkeys, [("a".to_owned(), "Ctrl+Alt+1".to_owned())]);
         assert_eq!(
             s.app_cursor_mappings,
             [

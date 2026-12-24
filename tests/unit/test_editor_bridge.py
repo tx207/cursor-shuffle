@@ -26,6 +26,9 @@ class FindEditorTests(unittest.TestCase):
             )
             self.assertEqual(found, chosen)
 
+    @unittest.skipIf(
+        os.name == "nt", "Windows has no executable bit; existence is the check there"
+    )
     def test_explicit_path_that_is_not_executable_is_ignored(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             plain = Path(tmp) / "CsEditor"
@@ -53,6 +56,7 @@ class FindEditorTests(unittest.TestCase):
                 if name == "CsEditor"
                 else str(twin) if name == "cseditor" else None,
                 home=Path(tmp),
+                platform="linux",
             )
             self.assertEqual(found, proper)
 
@@ -62,6 +66,7 @@ class FindEditorTests(unittest.TestCase):
             found = editor_bridge.find_editor(
                 which_fn=lambda name: str(twin) if name == "cseditor" else None,
                 home=Path(tmp),
+                platform="linux",
             )
             self.assertEqual(found, twin)
 
@@ -70,7 +75,7 @@ class FindEditorTests(unittest.TestCase):
             home = Path(tmp)
             installed = _fake_executable(home / ".local" / "bin" / "CsEditor")
             found = editor_bridge.find_editor(
-                which_fn=lambda name: None, home=home
+                which_fn=lambda name: None, home=home, platform="linux"
             )
             self.assertEqual(found, installed)
 

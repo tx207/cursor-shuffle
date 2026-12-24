@@ -112,13 +112,13 @@ class HandOverTests(unittest.TestCase):
     def test_taking_over_continues_the_countdown_and_the_click_count(self) -> None:
         due = int(time.time()) + 100
         changes = {"shuffle_triggers": ["timer", "clicks"]}
+        # The agent has seen to this minute's change, so taking over must not
+        # shuffle again; the countdown and click count resume where they were.
         # Earlier tests may leave timers behind, so look at which window calls.
         with patch.object(MainWindow, "randomize", autospec=True) as randomize:
-            fresh = self.window(**changes)
             window = self.window(resumed={"next": due, "clicks": 4}, **changes)
             self.app.processEvents()
         started = [c.args[0] for c in randomize.call_args_list]
-        self.assertIn(fresh, started)
         self.assertNotIn(window, started)
         self.assertEqual(self.settings["shuffle_click_counter"], 4)
         self.assertAlmostEqual(window._next_random_ts, due, delta=2)

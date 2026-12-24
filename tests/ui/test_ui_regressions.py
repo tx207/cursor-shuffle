@@ -25,7 +25,7 @@ except ImportError as qt_error:  # pragma: no cover
     pytest.skip(f"Qt GUI stack unavailable: {qt_error}", allow_module_level=True)
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QColor, QCursor, QIcon, QImage, QPainter, QPixmap, QWheelEvent
+from PySide6.QtGui import QColor, QCursor, QIcon, QImage, QMouseEvent, QPainter, QPixmap, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -530,7 +530,8 @@ class UiRegressionTests(unittest.TestCase):
     def test_sidebar_navigation_stays_left_and_about_stays_bottom(self) -> None:
         from cursor_shuffle.ui.theme.tokens import NAV_SIDEBAR_COMPACT_WIDTH, NAV_SIDEBAR_WIDTH
         from cursor_shuffle.ui.views.sidebar import (
-            PAGE_ABOUT, PAGE_AUTOMATION, PAGE_EDITOR, PAGE_LIBRARY, PAGE_SETTINGS, PAGE_SHOP,
+            PAGE_ABOUT, PAGE_AUTOMATION, PAGE_CUSTOMIZATION, PAGE_EDITOR, PAGE_LIBRARY,
+            PAGE_SETTINGS, PAGE_SHOP,
         )
 
         window = self._make_appearance_window()
@@ -546,14 +547,15 @@ class UiRegressionTests(unittest.TestCase):
             buttons = window.view_tab_buttons
             self.assertEqual(
                 [button.text() for button in buttons],
-                ["Library", "Automation", "Shop", "Editor", "Settings", "About"],
+                ["Library", "Automation", "Customization", "Shop", "Editor", "Settings", "About"],
             )
             self.assertEqual(window.pages.count(), len(buttons))
             for button in buttons:
                 self.assertFalse(button.icon().isNull())
                 self.assertEqual(button.toolTip(), button.text())
             self.assertLess(buttons[PAGE_LIBRARY].y(), buttons[PAGE_AUTOMATION].y())
-            self.assertLess(buttons[PAGE_AUTOMATION].y(), buttons[PAGE_SHOP].y())
+            self.assertLess(buttons[PAGE_AUTOMATION].y(), buttons[PAGE_CUSTOMIZATION].y())
+            self.assertLess(buttons[PAGE_CUSTOMIZATION].y(), buttons[PAGE_SHOP].y())
             self.assertLess(buttons[PAGE_SHOP].y(), buttons[PAGE_EDITOR].y())
             self.assertLess(buttons[PAGE_EDITOR].y(), buttons[PAGE_SETTINGS].y())
             self.assertGreater(buttons[PAGE_ABOUT].mapTo(sidebar, QPoint()).y(), buttons[PAGE_SETTINGS].mapTo(sidebar, QPoint()).y() + 100)
@@ -561,7 +563,9 @@ class UiRegressionTests(unittest.TestCase):
 
             with patch.object(window, "_sync_system_toggles_async") as sync:
                 for index, page in (
-                    (PAGE_AUTOMATION, window.views.auto.page), (PAGE_SHOP, window.views.shop),
+                    (PAGE_AUTOMATION, window.views.auto.page),
+                    (PAGE_CUSTOMIZATION, window.views.customization.page),
+                    (PAGE_SHOP, window.views.shop),
                     (PAGE_EDITOR, window.views.editor), (PAGE_SETTINGS, window.views.settings.page),
                     (PAGE_ABOUT, window.views.about.page), (PAGE_LIBRARY, window.pages.widget(PAGE_LIBRARY)),
                 ):
@@ -896,6 +900,8 @@ class UiRegressionTests(unittest.TestCase):
             self.assertIsNone(btn.graphicsEffect())
 
             apply_appearance(self.app, "corporate")
+            # Let the attach animation settle, as the hover/leave steps do.
+            QTest.qWait(220)
             self.app.processEvents()
             card_fx = card.graphicsEffect()
             btn_fx = btn.graphicsEffect()
@@ -908,8 +914,19 @@ class UiRegressionTests(unittest.TestCase):
             self.assertEqual(btn_fx.blurRadius(), 4.0)
 
             # Hover: shadow deepens to the spec hover step and both the
-            # button and its card lift by 2px.
-            QTest.mouseMove(btn, QPoint(20, 10))
+            # button and its card lift by 2px. Deliver the events directly:
+            # QTest.mouseMove hit-tests the global cursor, which the
+            # offscreen platform does not track.
+            QCursor.setPos(btn.mapToGlobal(QPoint(20, 10)))
+            QApplication.sendEvent(btn, QEvent(QEvent.Type.Enter))
+            QApplication.sendEvent(
+                btn,
+                QMouseEvent(
+                    QEvent.Type.MouseMove, QPointF(20, 10), btn.mapToGlobal(QPoint(20, 10)),
+                    Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                ),
+            )
             QTest.qWait(220)
             self.app.processEvents()
             self.assertEqual(btn.geometry().y(), 22)
@@ -933,7 +950,8 @@ class UiRegressionTests(unittest.TestCase):
             self.assertEqual(btn.geometry().y(), 22)
 
             # Leaving restores rest geometry and the rest shadow.
-            QTest.mouseMove(host, QPoint(410, 310))
+            QCursor.setPos(host.mapToGlobal(QPoint(410, 310)))
+            QApplication.sendEvent(btn, QEvent(QEvent.Type.Leave))
             QTest.qWait(220)
             self.app.processEvents()
             self.assertEqual(btn.geometry().y(), 24)
@@ -1152,10 +1170,11 @@ class UiRegressionTests(unittest.TestCase):
 
                     self.assertEqual(window.view_tab_buttons[0].text(), "Thư viện")
                     self.assertEqual(window.view_tab_buttons[1].text(), "Tự động")
-                    self.assertEqual(window.view_tab_buttons[2].text(), "Cửa hàng")
-                    self.assertEqual(window.view_tab_buttons[3].text(), "Editor")
-                    self.assertEqual(window.view_tab_buttons[4].text(), "Cài đặt")
-                    self.assertEqual(window.view_tab_buttons[5].text(), "Thông tin")
+                    self.assertEqual(window.view_tab_buttons[2].text(), "Tùy chỉnh")
+                    self.assertEqual(window.view_tab_buttons[3].text(), "Cửa hàng")
+                    self.assertEqual(window.view_tab_buttons[4].text(), "Editor")
+                    self.assertEqual(window.view_tab_buttons[5].text(), "Cài đặt")
+                    self.assertEqual(window.view_tab_buttons[6].text(), "Thông tin")
                     self.assertEqual(default_button.text(), "Cài đặt mặc định")
                     self.assertEqual(window.default_cursor_btn.text(), "Mặc định hệ thống")
                     self.assertEqual(window.preview.title_lbl.text(), "Xem trước")
@@ -2240,6 +2259,29 @@ class ButtonFeedbackTests(unittest.TestCase):
         self.app.setStyleSheet(self._old_stylesheet)
 
     @staticmethod
+    def _hover(button: QPushButton) -> None:
+        # QTest.mouseMove hit-tests the global cursor, which the offscreen
+        # platform does not track; deliver the events to the button itself.
+        button.setMouseTracking(True)
+        local = QPointF(75, 22)
+        global_pos = button.mapToGlobal(QPoint(75, 22))
+        QApplication.sendEvent(button, QEvent(QEvent.Type.Enter))
+        QApplication.sendEvent(
+            button,
+            QMouseEvent(
+                QEvent.Type.MouseMove, local, global_pos,
+                Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            ),
+        )
+        QApplication.processEvents()
+
+    @staticmethod
+    def _leave(button: QPushButton) -> None:
+        QApplication.sendEvent(button, QEvent(QEvent.Type.Leave))
+        QApplication.processEvents()
+
+    @staticmethod
     def _image(button: QPushButton) -> QImage:
         QApplication.processEvents()
         return button.grab().toImage()
@@ -2279,8 +2321,7 @@ class ButtonFeedbackTests(unittest.TestCase):
                     QCursor.setPos(600, 500)
                     self.app.processEvents()
                     normal = self._image(button)
-                    QTest.mouseMove(button, QPoint(75, 22))
-                    self.app.processEvents()
+                    self._hover(button)
                     hover = self._image(button)
                     button.setDown(True)
                     pressed = self._image(button)
@@ -2295,12 +2336,11 @@ class ButtonFeedbackTests(unittest.TestCase):
                     )
 
                     QCursor.setPos(600, 500)
-                    self.app.processEvents()
+                    self._leave(button)
                     if button.isCheckable():
                         button.setChecked(True)
                         checked = self._image(button)
-                        QTest.mouseMove(button, QPoint(75, 22))
-                        self.app.processEvents()
+                        self._hover(button)
                         checked_hover = self._image(button)
                         button.setDown(True)
                         checked_pressed = self._image(button)

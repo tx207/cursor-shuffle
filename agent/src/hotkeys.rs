@@ -43,9 +43,10 @@ fn vk_for(key: &str) -> Option<u32> {
         [digit @ b'0'..=b'9'] => return Some(0x30 + u32::from(digit - b'0')),
         _ => {}
     }
-    let number = key.strip_prefix('f')?.parse::<u8>().ok()?;
-    if (1..=12).contains(&number) {
-        return Some(0x6F + u32::from(number));
+    if let Some(number) = key.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()) {
+        if (1..=12).contains(&number) {
+            return Some(0x6F + u32::from(number));
+        }
     }
     Some(match key {
         "up" => 0x26,
@@ -73,7 +74,7 @@ fn vk_for(key: &str) -> Option<u32> {
 pub fn parse_accel(accel: &str) -> Option<(u32, u32)> {
     let mut modifiers = 0;
     let mut vk = None;
-    for part in accel.split(|c| c == '<' || c == '>' || c == '+') {
+    for part in accel.split(['<', '>', '+']) {
         let part = part.trim().to_lowercase();
         if part.is_empty() {
             continue;
@@ -105,10 +106,7 @@ mod tests {
             parse_accel("Ctrl+Shift+1"),
             Some((MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x31))
         );
-        assert_eq!(
-            parse_accel("Win+F12"),
-            Some((MOD_WIN | MOD_NOREPEAT, 0x7B))
-        );
+        assert_eq!(parse_accel("Win+F12"), Some((MOD_WIN | MOD_NOREPEAT, 0x7B)));
         assert_eq!(
             parse_accel("Alt+Space"),
             Some((MOD_ALT | MOD_NOREPEAT, 0x20))

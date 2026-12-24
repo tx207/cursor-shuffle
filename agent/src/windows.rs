@@ -1001,7 +1001,9 @@ impl Desktop {
         }
         if let Some(tray) = &self.tray {
             // SAFETY: posting to a window of this process.
-            unsafe { PostMessageW(tray.hwnd as Handle, WM_HOTKEYS, 0, 0) }
+            unsafe {
+                PostMessageW(tray.hwnd as Handle, WM_HOTKEYS, 0, 0);
+            }
         }
     }
 
@@ -1027,9 +1029,8 @@ impl Desktop {
             let mut buffer = [0u16; 1024];
             let mut size = buffer.len() as u32;
             // SAFETY: `buffer` holds `size` units for the call.
-            let ok = unsafe {
-                QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size)
-            };
+            let ok =
+                unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size) };
             // SAFETY: the handle opened above.
             unsafe { CloseHandle(handle) };
             if ok != 0 {

@@ -3,6 +3,9 @@
 //! `XGetWMClass`. Other Wayland desktops expose no focused-window API to an
 //! unprivileged process, so they return `None` and per-app rules stay
 //! dormant there.
+//!
+//! libX11 is dlopened only while per-app rules are active, like the click
+//! listener in `clicks.rs`, so the agent builds and runs without it present.
 
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::process::{Command, Stdio};
@@ -12,18 +15,57 @@ use crate::json;
 type Display = *mut c_void;
 type Window = u64;
 
-#[link(name = "X11")]
+#[link(name = "dl")]
 extern "C" {
-    fn XOpenDisplay(display_name: *const c_char) -> Display;
-    fn XCloseDisplay(display: Display) -> c_int;
-    fn XGetInputFocus(display: Display, focus_return: *mut Window, revert_to: *mut c_int) -> c_int;
-    fn XGetWMClass(
-        display: Display,
-        window: Window,
-        res_name: *mut *mut c_char,
-        res_class: *mut *mut c_char,
-    ) -> c_int;
-    fn XFree(data: *mut c_void) -> c_int;
+    fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    fn dlclose(handle: *mut c_void) -> c_int;
+}
+const RTLD_NOW: c_int = 2;
+
+type OpenDisplay = unsafe extern "C" fn(*const c_char) -> Display;
+type CloseDisplay = unsafe extern "C" fn(Display) -> c_int;
+type GetInputFocus = unsafe extern "C" fn(Display, *mut Window, *mut c_int) -> c_int;
+type GetWmClass =
+    unsafe extern "C" fn(Display, Window, *mut *mut c_char, *mut *mut c_char) -> c_int;
+type Free = unsafe extern "C" fn(*mut c_void) -> c_int;
+
+struct X11 {
+    library: *mut c_void,
+    open: OpenDisplay,
+    close: CloseDisplay,
+    get_input_focus: GetInputFocus,
+    get_wm_class: GetWmClass,
+    free: Free,
+}
+
+impl X11 {
+    fn load() -> Option<X11> {
+        // SAFETY: the symbol names and signatures are those of Xlib.
+        unsafe {
+            let library = dlopen(c"libX11.so.6".as_ptr(), RTLD_NOW);
+            if library.is_null() {
+                return None;
+            }
+            macro_rules! symbol {
+                ($name:expr, $type:ty) => {{
+                    let pointer = dlsym(library, $name.as_ptr());
+                    if pointer.is_null() {
+                        return None;
+                    }
+                    std::mem::transmute::<*mut c_void, $type>(pointer)
+                }};
+            }
+            Some(X11 {
+                library,
+                open: symbol!(c"XOpenDisplay", OpenDisplay),
+                close: symbol!(c"XCloseDisplay", CloseDisplay),
+                get_input_focus: symbol!(c"XGetInputFocus", GetInputFocus),
+                get_wm_class: symbol!(c"XGetWMClass", GetWmClass),
+                free: symbol!(c"XFree", Free),
+            })
+        }
+    }
 }
 
 /// Hyprland's active window class, lower-cased, when its socket is present.
@@ -50,30 +92,35 @@ fn x11_class() -> Option<String> {
     if std::env::var_os("DISPLAY").is_none_or(|value| value.is_empty()) {
         return None;
     }
+    let x11 = X11::load()?;
     // SAFETY: `XOpenDisplay` takes a name or NULL; the display is closed
     // before this returns on every path below.
-    let display = unsafe { XOpenDisplay(std::ptr::null()) };
-    if display.is_null() {
-        return None;
-    }
-    let result = x11_class_on(display);
-    // SAFETY: the display opened above.
-    unsafe { XCloseDisplay(display) };
+    let display = unsafe { (x11.open)(std::ptr::null()) };
+    let result = if display.is_null() {
+        None
+    } else {
+        let found = x11_class_on(&x11, display);
+        // SAFETY: the display opened above.
+        unsafe { (x11.close)(display) };
+        found
+    };
+    // SAFETY: the library loaded above; its symbols are no longer used.
+    unsafe { dlclose(x11.library) };
     result
 }
 
-fn x11_class_on(display: Display) -> Option<String> {
+fn x11_class_on(x11: &X11, display: Display) -> Option<String> {
     let mut focus: Window = 0;
     let mut revert = 0;
     // SAFETY: `display` is open; both pointers name writable locals.
-    let ok = unsafe { XGetInputFocus(display, &mut focus, &mut revert) } != 0;
+    let ok = unsafe { (x11.get_input_focus)(display, &mut focus, &mut revert) } != 0;
     if !ok || focus == 0 {
         return None;
     }
     let mut res_name: *mut c_char = std::ptr::null_mut();
     let mut res_class: *mut c_char = std::ptr::null_mut();
     // SAFETY: `display` is open; both pointers name writable locals.
-    let ok = unsafe { XGetWMClass(display, focus, &mut res_name, &mut res_class) } != 0;
+    let ok = unsafe { (x11.get_wm_class)(display, focus, &mut res_name, &mut res_class) } != 0;
     if !ok {
         return None;
     }
@@ -91,10 +138,10 @@ fn x11_class_on(display: Display) -> Option<String> {
     // SAFETY: both strings were allocated by XGetWMClass.
     unsafe {
         if !res_name.is_null() {
-            XFree(res_name.cast());
+            (x11.free)(res_name.cast());
         }
         if !res_class.is_null() {
-            XFree(res_class.cast());
+            (x11.free)(res_class.cast());
         }
     }
     text
