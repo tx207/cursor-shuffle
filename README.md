@@ -2,9 +2,9 @@
 
 # 🌀 Cursor Shuffle
 
-### The free, open-source cursor randomizer for Windows & Linux
+### A Cross-Platform Cursor Theme Manager for Windows & Linux
 
-**Manage, live-preview, mix, and automatically rotate mouse cursors — import Xcursor themes on Linux and `.cur` / `.ani` cursor packs natively on Windows, with built-in conversion between the two.**
+**Manage your cursor collection, switch between themes, mix cursor packs, and automate theme rotation. Supports native Windows .cur / .ani imports and Linux Xcursor themes.**
 
 [![Release](https://img.shields.io/github/v/release/tx207/cursor-shuffle?style=flat-square&color=3584e4)](https://github.com/tx207/cursor-shuffle/releases)
 [![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue?style=flat-square)](LICENSE)
