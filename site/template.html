@@ -42,10 +42,12 @@
 
   <main id="main" class="wrap stage">
     <div class="pitch">
+      <p class="badge"><a href="#compat">{{badge_convert}}</a></p>
       <h1>{{h1}}</h1>
       <p class="lead">{{lead}}</p>
       <div class="actions">
         <a class="btn solid" id="cta" href="#download">{{cta_download}}</a>
+        <a class="btn" id="alt" href="#download" hidden>{{cta_download}}</a>
         <button type="button" class="btn needs-js" data-shuffle>{{cta_shuffle}}</button>
       </div>
       <p class="note">{{cta_note}}</p>
@@ -93,6 +95,7 @@
   <div>
     <h2>{{auto_h}}</h2>
     <p>{{auto_p}}</p>
+    <p class="example">{{auto_example}}</p>
     <dl>
 {{trigger_rows}}
     </dl>
@@ -117,7 +120,7 @@
   </div></div>
 </section>
 
-<section class="wrap compat">
+<section id="compat" class="wrap compat">
   <h2>{{import_h}}</h2>
   <p>{{import_p}}</p>
   <table>
@@ -141,8 +144,6 @@
       <div>
         <h3>{{dl_linux_h}}</h3>
         <p>{{dl_linux_p}}</p>
-        <div class="cmd"><pre tabindex="0"><code id="cmd">chmod +x Cursor_Shuffle-*.AppImage
-./Cursor_Shuffle-*.AppImage</code></pre><button type="button" class="text needs-js" id="copy">{{copy}}</button></div>
       </div>
       <div>
         <h3>{{dl_win_h}}</h3>
@@ -151,6 +152,12 @@
       <div>
         <h3>{{dl_packs_h}}</h3>
         <p>{{dl_packs_p}}</p>
+      </div>
+      <div class="run">
+        <div class="cmd"><pre tabindex="0"><code id="cmd">cd ~/Downloads
+chmod +x {{appimage}}
+./{{appimage}}</code></pre><button type="button" class="text needs-js" id="copy">{{copy}}</button></div>
+        <p class="cmd-note">{{dl_linux_cmd_note}}</p>
       </div>
     </div>
   </div>

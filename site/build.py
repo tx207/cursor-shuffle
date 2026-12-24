@@ -18,6 +18,7 @@ from content import EN, REPO, VI
 HERE = Path(__file__).resolve().parent
 DIST = HERE / "dist"
 BASE_URL = "https://tx207.github.io/cursor-shuffle/"
+VERSION_FILE = HERE.parent / "cursor_shuffle" / "__init__.py"
 ROLES = ["default", "help", "progress", "wait", "crosshair", "text", "pencil", "not-allowed",
          "size_ver", "size_hor", "size_fdiag", "size_bdiag", "fleur", "up-arrow", "pointer"]
 # Floating cursors in the hero: role, width, left, top, stacking, float delay.
@@ -58,7 +59,8 @@ def fragments(c: dict, root: str) -> dict[str, str]:
         "faq_rows": "\n".join(
             f"<details><summary>{q}</summary><p>{a}</p></details>" for q, a in c["faq"]),
         "js_strings": json.dumps(
-            {k: c[k] for k in ("cta_for", "cursor_off", "cursor_on", "copy", "copied", "pinned", "dl_fallback")},
+            {k: c[k] for k in ("cta_for", "cursor_off", "cursor_on", "copy", "copied",
+                               "pinned", "pin_hint", "dl_fallback")},
             ensure_ascii=False),
         "json_ld": json.dumps({
             "@context": "https://schema.org", "@type": "SoftwareApplication",
@@ -73,6 +75,18 @@ def fragments(c: dict, root: str) -> dict[str, str]:
 
 def page_url(lang: str) -> str:
     return BASE_URL + ("" if lang == "en" else f"{lang}/")
+
+
+def appimage_name() -> str:
+    """The AppImage file the current release publishes, named as the build script names it.
+
+    ``cursor_shuffle/__init__.py`` owns the version; the copy renames itself once the
+    release API answers, so this only has to be right until the fetch resolves.
+    """
+    source = VERSION_FILE.read_text(encoding="utf-8")
+    found = dict(re.findall(r'(_RELEASE_VERSION|_FALLBACK_VERSION) = "([^"]*)"', source))
+    version = found.get("_RELEASE_VERSION") or found["_FALLBACK_VERSION"]
+    return f"Cursor_Shuffle-{version.lstrip('v')}-x86_64.AppImage"
 
 
 def digest(*files: Path) -> str:
@@ -97,6 +111,7 @@ def render(template: str, c: dict) -> str:
         "sprite_version": digest(*sorted((HERE / "assets" / "cursors").glob("*.webp"))),
         "root": root, "repo": REPO, "base_url": BASE_URL, "url": page_url(c["lang"]),
         "other_href": "vi/" if c["lang"] == "en" else "../",
+        "appimage": appimage_name(),
     }
     # A missing key raises KeyError, so an untranslated string fails the build.
     return stamp(re.sub(r"\{\{(\w+)\}\}", lambda m: values[m[1]], template))

@@ -82,7 +82,7 @@
       tile.style.setProperty("--g", PACKS[p].ground);
       tile.style.cursor = cursorsOn ? cssCursor(p, role) : "";
       tile.setAttribute("aria-pressed", pins.has(role));
-      tile.title = pins.has(role) ? STR.pinned : "";
+      tile.title = pins.has(role) ? STR.pinned : STR.pin_hint;
     });
     bagButtons.forEach((b, i) => {
       b.setAttribute("aria-pressed", i === current);
@@ -156,6 +156,9 @@
   const ua = navigator.userAgent, phone = /Android|iPhone|iPad|Mobile/.test(ua);
   const mine = phone ? null : /Windows/.test(ua) ? ["Windows", "setup"] : /Linux/.test(ua) ? ["Linux", "appimage"] : null;
   if (mine) $("#cta").textContent = STR.cta_for.replace("{os}", mine[0]);
+  // The other system gets its own button, so nobody has to scroll to the download list.
+  const alt = $("#alt"), other = mine && (mine[0] === "Windows" ? ["Linux", "appimage"] : ["Windows", "setup"]);
+  if (other) { alt.textContent = STR.cta_for.replace("{os}", other[0]); alt.hidden = false; }
   const match = { setup: /Setup.*\.exe$/, portable: /Portable.*\.zip$/, appimage: /\.AppImage$/ };
   fetch("https://api.github.com/repos/tx207/cursor-shuffle/releases/latest")
     .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
@@ -167,6 +170,9 @@
         link.href = asset.browser_download_url;
         link.querySelector("small").textContent = `${asset.name} · ${Math.round(asset.size / 1e6)} MB`;
         if (mine && mine[1] === key) $("#cta").href = asset.browser_download_url;
+        if (other && other[1] === key) alt.href = asset.browser_download_url;
+        // Name the file the release actually ships, so the command never needs a wildcard.
+        if (key === "appimage") $("#cmd").textContent = `cd ~/Downloads\nchmod +x ${asset.name}\n./${asset.name}`;
       }
       $("#version b").textContent = release.tag_name.replace(/^v/, "");
       $("#version").hidden = false;
