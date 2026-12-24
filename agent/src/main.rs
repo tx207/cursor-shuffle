@@ -96,7 +96,6 @@ pub enum Action {
     /// Show the window. Wayland hosts hand out a token that lets it take focus.
     Open(Option<String>),
     /// Show the window with the update prompt from the latest check.
-    #[cfg_attr(unix, allow(dead_code))]
     OpenUpdate,
     Shuffle,
     DefaultCursor,
@@ -580,7 +579,14 @@ impl Agent {
                         self.log.line(&format!("update available: {version}"));
                         self.reload();
                         let view = self.view();
-                        let body = view.labels.update_body.replace("{version}", &version);
+                        // Windows installs from the notification; the AppImage
+                        // download dialog opens instead of a Windows installer.
+                        let template = if cfg!(windows) {
+                            view.labels.update_body
+                        } else {
+                            view.labels.update_body_appimage
+                        };
+                        let body = template.replace("{version}", &version);
                         self.desktop.notify_update(view.labels.update_title, &body);
                     }
                 }

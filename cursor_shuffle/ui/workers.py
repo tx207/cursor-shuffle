@@ -7,7 +7,11 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, QThread, Signal
 
-from ..services.update_checker import check_latest_release, download_release_installer
+from ..services.update_checker import (
+    check_latest_release,
+    download_release_appimage,
+    download_release_installer,
+)
 from cursor_engines.windows_pack import WindowsImportCancelled
 from ..cursors.xcursor import get_cached_xcursor_images, prime_thumbnail_cache
 
@@ -68,21 +72,32 @@ class _UpdateCheckTask(QThread):
 
 
 class _UpdateDownloadTask(QThread):
-    """Download and verify a GitHub installer without blocking the UI."""
+    """Download and verify a GitHub release asset without blocking the UI.
+
+    ``destination`` (Linux) names the file the user picked for the new
+    AppImage; without it the Windows installer goes to a temporary file.
+    """
 
     succeeded = Signal(object)
     failed = Signal(str)
     progress = Signal(int, int)
 
-    def __init__(self, asset: dict):
+    def __init__(self, asset: dict, destination: Path | None = None):
         super().__init__()
         self._asset = asset
+        self._destination = destination
 
     def run(self) -> None:
+        def report(received: int, total: int) -> None:
+            self.progress.emit(received, total)
+
         try:
-            path = download_release_installer(
-                self._asset, progress=lambda received, total: self.progress.emit(received, total)
-            )
+            if self._destination is not None:
+                path = download_release_appimage(
+                    self._asset, self._destination, progress=report
+                )
+            else:
+                path = download_release_installer(self._asset, progress=report)
             self.succeeded.emit(str(path))
         except Exception as exc:
             self.failed.emit(str(exc))

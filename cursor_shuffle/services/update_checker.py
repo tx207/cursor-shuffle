@@ -1,9 +1,14 @@
-"""GitHub Releases update checks for the Windows desktop app."""
+"""GitHub Releases update checks: the Windows installer, the Linux AppImage.
+
+Flatpak builds are exempt: Flathub ships their updates, the sandbox has no
+network, and the app must not offer self-update there at all.
+"""
 from __future__ import annotations
 
 import hashlib
 import json
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -14,15 +19,36 @@ from typing import Any
 from urllib.request import Request, urlopen
 
 from .. import APP_VERSION
+from ..core.host_env import is_flatpak
 
 RELEASE_API_URL = "https://api.github.com/repos/tx207/cursor-shuffle/releases/latest"
 _RELEASES_BASE = "https://github.com/tx207/cursor-shuffle/releases"
 RELEASES_URL = f"{_RELEASES_BASE}/latest"
 PENDING_UPDATE_FILE = "pending_update.json"
 _INSTALLER_NAME = re.compile(r"^Cursor_Shuffle_Setup_(\d+\.\d+\.\d+(?:\.\d+)?)_x64\.exe$", re.IGNORECASE)
+# Built by packaging/linux/build-appimage.sh: Cursor_Shuffle-<version>-<arch>.AppImage
+_APPIMAGE_NAME = re.compile(
+    r"^Cursor_Shuffle-(\d+\.\d+\.\d+(?:\.\d+)?)-(x86_64|aarch64)\.AppImage$", re.IGNORECASE
+)
 _VERSION = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:[-+][0-9a-z.+-]*)?$", re.IGNORECASE)
 _SHA256_DIGEST = re.compile(r"sha256:([0-9a-f]{64})", re.IGNORECASE)
 _MAX_INSTALLER_BYTES = 300 * 1024 * 1024
+
+
+def update_checks_supported() -> bool:
+    """Whether this build may check GitHub Releases for updates.
+
+    Windows and Linux (AppImage, native) check and offer the matching asset;
+    a Flatpak build never does — updates come from Flathub and the sandbox
+    runs without network access anyway.
+    """
+    return not is_flatpak()
+
+
+def _machine_arch() -> str:
+    """The release-asset architecture of this machine, as the build names it."""
+    machine = platform.machine().lower()
+    return {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
 
 
 def _version_parts(version: str) -> tuple[int, int, int, int] | None:
@@ -84,6 +110,7 @@ def check_latest_release(current_version: str = APP_VERSION, timeout: float = 8.
 
     asset_url = page_url
     installer_asset: dict[str, Any] | None = None
+    appimage_asset: dict[str, Any] | None = None
     assets = payload.get("assets", [])
     if isinstance(assets, list):
         expected = f"Cursor_Shuffle_Setup_{tag.lstrip('v')}_x64.exe".lower()
@@ -110,11 +137,38 @@ def check_latest_release(current_version: str = APP_VERSION, timeout: float = 8.
             }
             break
 
+        # Linux (AppImage) gets its own asset for this machine's architecture.
+        expected_image = (
+            f"Cursor_Shuffle-{tag.lstrip('v')}-{_machine_arch()}.AppImage"
+        ).lower()
+        for asset in assets:
+            if not isinstance(asset, dict):
+                continue
+            name = str(asset.get("name", ""))
+            if name.lower() != expected_image:
+                continue
+            download_url = asset.get("browser_download_url")
+            if download_url != f"{_RELEASES_BASE}/download/{tag}/{name}":
+                continue
+            try:
+                _installer_integrity(asset)
+            except ValueError:
+                # Unverifiable: the dialog offers the release page instead.
+                break
+            appimage_asset = {
+                "name": name,
+                "url": download_url,
+                "size": asset["size"],
+                "digest": asset["digest"],
+            }
+            break
+
     return {
         "version": tag.lstrip("v"),
         "release_url": page_url,
         "download_url": asset_url,
         "installer_asset": installer_asset,
+        "appimage_asset": appimage_asset,
         "current_version": current_version,
     }
 
@@ -170,11 +224,36 @@ def _validated_pending_release(data: Any, current_version: str) -> dict | None:
     ):
         download_url = page_url
 
+    appimage_asset: dict[str, Any] | None = None
+    raw_appimage = data.get("appimage_asset")
+    if isinstance(raw_appimage, dict):
+        name = str(raw_appimage.get("name", ""))
+        match = _APPIMAGE_NAME.fullmatch(name)
+        url = raw_appimage.get("url")
+        if (
+            match
+            and match.group(1) == version
+            and match.group(2).lower() == _machine_arch()
+            and url in (f"{_RELEASES_BASE}/download/{tag}/{name}" for tag in tags)
+        ):
+            try:
+                _installer_integrity(raw_appimage)
+            except ValueError:
+                pass
+            else:
+                appimage_asset = {
+                    "name": name,
+                    "url": url,
+                    "size": raw_appimage["size"],
+                    "digest": raw_appimage["digest"],
+                }
+
     return {
         "version": version,
         "release_url": page_url,
         "download_url": download_url,
         "installer_asset": installer_asset,
+        "appimage_asset": appimage_asset,
         "current_version": current_version,
     }
 
@@ -233,20 +312,69 @@ def download_release_installer(
     progress=None,
 ) -> Path:
     """Download and verify the official release installer to a temporary file."""
+    return _download_verified(
+        asset, _INSTALLER_NAME, "a supported Windows installer", None,
+        timeout=timeout, progress=progress,
+    )
+
+
+def download_release_appimage(
+    asset: dict,
+    destination: str | Path,
+    *,
+    timeout: float = 30.0,
+    progress=None,
+) -> Path:
+    """Download and verify the release AppImage to ``destination``.
+
+    The file is made executable so the user can run it right away. Nothing
+    on disk is replaced implicitly: the caller picked ``destination``, and
+    the currently running AppImage is never touched.
+    """
     name = str(asset.get("name", ""))
-    name_match = _INSTALLER_NAME.fullmatch(name)
+    match = _APPIMAGE_NAME.fullmatch(name)
+    if match is not None and match.group(2).lower() != _machine_arch():
+        raise ValueError("The release AppImage is built for another architecture")
+    path = _download_verified(
+        asset, _APPIMAGE_NAME, "a supported AppImage", Path(destination),
+        timeout=timeout, progress=progress,
+    )
+    path.chmod(path.stat().st_mode | 0o755)
+    return path
+
+
+def _download_verified(
+    asset: dict,
+    name_pattern: re.Pattern,
+    label: str,
+    destination: Path | None,
+    *,
+    timeout: float,
+    progress,
+) -> Path:
+    """Stream one release asset to ``destination`` (or a temp file), checking
+    the published size and SHA-256 before it is kept."""
+    name = str(asset.get("name", ""))
+    name_match = name_pattern.fullmatch(name)
     if name_match is None:
-        raise ValueError("The release does not contain a supported Windows installer")
-    url = asset.get("url")
+        raise ValueError(f"The release does not contain {label}")
     version = name_match.group(1)
+    url = asset.get("url")
     # Whole-URL comparison: a prefix check would accept "..", "@" or a query.
     if url not in (f"{_RELEASES_BASE}/download/{tag}/{name}" for tag in (f"v{version}", version)):
-        raise ValueError("Untrusted installer download URL")
+        raise ValueError("Untrusted download URL")
     expected_size, expected_digest = _installer_integrity(asset)
 
     request = Request(url, headers={"User-Agent": "Cursor-Shuffle-Updater"})  # noqa: S310
-    fd, tmp_name = tempfile.mkstemp(prefix="cursor-shuffle-update-", suffix=".exe")
-    destination = Path(tmp_name)
+    if destination is None:
+        fd, tmp_name = tempfile.mkstemp(prefix="cursor-shuffle-update-", suffix=".exe")
+        out_path = Path(tmp_name)
+    else:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=destination.parent, prefix=f".{destination.name}.", suffix=".part"
+        )
+        out_path = destination
     received = 0
     checksum = hashlib.sha256()
     try:
@@ -257,18 +385,21 @@ def download_release_installer(
                     break
                 received += len(chunk)
                 if received > expected_size:
-                    raise ValueError("Downloaded installer is larger than expected")
+                    raise ValueError("Downloaded file is larger than expected")
                 output.write(chunk)
                 checksum.update(chunk)
                 if progress:
                     progress(received, expected_size)
         if received != expected_size:
-            raise ValueError("Downloaded installer size does not match the release metadata")
+            raise ValueError("Downloaded file size does not match the release metadata")
         if checksum.hexdigest() != expected_digest:
-            raise ValueError("Downloaded installer checksum verification failed")
-        return destination
+            raise ValueError("Downloaded file checksum verification failed")
+        if destination is not None:
+            os.replace(tmp_name, destination)
+        return out_path
     except Exception:
-        destination.unlink(missing_ok=True)
+        # A failed download never replaces what the destination held before.
+        Path(tmp_name).unlink(missing_ok=True)
         raise
 
 

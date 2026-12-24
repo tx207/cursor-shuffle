@@ -1,3 +1,20 @@
+# Flatpak manifest for Flathub — Cursor Shuffle.
+#
+# Packaging rules applied here:
+#   * Bundle only what the app needs inside the sandbox. No build directories,
+#     caches, virtualenvs, test artifacts, credentials or host tooling.
+#   * Prefer what the runtime already ships; only missing pieces are bundled
+#     (dconf for GSettings, setuptools + Pillow for the Python install).
+#   * No win2xcur and no ImageMagick: .cur/.ani conversion is the app's own
+#     Python engine (cursor_engines/wincursor), built from source here.
+#   * No --share=network: the app works fully offline, and a Flatpak build
+#     must never self-update — Flathub ships the updates, so the update
+#     checker, its background checks and the uninstaller are compiled out
+#     of sandboxed builds (see cursor_shuffle/services/update_checker.py
+#     and agent/src/linux/mod.rs).
+#   * Static permissions are kept to the minimum the app needs; every
+#     finish-arg below states its reason. XDG portals are preferred where a
+#     portal fits (autostart goes through the Background portal in sandbox).
 id: io.github.tx207.cursor-shuffle
 runtime: org.kde.Platform
 runtime-version: '6.11'
@@ -7,34 +24,68 @@ base-version: '6.11'
 command: cursor-shuffle
 
 finish-args:
+  # --- Display ------------------------------------------------------------
+  # Qt's X11 platform needs the server's shared memory; Wayland is the
+  # primary session, X11 the fallback for X-only desktops.
   - --share=ipc
   - --socket=fallback-x11
   - --socket=wayland
+  # GPU-accelerated Qt rendering (GL/EGL). No --device=all: nothing else
+  # in the sandbox needs device access.
   - --device=dri
+  # --- Core feature: install and scan Xcursor themes ----------------------
+  # The themes this app applies must land in the host's icon directories,
+  # where the desktop resolves them; ~/.icons is the legacy location many
+  # themes still use. Removing either breaks the app's main purpose.
   - --filesystem=xdg-data/icons:create
+  - --filesystem=~/.icons:create
+  # --- Core feature: apply the cursor to GTK applications -----------------
+  # Standalone GTK 3/4 apps read gtk-cursor-theme-name/size from these
+  # settings.ini files.
   - --filesystem=xdg-config/gtk-3.0:create
   - --filesystem=xdg-config/gtk-4.0:create
+  # --- Core feature: GNOME/Cinnamon/MATE cursor settings + hotkey ---------
+  # dconf write (via the bundled dconf) stores org.gnome.desktop.interface
+  # cursor-theme/cursor-size and registers the GNOME shuffle hotkey; the
+  # runtime has no portal for arbitrary GSettings keys, so the dconf
+  # database and its service are the supported path.
+  - --filesystem=~/.config/dconf:rw
+  - --filesystem=xdg-run/dconf
+  - --talk-name=ca.desrt.dconf
+  # Status of the autostart entry when it was written outside the portal.
   - --filesystem=xdg-config/autostart
+  # --- App settings and cache --------------------------------------------
+  # Follows XDG: used when the session does not redirect XDG_CONFIG_HOME/
+  # XDG_CACHE_HOME into ~/.var/app for this app.
   - --filesystem=xdg-config/cursor-shuffle:create
   - --filesystem=xdg-cache/cursor-shuffle:create
-  - --filesystem=~/.icons:create
-  - --filesystem=xdg-run/dconf
-  - --filesystem=~/.config/dconf:rw
-  - --talk-name=ca.desrt.dconf
+  # --- Tray and automation ------------------------------------------------
+  # StatusNotifierItem tray icon while the window is closed.
   - --talk-name=org.kde.StatusNotifierWatcher
+  # The "idle" shuffle trigger reads GNOME's idle time over D-Bus
+  # (org.gnome.Mutter.IdleMonitor) on both session types.
   - --talk-name=org.gnome.Mutter.IdleMonitor
+  # Load the bundled dconf GIO module; large imports/backups unpack to the
+  # disk-backed /var/tmp instead of the sandbox's small /tmp.
   - --env=GIO_EXTRA_MODULES=/app/lib/gio/modules
   - --env=TMPDIR=/var/tmp
+  # Deliberately NOT granted: --share=network (offline app, no self-update),
+  # --filesystem=host|home, --device=all, and any session-bus talk beyond
+  # the three names above.
 
 build-options:
   env:
     BASEAPP_REMOVE_WEBENGINE: '1'
     BASEAPP_DISABLE_NUMPY: '1'
 
+# Drop BaseApp leftovers (unused Qt modules, headers, caches) from /app.
 cleanup-commands:
   - /app/cleanup-BaseApp.sh
 
 modules:
+  # dconf: the GSettings backend for cursor theme/size writes and the GNOME
+  # hotkey. Bundled because the runtime's dconf GIO module would not be
+  # reachable under /app/lib/gio/modules (see --env above).
   - name: dconf
     buildsystem: meson
     config-opts:
@@ -55,18 +106,22 @@ modules:
       - type: archive
         url: https://download.gnome.org/sources/dconf/0.40/dconf-0.40.0.tar.xz
         sha256: cf7f22a4c9200421d8d3325c5c1b8b93a36843650c9f95d6451e20f0bcb24533
+  # setuptools: required to install the Python packages below. Built from
+  # the source distribution (sdist), not a prebuilt wheel.
   - name: python3-setuptools
     buildsystem: simple
     build-commands:
-      - pip3 install --verbose --exists-action=i --no-index --find-links="file://${PWD}" --prefix=${FLATPAK_DEST} "setuptools==84.2.1" --no-build-isolation
+      - pip3 install --verbose --exists-action=i --no-index --no-build-isolation --no-deps --prefix=${FLATPAK_DEST} .
     sources:
-      - type: file
-        url: https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl
-        sha256: ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
+      - type: archive
+        url: https://files.pythonhosted.org/packages/70/b3/c19426f783614d625699a4b247faf628ea9ab1db228674491767b417f9e1/setuptools-84.2.1.tar.gz
+        sha256: 3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc
         x-checker-data:
           type: pypi
           name: setuptools
-          packagetype: bdist_wheel
+          packagetype: sdist
+  # Pillow: a real dependency (cursor previews, thumbnails, scalable cursor
+  # assets). Built from source; not part of the runtime.
   - name: python3-pillow
     buildsystem: simple
     build-commands:
@@ -75,6 +130,10 @@ modules:
       - type: archive
         url: https://files.pythonhosted.org/packages/8c/21/c2bcdd5906101a30244eaffc1b6e6ce71a31bd0742a01eb89e660ebfac2d/pillow-12.2.0.tar.gz
         sha256: a830b1a40919539d07806aa58e1b114df53ddd43213d9c8b75847eee6c0182b5
+  # Cursor Shuffle itself, from the released GitHub tag (Flathub requires a
+  # tagged release). The tray agent (agent/, Rust) is not bundled: the
+  # sandboxed build disables its background update checks anyway, and the
+  # window provides the tray while it runs.
   - name: cursor-shuffle
     buildsystem: simple
     build-commands:

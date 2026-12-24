@@ -18,7 +18,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from .. import APP_ID, APP_NAME
+from .. import APP_ID, APP_NAME, APP_SLUG
 from ..core.host_env import frozen_executable, host_env, user_dir
 from cursor_shuffle.core.i18n import tr
 from ..core.ipc import IPC_SERVER_NAME as IPC_SERVER_NAME  # re-exported for the UI
@@ -1342,6 +1342,66 @@ def is_desktop_launcher_installed() -> bool:
 
 def set_desktop_launcher_installed(enabled: bool, entry_script: Path | None = None) -> tuple[bool, str]:
     return _backend().set_desktop_launcher_installed(enabled, entry_script)
+
+
+def appimage_launcher_entry() -> Path | None:
+    """The desktop entry the AppImage's AppRun or the launcher toggle wrote.
+
+    Flatpak installs and removes its own launcher, so a sandboxed build
+    never has one of ours to show or remove.
+    """
+    if IS_FLATPAK:
+        return None
+    entry = LinuxBackend.USER_APP_DESKTOP
+    return entry if entry.is_file() else None
+
+
+def remove_appimage_launcher(*, remove_data: bool = False) -> tuple[bool, str]:
+    """Remove the launcher files this app created — never the AppImage.
+
+    Deletes the menu entry, its icon and the autostart entry. With
+    ``remove_data`` the settings, backups and cache go as well; imported
+    themes and the AppImage file itself always stay.
+    """
+    if IS_FLATPAK:
+        return False, tr("launcher_flatpak_managed")
+    removed = False
+    try:
+        entry = LinuxBackend.USER_APP_DESKTOP
+        if entry.exists():
+            entry.unlink()
+            removed = True
+        icon = LinuxBackend.XDG_DATA_HOME / "icons" / "hicolor" / "scalable" / "apps" / f"{APP_ID}.svg"
+        if icon.is_file():
+            icon.unlink()
+            removed = True
+        autostart = LinuxBackend.AUTOSTART_FILE
+        if autostart.exists():
+            autostart.unlink()
+            removed = True
+        if remove_data:
+            cache = user_dir("XDG_CACHE_HOME", LinuxBackend.HOME / ".cache") / APP_SLUG
+            for path in (LinuxBackend.XDG_CONFIG_HOME / APP_SLUG, cache):
+                if path.is_dir():
+                    shutil.rmtree(path)
+                    removed = True
+    except OSError as exc:
+        return False, str(exc)
+    if not removed:
+        return False, tr("uninstall_launcher_missing")
+    if shutil.which("update-desktop-database"):
+        try:
+            subprocess.run(
+                ["update-desktop-database", str(LinuxBackend.USER_APP_DESKTOP.parent)],
+                timeout=2.0,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return True, tr("uninstall_launcher_done")
 
 
 def session_display_info() -> tuple[str, str]:

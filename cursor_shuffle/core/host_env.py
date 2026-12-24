@@ -20,6 +20,16 @@ from pathlib import Path
 FORCED_QPA_MARKER = "CURSOR_SHUFFLE_FORCED_QPA"
 
 
+def is_flatpak() -> bool:
+    """Whether the app runs inside a Flatpak sandbox.
+
+    Checked at call time so tests and packaging can flip the environment.
+    Flathub delivers updates itself, so sandboxed builds must not offer the
+    app's own update checker or uninstaller.
+    """
+    return bool(os.environ.get("FLATPAK_ID")) or Path("/.flatpak-info").is_file()
+
+
 def user_dir(variable: str, default: Path) -> Path:
     """A folder set by an environment variable; empty and relative values do not count (XDG)."""
     value = os.environ.get(variable, "")

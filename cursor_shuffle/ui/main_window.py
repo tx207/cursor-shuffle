@@ -25,6 +25,7 @@ from PySide6.QtCore import (
     QEvent,
     QPoint,
     QPointF,
+    QStandardPaths,
     Qt,
     QTimer,
     QUrl,
@@ -285,7 +286,7 @@ class MainWindow(QMainWindow):
         self._update_progress_dialog: QProgressDialog | None = None
         self._update_check_manual = False
         self._pending_update = None
-        self._show_update_on_start = bool(show_update and dep("sys").platform == "win32")
+        self._show_update_on_start = bool(show_update and dep("update_checks_supported")())
 
         self.de_name, self.display_proto = dep("session_display_info")()
         self.tray_supported, self.tray_status_msg = dep("detect_gnome_tray_support")()
@@ -369,13 +370,15 @@ class MainWindow(QMainWindow):
         self._update_appearance_buttons()
         self.restore_schedule()
         QTimer.singleShot(600, self._maybe_show_blz_guide_first_run)
-        if dep("sys").platform == "win32":
+        # Windows and Linux (AppImage/native) check GitHub shortly after
+        # start; Flatpak builds never do (Flathub updates them).
+        if dep("update_checks_supported")():
             if self._show_update_on_start:
                 self._startup_work_due = max(self._startup_work_due, time.monotonic() + 1.5)
-                QTimer.singleShot(300, self._open_pending_update_from_notification)
+                QTimer.singleShot(300, self, self._open_pending_update_from_notification)
             else:
                 self._startup_work_due = max(self._startup_work_due, time.monotonic() + 3.5)
-                QTimer.singleShot(2500, lambda: self.check_for_updates(manual=False))
+                QTimer.singleShot(2500, self, lambda: self.check_for_updates(manual=False))
 
     # --- Appearance (dark / light / corporate / follow system) ----------------
     def _connect_style_hints(self) -> None:
@@ -4889,10 +4892,14 @@ class MainWindow(QMainWindow):
             on_failed=_failed,
         )
 
-    # --- Update checker (Windows) ------------------------------------------
+    # --- Update checker (Windows installer / Linux AppImage) ---------------
     def check_for_updates(self, *, manual: bool = True) -> None:
-        """Check GitHub Releases on Windows without blocking the interface."""
-        if dep("sys").platform != "win32":
+        """Check GitHub Releases without blocking the interface.
+
+        Windows offers the verified installer, Linux the new AppImage or the
+        release page; a Flatpak build never checks (Flathub ships updates).
+        """
+        if not dep("update_checks_supported")():
             return
         if self._update_check_task is not None:
             if manual:
@@ -4940,9 +4947,16 @@ class MainWindow(QMainWindow):
             self._show_update_available(release)
         elif self.tray is not None and self.tray.isVisible():
             self._keep_resident = True  # the notification needs this process
+            # Windows installs from the notification; Linux opens the dialog
+            # with the AppImage download and the release page.
+            body_key = (
+                "update_notification_body"
+                if dep("sys").platform == "win32"
+                else "update_notification_body_appimage"
+            )
             self.tray.showMessage(
                 self.tr_key("update_notification_title"),
-                self.tr_key("update_notification_body", version=release["version"]),
+                self.tr_key(body_key, version=release["version"]),
                 QSystemTrayIcon.MessageIcon.Information,
                 10000,
             )
@@ -4962,6 +4976,14 @@ class MainWindow(QMainWindow):
             )
 
     def _show_update_available(self, release: dict) -> None:
+        # Windows installs the verified .exe; Linux downloads the new
+        # AppImage or opens the release page — never a Windows installer.
+        if dep("sys").platform == "win32":
+            self._show_windows_update_dialog(release)
+        else:
+            self._show_appimage_update_dialog(release)
+
+    def _show_windows_update_dialog(self, release: dict) -> None:
         message_box = dep("QMessageBox")
         dialog = message_box(self)
         dialog.setIcon(message_box.Icon.Information)
@@ -4981,12 +5003,43 @@ class MainWindow(QMainWindow):
         if update_now is not None and dialog.clickedButton() is update_now:
             self._download_and_install_update(release)
 
+    def _show_appimage_update_dialog(self, release: dict) -> None:
+        """Offer the new AppImage download or the GitHub release page."""
+        message_box = dep("QMessageBox")
+        dialog = message_box(self)
+        dialog.setIcon(message_box.Icon.Information)
+        dialog.setWindowTitle(self.tr_key("update_dialog_title"))
+        dialog.setText(
+            self.tr_key("update_available_body_appimage", version=release["version"])
+        )
+        appimage_asset = release.get("appimage_asset")
+        download_btn = None
+        if appimage_asset:
+            download_btn = dialog.addButton(
+                self.tr_key("update_download_appimage"),
+                message_box.ButtonRole.AcceptRole,
+            )
+        open_page = dialog.addButton(
+            self.tr_key("update_open_releases"), message_box.ButtonRole.ActionRole
+        )
+        dialog.addButton(self.tr_key("update_later"), message_box.ButtonRole.RejectRole)
+        if not appimage_asset:
+            dialog.setInformativeText(self.tr_key("update_appimage_unavailable"))
+        dialog.exec()
+        clicked = dialog.clickedButton()
+        if download_btn is not None and clicked is download_btn:
+            self._download_appimage_update(release)
+        elif clicked is open_page:
+            url = str(release.get("release_url") or "")
+            if url:
+                QDesktopServices.openUrl(QUrl(url))
+
     def _offer_pending_update(self) -> None:
         if self._pending_update:
             self._show_update_available(self._pending_update)
 
     def _open_pending_update_from_notification(self) -> None:
-        if dep("sys").platform != "win32":
+        if not dep("update_checks_supported")():
             return
         release = dep("load_pending_update")(get_config_dir(), consume=True)
         if release:
@@ -5031,6 +5084,75 @@ class MainWindow(QMainWindow):
         task.finished.connect(lambda task=task: _release_update_check_task(task))
         task.finished.connect(lambda: self._finish_update_download(task))
         task.start()
+
+    def _download_appimage_update(self, release: dict) -> None:
+        """Save the new AppImage to the file the user picks.
+
+        Nothing is replaced implicitly: the running AppImage and any earlier
+        download stay exactly where they are; the new file only needs to be
+        run once the user wants the update.
+        """
+        asset = release.get("appimage_asset")
+        if not asset or self._update_download_task is not None:
+            return
+        downloads = QStandardPaths.writableLocation(
+            QStandardPaths.StandardLocation.DownloadLocation
+        )
+        default_dir = Path(downloads) if downloads else Path.home()
+        if not default_dir.is_dir():
+            default_dir = Path.home()
+        destination, _filter = dep("QFileDialog").getSaveFileName(
+            self,
+            self.tr_key("update_dialog_title"),
+            str(default_dir / str(asset.get("name") or "Cursor_Shuffle.AppImage")),
+            "AppImage (*.AppImage)",
+        )
+        if not destination:
+            return
+
+        progress = QProgressDialog(
+            self.tr_key("update_appimage_progress"), "", 0, 100, self
+        )
+        progress.setWindowTitle(self.tr_key("update_dialog_title"))
+        progress.setWindowModality(Qt.WindowModality.ApplicationModal)
+        progress.setCancelButton(None)
+        progress.setMinimumDuration(0)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.show()
+        self._update_progress_dialog = progress
+
+        task = _UpdateDownloadTask(asset, Path(destination))
+        _ACTIVE_UPDATE_TASKS.add(task)
+        self._update_download_task = task
+        task.progress.connect(self._on_update_download_progress)
+        task.succeeded.connect(self._on_appimage_download_succeeded)
+        task.failed.connect(self._on_appimage_download_failed)
+        task.finished.connect(lambda task=task: _release_update_check_task(task))
+        task.finished.connect(lambda: self._finish_update_download(task))
+        task.start()
+
+    def _on_appimage_download_succeeded(self, path: str) -> None:
+        message_box = dep("QMessageBox")
+        dialog = message_box(self)
+        dialog.setIcon(message_box.Icon.Information)
+        dialog.setWindowTitle(self.tr_key("update_dialog_title"))
+        dialog.setText(self.tr_key("update_appimage_ready", path=path))
+        open_folder = dialog.addButton(
+            self.tr_key("update_appimage_open_folder"),
+            message_box.ButtonRole.ActionRole,
+        )
+        dialog.addButton(message_box.StandardButton.Ok)
+        dialog.exec()
+        if dialog.clickedButton() is open_folder:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
+
+    def _on_appimage_download_failed(self, error: str) -> None:
+        dep("QMessageBox").warning(
+            self,
+            self.tr_key("update_dialog_title"),
+            self.tr_key("update_appimage_download_failed", error=error),
+        )
 
     def _on_update_download_progress(self, received: int, total: int) -> None:
         dialog = self._update_progress_dialog

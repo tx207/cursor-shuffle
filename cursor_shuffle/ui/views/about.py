@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -48,6 +49,41 @@ def launch_uninstaller(uninstaller: Path) -> bool:
     except OSError:
         return False
     return True
+
+
+def confirm_launcher_removal(window) -> None:
+    """Ask, then delete the launcher files this app created on Linux.
+
+    Only the desktop entry, its icon and the autostart entry go; the
+    AppImage file and the imported themes always stay. Deleting settings
+    and cache is an explicit opt-in, and the app then quits so nothing
+    rewrites them.
+    """
+    message_box = dep("QMessageBox")
+    dialog = message_box(window)
+    dialog.setIcon(message_box.Icon.Question)
+    dialog.setWindowTitle(window.tr_key("uninstall_launcher_title"))
+    dialog.setText(window.tr_key("uninstall_launcher_confirm"))
+    remove_data = QCheckBox(window.tr_key("uninstall_remove_data"))
+    dialog.setCheckBox(remove_data)
+    dialog.setStandardButtons(
+        message_box.StandardButton.Yes | message_box.StandardButton.No
+    )
+    dialog.setDefaultButton(message_box.StandardButton.No)
+    if dialog.exec() != message_box.StandardButton.Yes:
+        return
+    ok, message = dep("remove_appimage_launcher")(remove_data=remove_data.isChecked())
+    result = message_box(window)
+    result.setIcon(message_box.Icon.Information if ok else message_box.Icon.Warning)
+    result.setWindowTitle(window.tr_key("uninstall_launcher_title"))
+    result.setText(message)
+    result.exec()
+    if not ok:
+        return
+    window.uninstall_btn.setVisible(False)
+    if remove_data.isChecked():
+        # The deleted settings must not be written back by the next flush.
+        window._quit_application()
 
 
 class AboutView:
@@ -106,9 +142,12 @@ class AboutView:
         self.version_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hero_vbox.addWidget(self.version_pill, alignment=Qt.AlignmentFlag.AlignCenter)
 
+        # GitHub release checks run on Windows and on Linux (AppImage/native);
+        # a Flatpak build never offers them (Flathub ships the updates).
+        updates = dep("update_checks_supported")()
         window.check_updates_btn = window._translated_button("check_for_updates")
         window.check_updates_btn.setObjectName("accentGhostBtn")
-        window.check_updates_btn.setVisible(dep("sys").platform == "win32")
+        window.check_updates_btn.setVisible(updates)
         window.check_updates_btn.clicked.connect(lambda: window.check_for_updates(manual=True))
         hero_vbox.addWidget(window.check_updates_btn, alignment=Qt.AlignmentFlag.AlignCenter)
 
@@ -116,7 +155,7 @@ class AboutView:
         window.update_status_lbl.setObjectName("mutedText")
         window.update_status_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         window.update_status_lbl.setWordWrap(True)
-        window.update_status_lbl.setVisible(dep("sys").platform == "win32")
+        window.update_status_lbl.setVisible(updates)
         hero_vbox.addWidget(window.update_status_lbl)
 
         sub_about = window._translated_label("app_subtitle")
@@ -129,12 +168,14 @@ class AboutView:
         del pal
 
     def _build_footer(self) -> None:
-        """Place the installer uninstaller in the bottom-right corner.
+        """Place the platform's uninstall action in the bottom-right corner.
 
-        Windows installer installs only: hidden on other platforms and for
-        source/portable runs without an ``uninstall.exe`` next to the
-        executable.  The row sits after the page's stretch, so it stays at
-        the bottom of the scrolling column.
+        Windows: the NSIS uninstaller next to the executable (installed runs
+        only). Linux: the launcher files this app created — the button shows
+        only while such an entry exists, so source runs without a launcher
+        and Flatpak builds (whose launcher Flatpak manages) stay hidden.
+        The row sits after the page's stretch, so it stays at the bottom of
+        the scrolling column.
         """
         window = self._window
         footer = QWidget()
@@ -144,20 +185,28 @@ class AboutView:
         footer_row.setSpacing(8)
         footer_row.addStretch(1)
 
-        uninstall_path = (
-            windows_uninstall_executable() if dep("sys").platform == "win32" else None
-        )
+        hint_key = "btn_uninstall_app_hint"
+        if dep("sys").platform == "win32":
+            uninstall_path = windows_uninstall_executable()
+        elif dep("IS_FLATPAK"):
+            uninstall_path = None
+        else:
+            uninstall_path = dep("appimage_launcher_entry")()
+            hint_key = "btn_uninstall_app_hint_linux"
         self._uninstall_path = uninstall_path
         window.uninstall_btn = window._translated_button("btn_uninstall_app")
         window.uninstall_btn.setObjectName("dangerBtn")
-        window.uninstall_btn.setToolTip(window.tr_key("btn_uninstall_app_hint"))
-        window._bind_translation(
-            window.uninstall_btn, "btn_uninstall_app_hint", setter="setToolTip"
-        )
+        window.uninstall_btn.setToolTip(window.tr_key(hint_key))
+        window._bind_translation(window.uninstall_btn, hint_key, setter="setToolTip")
         if uninstall_path is not None:
-            window.uninstall_btn.clicked.connect(
-                lambda _checked=False, path=uninstall_path: launch_uninstaller(path)
-            )
+            if dep("sys").platform == "win32":
+                window.uninstall_btn.clicked.connect(
+                    lambda _checked=False, path=uninstall_path: launch_uninstaller(path)
+                )
+            else:
+                window.uninstall_btn.clicked.connect(
+                    lambda _checked=False: confirm_launcher_removal(window)
+                )
         window.uninstall_btn.setVisible(uninstall_path is not None)
         footer_row.addWidget(window.uninstall_btn, alignment=Qt.AlignmentFlag.AlignRight)
 
@@ -217,4 +266,9 @@ class AboutView:
         self.column.addLayout(how_row)
         self.column.addStretch()
 
-__all__ = ["AboutView", "launch_uninstaller", "windows_uninstall_executable"]
+__all__ = [
+    "AboutView",
+    "confirm_launcher_removal",
+    "launch_uninstaller",
+    "windows_uninstall_executable",
+]

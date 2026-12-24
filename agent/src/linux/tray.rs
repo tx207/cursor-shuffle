@@ -37,6 +37,8 @@ pub struct Tray {
     service: String,
     host: bool,
     token: Option<String>,
+    /// The last update notification we showed, for matching its click.
+    notify_id: Option<u32>,
 }
 
 fn pixmaps(image: &Image) -> Value {
@@ -79,6 +81,10 @@ impl Tray {
              member='NameOwnerChanged',arg0='{WATCHER}'"
         );
         let _ = bus.daemon("AddMatch", vec![Value::str(rule)]);
+        // Update notifications: a click on them must reach us.
+        let notify_rule =
+            "type='signal',interface='org.freedesktop.Notifications',member='ActionInvoked'";
+        let _ = bus.daemon("AddMatch", vec![Value::str(notify_rule)]);
         let host = host_present(&mut bus);
         Tray {
             bus,
@@ -89,6 +95,7 @@ impl Tray {
             service,
             host,
             token: None,
+            notify_id: None,
         }
     }
 
@@ -151,7 +158,7 @@ impl Tray {
     pub fn handle(&mut self, message: Message) -> Option<Action> {
         if message.kind == SIGNAL {
             self.watch(&message);
-            return None;
+            return self.notification_clicked(&message);
         }
         if message.kind != METHOD_CALL {
             return None;
@@ -220,6 +227,47 @@ impl Tray {
                 self.register();
             }
         }
+    }
+
+    /// Show the update notification; clicking it reports [`Action::OpenUpdate`].
+    pub fn notify(&mut self, title: &str, body: &str) -> bool {
+        let icon = "io.github.tx207.cursor-shuffle";
+        let mut call = Message::call(
+            "org.freedesktop.Notifications",
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+            "Notify",
+        );
+        call.body = vec![
+            Value::str(icon),
+            Value::U32(0),
+            Value::str(icon),
+            Value::str(title),
+            Value::str(body),
+            Value::Array("s".into(), vec![Value::str("default"), Value::str("Open")]),
+            Value::dict([]),
+            Value::I32(10_000),
+        ];
+        if let Ok([Value::U32(id)]) = self.bus.call(call).as_deref() {
+            self.notify_id = Some(*id);
+            return true;
+        }
+        false
+    }
+
+    /// A click on our own update notification opens the update prompt.
+    fn notification_clicked(&self, message: &Message) -> Option<Action> {
+        if message.path.as_deref() != Some("/org/freedesktop/Notifications") {
+            return None;
+        }
+        if message.member.as_deref() != Some("ActionInvoked") {
+            return None;
+        }
+        let id = match message.body.as_slice() {
+            [Value::U32(id), _] => *id,
+            _ => return None,
+        };
+        (self.notify_id == Some(id)).then_some(Action::OpenUpdate)
     }
 
     fn properties(&self, path: &str) -> Vec<(&'static str, Value)> {

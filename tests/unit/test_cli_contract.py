@@ -317,6 +317,22 @@ class TrayAgentTests(unittest.TestCase):
             with redirect_stderr(StringIO()):
                 self.assertEqual(run_headless_cli(args), 2, args)
 
+    def test_check_update_is_skipped_inside_flatpak(self) -> None:
+        """Flathub ships Flatpak updates: no request, no pending_update.json."""
+        with (
+            patch(
+                "cursor_shuffle.services.update_checker.update_checks_supported",
+                return_value=False,
+            ),
+            patch("cursor_shuffle.app.send_ipc_command") as ipc,
+            patch("cursor_shuffle.services.update_checker.check_latest_release") as check,
+            redirect_stdout(StringIO()) as out,
+        ):
+            self.assertEqual(run_headless_cli(["--check-update"]), 0)
+        self.assertEqual(out.getvalue().strip(), "SKIPPED:flatpak")
+        ipc.assert_not_called()
+        check.assert_not_called()
+
     def test_show_update_sends_ipc_and_overrides_background(self) -> None:
         ipc = Mock(return_value=(True, "SHOWN"))
         with (

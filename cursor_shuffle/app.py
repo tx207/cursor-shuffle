@@ -332,14 +332,20 @@ def run_headless_cli(args: list[str]) -> int:
         return 0
 
     if "--check-update" in args:
-        if send_ipc_command("STATUS")[0]:
-            print("SKIPPED:window-open")
-            return 0
         from .services.update_checker import (
             check_latest_release,
             clear_pending_update,
             save_pending_update,
+            update_checks_supported,
         )
+
+        if not update_checks_supported():
+            # Flathub ships Flatpak updates; the sandbox has no network.
+            print("SKIPPED:flatpak")
+            return 0
+        if send_ipc_command("STATUS")[0]:
+            print("SKIPPED:window-open")
+            return 0
 
         config_dir = get_config_dir()
         try:

@@ -24,6 +24,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from PySide6.QtGui import QIcon, QImage
 
 from .. import APP_ID
+from ..core.host_env import is_flatpak
 from cursor_shuffle.core.randomizer import CANONICAL_ROLES
 from cursor_engines.windows_pack import (
     SYMLINK_ALIASES,
@@ -32,7 +33,7 @@ from cursor_engines.windows_pack import (
     theme_dirname,
 )
 
-IS_FLATPAK = bool(os.environ.get("FLATPAK_ID")) or Path("/.flatpak-info").is_file()
+IS_FLATPAK = is_flatpak()
 SYSTEM_THEME_DIRS = (Path("/usr/share/icons"), Path("/usr/local/share/icons"))
 FLATPAK_HOST_THEME_DIRS = (Path("/run/host/share/icons"), Path("/run/host/user-share/icons"))
 

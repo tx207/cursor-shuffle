@@ -2957,11 +2957,13 @@ class AboutUninstallButtonTests(unittest.TestCase):
         self.app.processEvents()
 
     def test_uninstall_button_hidden_without_windows_uninstaller(self) -> None:
-        window = MainWindow(start_hidden=True)
+        from cursor_shuffle import ui as ui_module
+
+        # Neither an installed Windows copy nor a Linux launcher file: there
+        # is nothing of ours to remove, so the button stays hidden.
+        with patch.object(ui_module, "appimage_launcher_entry", return_value=None):
+            window = MainWindow(start_hidden=True)
         try:
-            # Source/dev runs (and every non-Windows platform) have no
-            # uninstall.exe next to the executable, so the button stays
-            # hidden — the same rule as the Windows-only update button.
             self.assertTrue(window.uninstall_btn.isHidden())
             self.assertEqual(
                 window.uninstall_btn.text(), window.tr_key("btn_uninstall_app")
@@ -2973,6 +2975,69 @@ class AboutUninstallButtonTests(unittest.TestCase):
             self.assertIs(
                 about.column.itemAt(about.column.count() - 1).widget(), about.footer
             )
+        finally:
+            self._close_window(window)
+
+    def test_uninstall_button_offered_for_the_appimage_launcher(self) -> None:
+        from cursor_shuffle.platforms.linux import LinuxBackend
+        from cursor_shuffle.ui.views import about as about_module
+
+        window = MainWindow(start_hidden=True)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                entry = Path(tmp) / "applications" / "io.github.tx207.cursor-shuffle.desktop"
+                entry.parent.mkdir(parents=True)
+                entry.write_text("[Desktop Entry]\nType=Application\n", encoding="utf-8")
+                with patch.object(LinuxBackend, "USER_APP_DESKTOP", entry):
+                    window.views.about._build_footer()
+                button = window.uninstall_btn
+                self.assertFalse(button.isHidden())
+                self.assertEqual(
+                    button.toolTip(), window.tr_key("btn_uninstall_app_hint_linux")
+                )
+                # The click goes through the confirmation dialog, which is
+                # what asks before deleting anything.
+                with patch.object(about_module, "confirm_launcher_removal") as confirm:
+                    button.clicked.emit()
+                confirm.assert_called_once_with(window)
+        finally:
+            self._close_window(window)
+
+    def test_uninstall_button_hidden_in_flatpak(self) -> None:
+        """Flatpak installs and removes the launcher itself."""
+        from cursor_shuffle import ui as ui_module
+        from cursor_shuffle.platforms.linux import LinuxBackend
+
+        window = MainWindow(start_hidden=True)
+        try:
+            # Even with a launcher file on disk (e.g. a leftover from a
+            # native install), the sandboxed build offers no uninstaller.
+            with tempfile.TemporaryDirectory() as tmp:
+                entry = Path(tmp) / "applications" / "io.github.tx207.cursor-shuffle.desktop"
+                entry.parent.mkdir(parents=True)
+                entry.write_text("[Desktop Entry]\nType=Application\n", encoding="utf-8")
+                # ``dep("IS_FLATPAK")`` prefers the package namespace, so the
+                # gate is injected there for the rebuild.
+                with patch.dict(ui_module.__dict__, {"IS_FLATPAK": True}), patch.object(
+                    LinuxBackend, "USER_APP_DESKTOP", entry
+                ):
+                    window.views.about._build_footer()
+            self.assertTrue(window.uninstall_btn.isHidden())
+        finally:
+            self._close_window(window)
+
+    def test_update_check_buttons_follow_the_sandbox_gate(self) -> None:
+        """GitHub checks run on Windows/Linux builds, never in Flatpak."""
+        from cursor_shuffle import ui as ui_module
+
+        window = MainWindow(start_hidden=True)
+        try:
+            self.assertFalse(window.check_updates_btn.isHidden())
+            self.assertFalse(window.update_status_lbl.isHidden())
+            with patch.object(ui_module, "update_checks_supported", return_value=False):
+                window.views.about._build_hero()
+            self.assertTrue(window.check_updates_btn.isHidden())
+            self.assertTrue(window.update_status_lbl.isHidden())
         finally:
             self._close_window(window)
 

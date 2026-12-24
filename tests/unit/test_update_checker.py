@@ -13,10 +13,12 @@ from cursor_shuffle.services.update_checker import (
     _version_parts,
     check_latest_release,
     clear_pending_update,
+    download_release_appimage,
     download_release_installer,
     launch_windows_installer,
     load_pending_update,
     save_pending_update,
+    update_checks_supported,
 )
 
 
@@ -66,6 +68,7 @@ class ReleaseVersionTests(unittest.TestCase):
                 "size": 5,
                 "digest": "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
             },
+            "appimage_asset": None,
             "current_version": "1.1.1",
         })
         self.assertEqual(open_url.call_args.kwargs["timeout"], 8.0)
@@ -250,6 +253,7 @@ class PendingUpdateTests(unittest.TestCase):
                 "size": 5,
                 "digest": "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
             },
+            "appimage_asset": None,
             "current_version": current_version,
         }
 
@@ -294,6 +298,175 @@ class PendingUpdateTests(unittest.TestCase):
             self.assertEqual(loaded["release_url"], RELEASES_URL)
             self.assertEqual(loaded["download_url"], RELEASES_URL)
             self.assertIsNone(loaded["installer_asset"])
+
+
+class AppImageUpdateTests(unittest.TestCase):
+    """Linux (AppImage) gets its own asset, verified download and gating."""
+
+    # sha256 of b"hello", the body used by the mocked responses below.
+    DIGEST = "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+    NAME = "Cursor_Shuffle-1.2.0-x86_64.AppImage"
+    URL = f"https://github.com/tx207/cursor-shuffle/releases/download/v1.2.0/{NAME}"
+
+    def _response(self, payload=None):
+        response = MagicMock()
+        response.__enter__.return_value = response
+        if payload is None:
+            response.read.side_effect = [b"he", b"llo", b""]
+        else:
+            response.read.return_value = json.dumps(payload).encode("utf-8")
+        return response
+
+    def _payload(self, **asset_fields) -> dict:
+        asset = {"name": self.NAME, "browser_download_url": self.URL, **asset_fields}
+        return {
+            "tag_name": "v1.2.0",
+            "draft": False,
+            "prerelease": False,
+            "html_url": "https://github.com/tx207/cursor-shuffle/releases/tag/v1.2.0",
+            "assets": [asset],
+        }
+
+    def test_appimage_asset_offered_for_this_arch(self):
+        with (
+            patch(
+                "cursor_shuffle.services.update_checker.urlopen",
+                return_value=self._response(self._payload(size=5, digest=self.DIGEST)),
+            ),
+            patch(
+                "cursor_shuffle.services.update_checker.platform.machine",
+                return_value="x86_64",
+            ),
+        ):
+            result = check_latest_release("1.1.1")
+        self.assertEqual(
+            result["appimage_asset"],
+            {"name": self.NAME, "url": self.URL, "size": 5, "digest": self.DIGEST},
+        )
+        # The Windows installer flow is untouched by the Linux asset.
+        self.assertIsNone(result["installer_asset"])
+
+    def test_appimage_asset_needs_matching_arch_and_integrity(self):
+        cases = (
+            # Another architecture's image is not offered for download.
+            {"name": "Cursor_Shuffle-1.2.0-aarch64.AppImage"},
+            # Unverifiable assets fall back to the release page only.
+            {"size": 5},
+            {"digest": "sha256:" + "0" * 64, "size": None},
+            {"digest": None, "size": 5},
+            # The download URL must be the project's own release.
+            {"browser_download_url": "https://attacker.invalid/image.AppImage",
+             "size": 5, "digest": self.DIGEST},
+        )
+        for fields in cases:
+            payload = self._payload(**fields)
+            if "browser_download_url" not in fields:
+                payload["assets"][0]["browser_download_url"] = self.URL
+            with (
+                self.subTest(fields=fields),
+                patch(
+                    "cursor_shuffle.services.update_checker.urlopen",
+                    return_value=self._response(payload),
+                ),
+                patch(
+                    "cursor_shuffle.services.update_checker.platform.machine",
+                    return_value="x86_64",
+                ),
+            ):
+                result = check_latest_release("1.1.1")
+                self.assertIsNone(result["appimage_asset"])
+
+    def test_download_appimage_verifies_checksum_and_stays_executable(self):
+        asset = {"name": self.NAME, "url": self.URL, "size": 5, "digest": self.DIGEST}
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / self.NAME
+            with patch(
+                "cursor_shuffle.services.update_checker.urlopen",
+                return_value=self._response(),
+            ):
+                path = download_release_appimage(asset, destination)
+            self.assertEqual(path, destination)
+            self.assertEqual(destination.read_bytes(), b"hello")
+            self.assertTrue(destination.stat().st_mode & 0o111)
+            # Only the requested file: no .part leftovers.
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), [self.NAME])
+
+    def test_download_appimage_rejects_wrong_arch_and_bad_checksum(self):
+        asset = {"name": self.NAME, "url": self.URL, "size": 5, "digest": self.DIGEST}
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / self.NAME
+            with (
+                patch(
+                    "cursor_shuffle.services.update_checker.platform.machine",
+                    return_value="aarch64",
+                ),
+                self.assertRaisesRegex(ValueError, "architecture"),
+            ):
+                download_release_appimage(asset, destination)
+
+            bad = {**asset, "digest": "sha256:" + "0" * 64}
+            with (
+                patch(
+                    "cursor_shuffle.services.update_checker.urlopen",
+                    return_value=self._response(),
+                ),
+                self.assertRaisesRegex(ValueError, "checksum"),
+            ):
+                download_release_appimage(bad, destination)
+            # A failed download never replaces or leaves the destination.
+            self.assertFalse(destination.exists())
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_download_appimage_keeps_a_file_the_user_already_has(self):
+        asset = {"name": self.NAME, "url": self.URL, "size": 5, "digest": self.DIGEST}
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / self.NAME
+            destination.write_bytes(b"previous download")
+            bad = {**asset, "digest": "sha256:" + "0" * 64}
+            with (
+                patch(
+                    "cursor_shuffle.services.update_checker.urlopen",
+                    return_value=self._response(),
+                ),
+                self.assertRaisesRegex(ValueError, "checksum"),
+            ):
+                download_release_appimage(bad, destination)
+            self.assertEqual(destination.read_bytes(), b"previous download")
+
+    def test_pending_update_keeps_the_appimage_asset(self):
+        release = {
+            "version": "1.2.0",
+            "release_url": "https://github.com/tx207/cursor-shuffle/releases/tag/v1.2.0",
+            "download_url": "https://github.com/tx207/cursor-shuffle/releases/tag/v1.2.0",
+            "installer_asset": None,
+            "appimage_asset": {
+                "name": self.NAME, "url": self.URL, "size": 5, "digest": self.DIGEST
+            },
+            "current_version": "1.1.1",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            config_dir = Path(tmp)
+            save_pending_update(config_dir, release, checked_at=1.0)
+            loaded = load_pending_update(config_dir, "1.1.1")
+        self.assertEqual(loaded["appimage_asset"], release["appimage_asset"])
+
+        # A tampered download URL is dropped; the release page stays usable.
+        release["appimage_asset"]["url"] = "https://attacker.invalid/image.AppImage"
+        with tempfile.TemporaryDirectory() as tmp:
+            config_dir = Path(tmp)
+            save_pending_update(config_dir, release, checked_at=1.0)
+            loaded = load_pending_update(config_dir, "1.1.1")
+        self.assertIsNone(loaded["appimage_asset"])
+
+    def test_update_checks_are_disabled_inside_flatpak(self):
+        with patch(
+            "cursor_shuffle.services.update_checker.is_flatpak", return_value=True
+        ):
+            self.assertFalse(update_checks_supported())
+        with patch(
+            "cursor_shuffle.services.update_checker.is_flatpak", return_value=False
+        ):
+            self.assertTrue(update_checks_supported())
 
 
 if __name__ == "__main__":

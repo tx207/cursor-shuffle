@@ -114,6 +114,7 @@ It is built for people who love custom cursors (especially pixel-art / anime cur
 | **Folders & drag-and-drop organizing** | Drag packs *and* preview cursors into collapsible folders; alias names (`left_ptr`, `arrow`, hash files…) show as one cursor instead of flooding the preview; collapse the preview to a strip of the main cursors to give the room to pack management |
 | **Portable, scriptable & bilingual** | No-admin Windows Portable ZIP, Linux AppImage, CLI with JSON `--status`, ZIP backup/restore, and English / Vietnamese UI |
 | **Windows updates** | Checks GitHub Releases in the background, downloads and verifies the official installer, then installs it directly without opening a browser — the theme library is snapshotted first and restored automatically if the update removes it |
+| **Linux AppImage updates** | Background check against GitHub Releases with a tray notification; the dialog downloads the new `.AppImage` with a verified checksum (or opens the release page) — Flatpak builds skip checks entirely and let Flathub update them |
 
 ### Windows `.cur`/`.ani` & Linux Xcursor Import
 Open **Import** and choose **ZIP file…** (TAR archives of Xcursor themes work too) or **Folder…**. Cursor Shuffle detects whether the pack holds Windows cursors or an Xcursor theme and imports it accordingly; from a pack with both, it takes the format of your system. ZIPs, folders and single `.cur`/`.ani`/`.inf` files can also be dragged onto the library.
@@ -340,7 +341,7 @@ Yes. Import the ZIP, folder, or individual files; Cursor Shuffle converts them t
 No. Use `Cursor_Shuffle_Portable_<version>_x64.zip` or the per-user installer (`%LOCALAPPDATA%\Cursor Shuffle`).
 
 **How do I uninstall and get the OS default cursor back?**
-On Windows the installer asks first and restores the Windows Default cursor scheme automatically as part of uninstalling (silent `/S` uninstalls do the same, without asking); choose *No* only if you want to keep the current custom cursor. The uninstaller can also be launched any time from the **Uninstall Cursor Shuffle** button on the About page (installer installs only). Saved settings and imported themes are kept by the Windows uninstaller, so a reinstall picks up where you left off: the uninstaller removes only the program files, never a `themes` folder it finds in the install directory. On Linux (AppImage/source) and Windows Portable there is no uninstaller, so click **System Default** — or run `cursor-shuffle --default` once — *before* deleting the app files, otherwise the last applied theme stays active; settings/themes live in `%APPDATA%\cursor-shuffle` / `~/.config/cursor-shuffle` and can be deleted manually for a factory reset.
+On Windows the installer asks first and restores the Windows Default cursor scheme automatically as part of uninstalling (silent `/S` uninstalls do the same, without asking); choose *No* only if you want to keep the current custom cursor. The uninstaller can also be launched any time from the **Uninstall Cursor Shuffle** button on the About page (installer installs only). Saved settings and imported themes are kept by the Windows uninstaller, so a reinstall picks up where you left off: the uninstaller removes only the program files, never a `themes` folder it finds in the install directory. On Linux the **Uninstall** button on the About page (AppImage and source builds) removes only the launcher files the app created — the `.desktop` entry, its icon and the autostart entry — plus settings and cache if you tick the option; it never deletes the `.AppImage` itself, and Flatpak installs are removed with `flatpak uninstall` instead. On Windows Portable there is no uninstaller, so click **System Default** — or run `cursor-shuffle --default` once — *before* deleting the app files, otherwise the last applied theme stays active; settings/themes live in `%APPDATA%\cursor-shuffle` / `~/.config/cursor-shuffle` and can be deleted manually for a factory reset.
 
 **Can I restore a backup ZIP across Windows and Linux?**
 No. Backups preserve each OS's stored format and do not convert between `.cur`/`.ani` and Xcursor. To reuse a Windows pack on Linux, import the original `.cur`/`.ani` pack directly.
@@ -419,7 +420,7 @@ cursor_engines/              importable engines (used by the app itself)
 │   └── distro_info.py      os-release based distribution detection
 ├── services/
 │   ├── backup.py           portable backup/restore (manifest + themes)
-│   └── update_checker.py   GitHub Releases check and installer download
+│   └── update_checker.py   GitHub Releases check, installer/AppImage download
 └── ui/                     PySide6 UI package
     ├── main_window.py      MainWindow: state, shuffling, view glue
     ├── deps.py             patchable collaborator resolver

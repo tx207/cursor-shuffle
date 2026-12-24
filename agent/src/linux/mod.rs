@@ -51,9 +51,11 @@ pub fn system_is_vietnamese() -> bool {
     false
 }
 
-/// Automatic background update checks are Windows-only.
+/// Automatic background update checks: off inside Flatpak, where Flathub
+/// ships the updates (and the sandbox has no network); on for the AppImage
+/// and source runs on Linux, as on Windows.
 pub fn update_checks_enabled() -> bool {
-    false
+    !(std::env::var_os("FLATPAK_ID").is_some() || Path::new("/.flatpak-info").exists())
 }
 
 pub fn local_time() -> LocalTime {
@@ -247,9 +249,10 @@ impl Desktop {
         self.tray.as_ref().is_some_and(tray::Tray::has_host)
     }
 
-    /// Update notifications are shown only on Windows.
-    pub fn notify_update(&mut self, _title: &str, _body: &str) -> bool {
-        false
+    /// The update notification: a desktop notification whose click opens
+    /// the update prompt (Flatpak never gets here — its checks are off).
+    pub fn notify_update(&mut self, title: &str, body: &str) -> bool {
+        self.tray.as_mut().is_some_and(|tray| tray.notify(title, body))
     }
 
     /// GNOME reports idle time over D-Bus on both session types; `xprintidle`

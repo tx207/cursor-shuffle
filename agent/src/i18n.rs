@@ -9,6 +9,8 @@ pub struct Labels {
     pub quit: &'static str,
     pub update_title: &'static str,
     pub update_body: &'static str,
+    /// Linux (AppImage): the click opens the download dialog, not an installer.
+    pub update_body_appimage: &'static str,
 }
 
 const EN: Labels = Labels {
@@ -19,6 +21,7 @@ const EN: Labels = Labels {
     quit: "Quit",
     update_title: "Cursor Shuffle update available",
     update_body: "Version {version} is available. Click this notification to install it directly.",
+    update_body_appimage: "Version {version} is available. Click this notification to view the update.",
 };
 
 const VI: Labels = Labels {
@@ -29,6 +32,7 @@ const VI: Labels = Labels {
     quit: "Thoát",
     update_title: "Đã có bản cập nhật Cursor Shuffle",
     update_body: "Đã có phiên bản {version}. Nhấn thông báo này để cài đặt trực tiếp.",
+    update_body_appimage: "Đã có phiên bản {version}. Nhấn thông báo này để xem cập nhật.",
 };
 
 /// `language` is the setting; "auto" follows the system like the window.

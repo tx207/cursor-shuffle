@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 from cursor_shuffle.core.archive_safe import export_theme_zip, extract_themes_safely, validate_internal_symlinks
 from ..platforms.linux import (
     GlobalMouseClickListener,
+    appimage_launcher_entry,
     apply_theme,
     build_cli_command,
     can_listen_global_mouse_clicks,
@@ -29,6 +30,7 @@ from ..platforms.linux import (
     is_flatpak_override_supported,
     is_gnome_shortcut_registered,
     register_gnome_custom_shortcut,
+    remove_appimage_launcher,
     reset_to_default,
     restore_cursor_theme,
     session_display_info,
@@ -55,9 +57,11 @@ from cursor_shuffle.core.randomizer import (
 )
 from ..services.update_checker import (
     check_latest_release,
+    download_release_appimage,
     download_release_installer,
     launch_windows_installer,
     load_pending_update,
+    update_checks_supported,
 )
 from cursor_engines.windows_pack import build_windows_theme
 from .components.widgets import make_section_title
@@ -76,6 +80,7 @@ __all__ = [
     "QFileDialog",
     "QMessageBox",
     "USER_THEMES",
+    "appimage_launcher_entry",
     "apply_theme",
     "build_cli_command",
     "build_windows_theme",
@@ -86,6 +91,7 @@ __all__ = [
     "current_cursor_theme",
     "dep",
     "detect_gnome_tray_support",
+    "download_release_appimage",
     "download_release_installer",
     "export_theme_zip",
     "extract_themes_safely",
@@ -106,6 +112,7 @@ __all__ = [
     "parse_xcursor",
     "plan_shuffle",
     "register_gnome_custom_shortcut",
+    "remove_appimage_launcher",
     "remove_preview_cursor_themes",
     "reset_to_default",
     "restore_cursor_theme",
@@ -121,6 +128,7 @@ __all__ = [
     "supports_global_shortcut",
     "sys_module",
     "unregister_gnome_custom_shortcut",
+    "update_checks_supported",
     "validate_internal_symlinks",
 ]
 
