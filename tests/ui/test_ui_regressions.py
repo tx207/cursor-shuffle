@@ -914,8 +914,19 @@ class UiRegressionTests(unittest.TestCase):
             self.assertEqual(btn_fx.blurRadius(), 4.0)
 
             # Hover: shadow deepens to the spec hover step and both the
-            # button and its card lift by 2px.
-            QTest.mouseMove(btn, QPoint(20, 10))
+            # button and its card lift by 2px. Deliver the events directly:
+            # QTest.mouseMove hit-tests the global cursor, which the
+            # offscreen platform does not track.
+            QCursor.setPos(btn.mapToGlobal(QPoint(20, 10)))
+            QApplication.sendEvent(btn, QEvent(QEvent.Type.Enter))
+            QApplication.sendEvent(
+                btn,
+                QMouseEvent(
+                    QEvent.Type.MouseMove, QPointF(20, 10), btn.mapToGlobal(QPoint(20, 10)),
+                    Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                ),
+            )
             QTest.qWait(220)
             self.app.processEvents()
             self.assertEqual(btn.geometry().y(), 22)
@@ -939,7 +950,8 @@ class UiRegressionTests(unittest.TestCase):
             self.assertEqual(btn.geometry().y(), 22)
 
             # Leaving restores rest geometry and the rest shadow.
-            QTest.mouseMove(host, QPoint(410, 310))
+            QCursor.setPos(host.mapToGlobal(QPoint(410, 310)))
+            QApplication.sendEvent(btn, QEvent(QEvent.Type.Leave))
             QTest.qWait(220)
             self.app.processEvents()
             self.assertEqual(btn.geometry().y(), 24)
@@ -2265,6 +2277,11 @@ class ButtonFeedbackTests(unittest.TestCase):
         QApplication.processEvents()
 
     @staticmethod
+    def _leave(button: QPushButton) -> None:
+        QApplication.sendEvent(button, QEvent(QEvent.Type.Leave))
+        QApplication.processEvents()
+
+    @staticmethod
     def _image(button: QPushButton) -> QImage:
         QApplication.processEvents()
         return button.grab().toImage()
@@ -2319,7 +2336,7 @@ class ButtonFeedbackTests(unittest.TestCase):
                     )
 
                     QCursor.setPos(600, 500)
-                    self.app.processEvents()
+                    self._leave(button)
                     if button.isCheckable():
                         button.setChecked(True)
                         checked = self._image(button)

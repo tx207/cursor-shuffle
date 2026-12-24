@@ -10,7 +10,7 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 
@@ -593,7 +593,14 @@ class ActivePackTests(_WindowTestCase):
             self.assertEqual(self._active(), ["B"])
             self.apply_theme.reset_mock()
             apply()
-            self.apply_theme.assert_called_with(self.copy, self.window.size.value())
+            self.assertEqual(
+                self.apply_theme.call_args_list[-1:],
+                [call(self.copy, self.window.size.value())],
+                f"included={self.window.settings.get('random_included')!r} "
+                f"mode={self.window.settings.get('random_pool_mode')!r} "
+                f"themes={[t['id'] for t in self.window.themes]!r} "
+                f"calls={self.apply_theme.call_args_list!r}",
+            )
             self.assertEqual(self._active(), ["A"])
             changed = self.icons / self.copy / "cursors" / "default"
             self.assertEqual(changed.read_bytes(), b"XcurA")
