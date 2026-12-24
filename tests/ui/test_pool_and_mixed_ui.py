@@ -583,7 +583,9 @@ class ActivePackTests(_WindowTestCase):
     def test_shuffle_tray_and_command_line_keep_changed_cursors(self) -> None:
         self.settings["random_included"] = ["A"]
         self.window.settings["random_included"] = ["A"]
-        self.window.settings["shuffle_bag"] = []
+        # Seed the bag so the shuffle leg is deterministic even if a
+        # background refresh re-seeds the pool behind this test's back.
+        self.window.settings["shuffle_bag"] = ["A"]
         for apply in (
             lambda: self.window.randomize(trigger="timer"),
             lambda: self.window._apply_by_id("A"),
