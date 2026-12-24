@@ -43,7 +43,7 @@ from ...core.app_picker import (
     load_installed_apps,
     validate_manual_app_id,
 )
-from ...core.i18n import Translator
+from ...core.i18n import Translator, tr
 from ..deps import dep
 from ..workers import _BackgroundTask
 from ..theme import tokens
@@ -261,7 +261,9 @@ class AppPickerDialog(QDialog):
     def _tr(self, key: str, **kwargs) -> str:
         if self.i18n is not None:
             return self.i18n.tr(key, **kwargs)
-        return key
+        # No translator injected (standalone/dialog-only use): fall back to
+        # the app-wide default instead of leaking the raw i18n key.
+        return tr(key, **kwargs)
 
     def retranslate_ui(self) -> None:
         self.setWindowTitle(self._tr("app_picker_title"))

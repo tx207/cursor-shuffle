@@ -44,6 +44,9 @@ class AppPickerDialogTests(unittest.TestCase):
         kwargs.setdefault("count_seconds", 1)
         kwargs.setdefault("tick_ms", 10)
         dialog = AppPickerDialog(parent=None, **kwargs)
+        # Mirror production (exec() shows the dialog): isVisible() on a child
+        # of a never-shown QDialog is always False.
+        dialog.show()
         return dialog
 
     def _teardown(self, dialog):
@@ -122,7 +125,13 @@ class AppPickerDialogTests(unittest.TestCase):
         self.assertEqual(dialog.apps_list.item(0).text(), "Firefox")
 
         dialog.search_edit.setText("")
-        dialog.apps_list.setCurrentRow(1)  # Visual Studio Code
+        # The list is sorted by display name (see dedupe_installed_apps):
+        # Firefox, Terminal, Visual Studio Code — find VS Code by label.
+        labels = [
+            dialog.apps_list.item(row).text()
+            for row in range(dialog.apps_list.count())
+        ]
+        dialog.apps_list.setCurrentRow(labels.index("Visual Studio Code"))
         self.assertEqual(dialog.manual_edit.text(), "code")
         self.assertIn("code", dialog.status_lbl.text())
 
