@@ -12,7 +12,6 @@ use crate::json::{self, Value};
 pub struct Settings {
     pub timer: bool,
     pub clicks: bool,
-    pub startup: bool,
     pub schedule: bool,
     pub idle: bool,
     pub interval_secs: f64,
@@ -21,11 +20,16 @@ pub struct Settings {
     pub reset_timer_on_manual: bool,
     pub schedule_times: Vec<(u32, u32)>,
     pub idle_secs: f64,
-    pub startup_delay_secs: f64,
     pub clicks_per_shuffle: u32,
     pub click_counter: u32,
     pub active_theme: String,
     pub language: String,
+    /// The global shuffle hotkey, in the window's `Ctrl+Alt+R` spelling.
+    pub hotkey: String,
+    /// Per-pack hotkeys: theme id to accelerator, as `pack_hotkeys` stores them.
+    pub pack_hotkeys: Vec<(String, String)>,
+    /// Per-app cursor rules: normalized app id to theme id.
+    pub app_cursor_mappings: Vec<(String, String)>,
 }
 
 impl Default for Settings {
@@ -50,6 +54,33 @@ fn int_in(value: Option<&Value>, min: i64, max: i64, fallback: i64) -> i64 {
     number(value)
         .map_or(fallback, |n| n.trunc() as i64)
         .clamp(min, max)
+}
+
+/// A `str -> str` settings object, as `sanitize_settings` reads it: entries
+/// with a non-string key or value, or an empty value, are dropped.
+fn string_map(value: Option<&Value>) -> Vec<(String, String)> {
+    let Some(Value::Obj(members)) = value else {
+        return Vec::new();
+    };
+    members
+        .iter()
+        .filter_map(|(key, value)| {
+            let value = value.as_str()?.trim();
+            (!key.is_empty() && !value.is_empty()).then(|| (key.clone(), value.to_owned()))
+        })
+        .collect()
+}
+
+/// `app_cursor_mappings` as `sanitize_app_cursor_mappings` stores it: the app
+/// id is trimmed and lower-cased, so `Firefox` and `firefox` are one rule.
+fn app_cursor_mappings(value: Option<&Value>) -> Vec<(String, String)> {
+    string_map(value)
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let key = key.trim().to_lowercase();
+            (!key.is_empty()).then_some((key, value))
+        })
+        .collect()
 }
 
 /// An on/off setting: only true, false, 1 and 0 count.
@@ -80,7 +111,7 @@ pub fn parse_schedule_times(raw: &str) -> Vec<(u32, u32)> {
     times
 }
 
-const TRIGGER_IDS: [&str; 6] = ["timer", "clicks", "startup", "schedule", "per_role", "idle"];
+const TRIGGER_IDS: [&str; 5] = ["timer", "clicks", "schedule", "per_role", "idle"];
 
 fn legacy_mode_triggers(mode: &str) -> &'static [&'static str] {
     match mode {
@@ -116,28 +147,32 @@ impl Settings {
                 triggers.retain(|t| *t != "timer");
             }
         }
-        if flag(get("random_on_start"), false) {
-            triggers.push("startup");
-        }
         let has = |id: &str| triggers.contains(&id);
 
         let schedule_text = get("schedule_times")
             .and_then(Value::as_str)
             .unwrap_or("08:00,12:00,18:00");
 
+        // The interval used to be whole minutes; convert legacy files once.
+        let interval_secs = match get("interval_seconds") {
+            Some(value) => int_in(Some(value), 30, 86_400, 1800) as f64,
+            None => match get("interval_minutes").and_then(number) {
+                Some(minutes) => (60.0 * minutes).clamp(30.0, 86_400.0),
+                None => 1800.0,
+            },
+        };
+
         Self {
             timer: has("timer"),
             clicks: has("clicks"),
-            startup: has("startup"),
             schedule: has("schedule"),
             idle: has("idle"),
-            interval_secs: 60.0 * int_in(get("interval_minutes"), 1, 1440, 30) as f64,
+            interval_secs,
             default_mode: flag(get("default_mode"), false),
             last_random_at: number(get("last_random_at")).unwrap_or(0.0),
             reset_timer_on_manual: flag(get("reset_timer_on_manual"), true),
             schedule_times: parse_schedule_times(schedule_text),
             idle_secs: 60.0 * int_in(get("idle_minutes"), 1, 480, 5) as f64,
-            startup_delay_secs: int_in(get("startup_delay_seconds"), 0, 60, 1) as f64,
             clicks_per_shuffle: int_in(get("clicks_per_shuffle"), 1, 100, 5) as u32,
             click_counter: int_in(get("shuffle_click_counter"), 0, 1_000_000, 0) as u32,
             active_theme: get("active_theme")
@@ -148,6 +183,14 @@ impl Settings {
                 .and_then(Value::as_str)
                 .unwrap_or("auto")
                 .to_owned(),
+            hotkey: get("hotkey")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .unwrap_or("Ctrl+Alt+R")
+                .to_owned(),
+            pack_hotkeys: string_map(get("pack_hotkeys")),
+            app_cursor_mappings: app_cursor_mappings(get("app_cursor_mappings")),
         }
     }
 }
@@ -194,6 +237,30 @@ pub fn load_themes(path: &Path) -> Vec<QuickTheme> {
             })
         })
         .take(32)
+        .collect()
+}
+
+/// Every pack the window last scanned, as ids only. The app writes this next
+/// to the Quick Apply list so hotkeys and per-app rules can tell a pack that
+/// is still installed from one that was removed; a missing or broken file
+/// simply leaves the caller with what it already has.
+pub fn load_installed_ids(path: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(Value::Arr(entries)) = json::parse(&text) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let id = entry.as_str()?;
+            // The id goes on a command line: it must not read as an option.
+            if id.is_empty() || id.starts_with('-') || id.contains('\0') {
+                return None;
+            }
+            Some(id.to_owned())
+        })
         .collect()
 }
 
@@ -248,7 +315,7 @@ mod tests {
     #[test]
     fn fresh_install_uses_the_python_defaults() {
         let s = Settings::default();
-        assert!(s.timer && !s.clicks && !s.startup && !s.schedule && !s.idle);
+        assert!(s.timer && !s.clicks && !s.schedule && !s.idle);
         assert_eq!(s.interval_secs, 1800.0);
         assert_eq!(s.schedule_times, [(8, 0), (12, 0), (18, 0)]);
         assert!(s.reset_timer_on_manual);
@@ -261,19 +328,18 @@ mod tests {
         let s = settings(r#"{"shuffle_mode": "per_click", "random_enabled": false}"#);
         assert!(!s.timer && s.clicks);
         let s = settings(r#"{"shuffle_triggers": [], "random_on_start": true}"#);
-        assert!(s.startup && !s.timer);
+        assert!(!s.timer);
     }
 
     #[test]
     fn clamps_and_tolerates_odd_values() {
         let s = settings(
-            r#"{"interval_minutes": "0", "idle_minutes": 9999, "clicks_per_shuffle": null,
-                "startup_delay_seconds": "7.9", "last_random_at": "12.5", "default_mode": 1}"#,
+            r#"{"interval_seconds": 0, "idle_minutes": 9999, "clicks_per_shuffle": null,
+                "last_random_at": "12.5", "default_mode": 1}"#,
         );
-        assert_eq!(s.interval_secs, 60.0);
+        assert_eq!(s.interval_secs, 30.0);
         assert_eq!(s.idle_secs, 480.0 * 60.0);
         assert_eq!(s.clicks_per_shuffle, 5);
-        assert_eq!(s.startup_delay_secs, 7.0);
         assert_eq!(s.last_random_at, 12.5);
         assert!(s.default_mode);
     }
@@ -284,7 +350,7 @@ mod tests {
             r#"{"default_mode": "false", "reset_timer_on_manual": "no", "random_on_start": 2,
                 "shuffle_triggers": "timer", "interval_minutes": [5], "schedule_times": 8}"#,
         );
-        assert!(!s.default_mode && s.reset_timer_on_manual && !s.startup && !s.timer);
+        assert!(!s.default_mode && s.reset_timer_on_manual && !s.timer);
         assert_eq!(s.interval_secs, 1800.0);
         assert_eq!(s.schedule_times.len(), 3);
     }
@@ -294,12 +360,47 @@ mod tests {
         let file = std::env::temp_dir().join(format!("agent-odd-{}.json", std::process::id()));
         std::fs::write(
             &file,
-            b"{\"active_theme\": \"Odd\xff\", \"interval_minutes\": 5}",
+            b"{\"active_theme\": \"Odd\xff\", \"interval_seconds\": 300}",
         )
         .unwrap();
         let settings = load(&file);
         std::fs::remove_file(&file).unwrap();
         assert_eq!(settings.unwrap().interval_secs, 300.0);
+    }
+
+    #[test]
+    fn hotkeys_and_app_rules_are_read_like_python_sanitizes_them() {
+        let s = settings(
+            r#"{"hotkey": "  Ctrl+Shift+K ", "gnome_shortcut": "<Primary><Alt>r",
+                "pack_hotkeys": {"a": "Ctrl+Alt+1", "b": "", "c": 2, "": "Ctrl+Alt+2"},
+                "app_cursor_mappings": {" Firefox ": "a", "code": "b", "x": " ", "y": 3}}"#,
+        );
+        assert_eq!(s.hotkey, "Ctrl+Shift+K");
+        assert_eq!(
+            s.pack_hotkeys,
+            [("a".to_owned(), "Ctrl+Alt+1".to_owned())]
+        );
+        assert_eq!(
+            s.app_cursor_mappings,
+            [
+                ("firefox".to_owned(), "a".to_owned()),
+                ("code".to_owned(), "b".to_owned())
+            ]
+        );
+        let bare = settings(r#"{"hotkey": "  ", "pack_hotkeys": [], "app_cursor_mappings": {}}"#);
+        assert_eq!(bare.hotkey, "Ctrl+Alt+R");
+        assert!(bare.pack_hotkeys.is_empty() && bare.app_cursor_mappings.is_empty());
+    }
+
+    #[test]
+    fn installed_ids_skip_unusable_entries() {
+        let dir = std::env::temp_dir().join(format!("agent-installed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("installed_themes.json");
+        std::fs::write(&file, r#"["a", "--quit", "", 4, "b"]"#).unwrap();
+        assert_eq!(load_installed_ids(&file), ["a", "b"]);
+        assert!(load_installed_ids(&dir.join("missing")).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

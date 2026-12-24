@@ -404,13 +404,13 @@ class PreferencesTests(_WindowTestCase):
         window.close_behavior_combo.setCurrentIndex(window.close_behavior_combo.findData("quit"))
         self.assertEqual(
             [self.settings[key] for key in (
-                "interval_minutes", "idle_minutes", "per_role_avoid_last", "random_pool_mode", "close_behavior",
+                "interval_seconds", "idle_minutes", "per_role_avoid_last", "random_pool_mode", "close_behavior",
             )],
             [45, 9, False, "all", "quit"],
         )
         self.assertIn("timer", self.settings["shuffle_triggers"])
         self.assertTrue(self.settings["random_enabled"])
-        self.assertGreater(window.timer.remainingTime(), 44 * 60 * 1000)
+        self.assertGreater(window.timer.remainingTime(), 44 * 1000)
         self.assertEqual(self.saves, [])  # no disk access while the user is at it
         QTest.qWait(SAVE_DEBOUNCE_MS + 150)
         self.assertEqual(len(self.saves), 1)
@@ -426,7 +426,7 @@ class PreferencesTests(_WindowTestCase):
         self.window._quitting = True
         self.window.close()
         self.assertTrue(self.saves)
-        self.assertEqual((self.settings["interval_minutes"], self.settings["schedule_times"]), (77, "09:00,21:15"))
+        self.assertEqual((self.settings["interval_seconds"], self.settings["schedule_times"]), (77, "09:00,21:15"))
 
     def test_number_fields_hold_nothing_but_the_number(self) -> None:
         for spin in self.window.views.auto.page.findChildren(QSpinBox):
@@ -534,11 +534,11 @@ class PreferencesTests(_WindowTestCase):
         window.close_behavior_combo.setCurrentIndex(window.close_behavior_combo.findData("quit"))
 
         self._restore_defaults(PAGE_AUTOMATION, answer="No")
-        self.assertEqual(self.settings["interval_minutes"], 99)
+        self.assertEqual(self.settings["interval_seconds"], 99)
         self._restore_defaults(PAGE_AUTOMATION)
         for key in ("shuffle_triggers", *AUTOMATION_SETTINGS):
             self.assertEqual(self.settings[key], defaults[key], key)
-        self.assertEqual(window.interval.value(), defaults["interval_minutes"])
+        self.assertEqual(window.interval.value(), defaults["interval_seconds"])
         self.assertFalse(window.trigger_checks["schedule"].isChecked())
         self.assertEqual(window.pin_combos["pointer"].currentData(), "")
         self.assertEqual((self.settings["random_included"], self.settings["hotkey"]), (pool, "F7"))
@@ -737,7 +737,7 @@ class PoolAndMixedUiTests(_WindowTestCase):
         self.assertEqual(self._ipc("SETPIN:nonsense=B"), "ERROR:unknown-role")
         self.apply.assert_not_called()
 
-    def test_ipc_set_mode_can_turn_startup_off_for_good(self) -> None:
+    def test_ipc_set_mode_filters_the_removed_startup_trigger(self) -> None:
         self._ipc("SETTRIGGERS:timer,startup")
         self.assertEqual(self._ipc("SETMODE:theme_bag"), "TRIGGERS:timer")
         saved = dict(self.saves[-1])

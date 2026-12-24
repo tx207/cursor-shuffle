@@ -23,14 +23,16 @@ from ..theme.tokens import NAV_SIDEBAR_COMPACT_WIDTH, NAV_SIDEBAR_WIDTH
 
 PAGE_LIBRARY = 0
 PAGE_AUTOMATION = 1
-PAGE_SHOP = 2
-PAGE_EDITOR = 3
-PAGE_SETTINGS = 4
-PAGE_ABOUT = 5
+PAGE_CUSTOMIZATION = 2
+PAGE_SHOP = 3
+PAGE_EDITOR = 4
+PAGE_SETTINGS = 5
+PAGE_ABOUT = 6
 
 NAV_ITEMS = (
     (PAGE_LIBRARY, "tab_library", "library"),
     (PAGE_AUTOMATION, "tab_automation", "auto"),
+    (PAGE_CUSTOMIZATION, "tab_customization", "sliders"),
     (PAGE_SHOP, "tab_shop", "shop"),
     (PAGE_EDITOR, "tab_editor", "editor"),
     (PAGE_SETTINGS, "tab_settings", "settings"),
@@ -199,6 +201,6 @@ class SidebarView(QFrame):
 
 
 __all__ = [
-    "NAV_ITEMS", "PAGE_ABOUT", "PAGE_AUTOMATION", "PAGE_EDITOR", "PAGE_LIBRARY", "PAGE_SETTINGS", "PAGE_SHOP",
-    "SidebarView",
+    "NAV_ITEMS", "PAGE_ABOUT", "PAGE_AUTOMATION", "PAGE_CUSTOMIZATION", "PAGE_EDITOR",
+    "PAGE_LIBRARY", "PAGE_SETTINGS", "PAGE_SHOP", "SidebarView",
 ]

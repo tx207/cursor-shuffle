@@ -410,6 +410,16 @@ $shortcut.Save()
         """No-op: nothing is registered without a native hotkey handler."""
         return True, tr("hotkey_removed")
 
+    def set_pack_shortcut(
+        self, theme_id: str, shortcut: str, name: str = "", entry_script: Path | None = None
+    ) -> tuple[bool, str]:
+        """No native global hotkey handler: in-app QShortcuts cover this."""
+        return False, tr("hotkey_global_unsupported", accel=shortcut)
+
+    def remove_pack_shortcut(self, theme_id: str) -> tuple[bool, str]:
+        """No-op: nothing is registered without a native hotkey handler."""
+        return True, tr("hotkey_removed")
+
     def _parse_hotkey(self, shortcut: str) -> tuple[int, int, str]:
         """Parse ``Ctrl+Alt+R`` or ``<Primary><Alt>r`` into (modifiers, vk, error).
 
@@ -464,6 +474,40 @@ $shortcut.Save()
     def idle_supported(self) -> bool:
         """Windows always supports idle detection via GetLastInputInfo."""
         return True
+
+    def foreground_app_id(self) -> str | None:
+        """Executable name of the foreground window (``.exe`` stripped).
+
+        Falls back to the window class when the owning process cannot be
+        queried; returns ``None`` when there is no foreground window.
+        """
+        try:
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            hwnd = user32.GetForegroundWindow()
+            if not hwnd:
+                return None
+            pid = ctypes.wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            handle = kernel32.OpenProcess(0x1000, False, pid.value)  # QUERY_LIMITED
+            if handle:
+                try:
+                    buf = ctypes.create_unicode_buffer(1024)
+                    size = ctypes.wintypes.DWORD(len(buf))
+                    if kernel32.QueryFullProcessImageNameW(
+                        handle, 0, buf, ctypes.byref(size)
+                    ):
+                        name = Path(buf.value).name
+                        if name:
+                            return name[:-4].lower() if name.lower().endswith(".exe") else name.lower()
+                finally:
+                    kernel32.CloseHandle(handle)
+            cls = ctypes.create_unicode_buffer(256)
+            if user32.GetClassNameW(hwnd, cls, len(cls)):
+                return cls.value.strip().lower() or None
+        except Exception:
+            pass
+        return None
 
     # -----------------------------------------------------------------------
     # Global Mouse Click Listener (Raw Input / Hook)

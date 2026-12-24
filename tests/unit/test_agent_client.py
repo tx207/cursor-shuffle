@@ -65,10 +65,12 @@ class ThemeListTests(unittest.TestCase):
 
     def test_the_list_is_saved_for_the_agent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, patch.object(agent, "get_config_dir", return_value=Path(tmp)):
-            agent.write_tray_themes([theme("Mine")])
+            agent.write_tray_themes([theme("Mine"), theme("System", user=False)])
             saved = json.loads((Path(tmp) / "tray_themes.json").read_text(encoding="utf-8"))
             self.assertEqual(saved, [{"id": "Mine", "name": "Mine name", "copy": custom_theme_id("Mine")}])
-            self.assertEqual(os.listdir(tmp), ["tray_themes.json"])
+            installed = json.loads((Path(tmp) / "installed_themes.json").read_text(encoding="utf-8"))
+            self.assertEqual(installed, ["Mine", "System"])
+            self.assertEqual(sorted(os.listdir(tmp)), ["installed_themes.json", "tray_themes.json"])
 
     def test_a_folder_name_that_is_not_utf8_is_left_out_of_the_list(self) -> None:
         odd = theme(b"Odd\xff".decode("utf-8", "surrogateescape"))

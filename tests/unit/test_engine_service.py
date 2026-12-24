@@ -31,7 +31,7 @@ def _cur_bytes(bgra: bytes) -> bytes:
     return struct.pack("<HHH", 0, 2, 1) + entry + payload
 
 
-def test_ping_capabilities_and_folder_actions() -> None:
+def test_ping_capabilities_and_unknown_actions() -> None:
     context = EngineContext(mode="window", window_visible=False)
     reply = handle_engine_request({"id": 7, "action": "ping"}, context)
     assert reply["id"] == 7 and reply["ok"] is True
@@ -39,12 +39,19 @@ def test_ping_capabilities_and_folder_actions() -> None:
     assert reply["result"]["mode"] == "window"
     assert reply["result"]["window_visible"] is False
 
+    reply = handle_engine_request({"action": "capabilities"}, context)
+    actions = reply["result"]["actions"]
+    assert "ping" in actions and "folder.reconcile" not in actions
+    assert "pack_folders.get" not in actions
+
+    # The folder engine is no longer served by the app-facing dispatch.
     reply = handle_engine_request({"action": "folder.reconcile", "params": {
-        "data": {"version": 1, "children": [{"kind": "item", "id": "gone"}]},
-        "item_ids": ["kept"],
+        "data": {"version": 1, "children": []}, "item_ids": [],
     }})
-    assert reply["ok"] is True
-    assert [c["id"] for c in reply["result"]["tree"]["children"]] == ["kept"]
+    assert reply["ok"] is False and reply["error"]["code"] == "unknown_action"
+
+    reply = handle_engine_request({"action": "pack_folders.get"})
+    assert reply["ok"] is False and reply["error"]["code"] == "unknown_action"
 
     reply = handle_engine_request({"action": "nope"})
     assert reply["ok"] is False
@@ -52,34 +59,6 @@ def test_ping_capabilities_and_folder_actions() -> None:
 
     reply = handle_engine_request("not-a-dict")
     assert reply["ok"] is False and reply["error"]["code"] == "bad_request"
-
-    reply = handle_engine_request({"action": "pack_folders.get"})
-    assert reply["ok"] is False and reply["error"]["code"] == "not_resident"
-
-
-def test_pack_folders_actions_use_the_host_context() -> None:
-    stored: dict = {}
-    from cursor_engines.folder_tree import FolderTree
-
-    def _set(data):
-        stored.clear()
-        stored.update(FolderTree.from_dict(data).to_dict())
-        return dict(stored)
-
-    context = EngineContext(
-        mode="window", get_pack_folders=lambda: dict(stored), set_pack_folders=_set
-    )
-    reply = handle_engine_request(
-        {"action": "pack_folders.set", "params": {"tree": {"children": [
-            {"kind": "folder", "id": "f1", "name": "Favs", "collapsed": True,
-             "children": [{"kind": "item", "id": "pack-a"}]},
-        ]}}},
-        context,
-    )
-    assert reply["ok"] is True, reply
-    assert stored["children"][0]["name"] == "Favs"
-    reply = handle_engine_request({"action": "pack_folders.get"}, context)
-    assert reply["result"]["tree"] == stored
 
 
 def test_conversion_actions_over_the_service(tmp_path: Path) -> None:

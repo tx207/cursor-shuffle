@@ -132,6 +132,16 @@ class TestCursorShuffle(unittest.TestCase):
             # Direct state changes are the API every toggle path funnels through.
             view.item(0).setCheckState(Qt.CheckState.Unchecked)
             self.assertEqual(checked_ids(), {"theme2"})
+
+            # Toggling the tick must not move the selection: an unmark of
+            # another pack should not reload the preview.
+            view.setCurrentItem(view.item(0))
+            rect = view.visualItemRect(view.item(1))
+            cb = ThemeItemDelegate._checkbox_rect(view.itemDelegate(), rect)
+            QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=cb.center())
+            self.app.processEvents()
+            self.assertEqual(view.item(1).checkState(), Qt.CheckState.Unchecked)
+            self.assertIs(view.currentItem(), view.item(0))
         finally:
             view.close()
             view.deleteLater()

@@ -83,7 +83,6 @@ from cursor_engines.windows_pack import (
 )
 from cursor_shuffle.core.archive_safe import find_themes, is_archive
 from ..core import agent
-from cursor_engines.folder_tree import ROOT_ID, FolderTree
 from cursor_shuffle.core.i18n import Translator, set_default_language
 from ..platforms.linux import IPC_SERVER_NAME, readable_shortcut, update_ini_section
 from cursor_shuffle.core.randomizer import (
@@ -110,6 +109,12 @@ from cursor_shuffle.core.randomizer import (
     status_report,
     store_triggers,
 )
+from ..core.app_cursor import (
+    normalize_app_id,
+    pack_hotkey_conflict,
+    sanitize_app_cursor_mappings,
+    should_switch_app_cursor,
+)
 from ..cursors.xcursor import (
     evict_theme_cache,
     get_thumbnail_if_cached,
@@ -131,22 +136,16 @@ from .components.dialogs import BlzGuideDialog, MissingCursorImportDialog
 from .components.library_list import (
     ROLE_ACTIVE,
     ROLE_ACTIVE_TAG,
-    ROLE_COLLAPSED,
     ROLE_COUNT,
-    ROLE_DEPTH,
-    ROLE_FOLDER_ID,
     ROLE_GENERATED,
     ROLE_ID,
-    ROLE_KIND,
     ROLE_MISSING_ROLES,
     ROLE_MISSING_TAG,
     ROLE_MIXED,
     ROLE_MIXED_TAG,
-    ROLE_PARENT_FOLDER,
     ROLE_PATH,
     ROLE_POOL_TAG,
     ROLE_SUBTITLE,
-    ROLE_UNDER_COLLAPSED,
     ROLE_USER,
     ROLE_VIRTUAL,
 )
@@ -154,10 +153,20 @@ from .theme.icons import icon as svg_icon
 from .state import UiState, apply_window_state
 from .views.about import AboutView
 from .views.auto import AutoView
+from .views.customization import CustomizationView
+from .views.editor import EditorView
 from .views.header import HeaderView
 from .views.library import LibraryView
 from .views.settings import SettingsView
-from .views.sidebar import NAV_ITEMS, PAGE_AUTOMATION, PAGE_LIBRARY, PAGE_SETTINGS, SidebarView
+from .views.sidebar import (
+    NAV_ITEMS,
+    PAGE_AUTOMATION,
+    PAGE_CUSTOMIZATION,
+    PAGE_EDITOR,
+    PAGE_LIBRARY,
+    PAGE_SETTINGS,
+    SidebarView,
+)
 from .views.statusbar import StatusBarView
 from .views.toast import ToastOverlay
 from .components.widgets import ButtonFeedbackController
@@ -178,7 +187,7 @@ SAVE_DEBOUNCE_MS = 300
 
 # What the Automation tab sets besides the triggers.
 AUTOMATION_SETTINGS = (
-    "interval_minutes", "clicks_per_shuffle", "startup_delay_seconds", "schedule_times",
+    "interval_seconds", "clicks_per_shuffle", "schedule_times",
     "per_role_random_percent", "per_role_avoid_last", "idle_minutes", "auto_cooldown_seconds",
     "random_pool_mode", "reset_timer_on_manual", "pinned_roles",
 )
@@ -246,7 +255,6 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(*WINDOW_MIN_SIZE)
 
         self.themes: list[dict] = []
-        self._pack_tree = FolderTree.from_dict(self.settings.get("pack_folders"))
         self._default_mode = bool(self.settings.get("default_mode", False))
         saved_theme = self.settings.get("active_theme", "")
         # ``current_id`` always describes a cursor actually applied by the app.
@@ -334,6 +342,14 @@ class MainWindow(QMainWindow):
         self.setup_ipc_server()
         self.setup_tray()
         self._apply_local_toggles()
+        # Per-pack hotkey / per-app state must exist before refresh() rebuilds
+        # the library (which refreshes the pack shortcuts).
+        self._pack_shortcuts: dict[str, QShortcut] = {}
+        self._last_foreground_app: str | None = None
+        self._app_cursor_timer = QTimer(self)
+        self._app_cursor_timer.setInterval(1000)
+        self._app_cursor_timer.timeout.connect(self._poll_foreground_app)
+        self._app_cursor_timer.start()
         self.refresh()
 
         self.shortcut = QShortcut(QKeySequence(self.settings.get("hotkey", "Ctrl+Alt+R")), self)
@@ -700,7 +716,7 @@ class MainWindow(QMainWindow):
         cfg = dict(self.settings)
         cfg["shuffle_triggers"] = self._collect_triggers()
         if hasattr(self, "interval"):
-            cfg["interval_minutes"] = self.interval.value()
+            cfg["interval_seconds"] = self.interval.value()
         if hasattr(self, "clicks_per_shuffle"):
             cfg["clicks_per_shuffle"] = self.clicks_per_shuffle.value()
         return cfg
@@ -740,8 +756,6 @@ class MainWindow(QMainWindow):
             self.schedule_times_edit.setEnabled(on.get("schedule", False))
         if hasattr(self, "idle_minutes_spin"):
             self.idle_minutes_spin.setEnabled(on.get("idle", False))
-        if hasattr(self, "startup_delay_spin"):
-            self.startup_delay_spin.setEnabled(on.get("startup", False))
         if hasattr(self, "per_role_percent_spin"):
             self.per_role_percent_spin.setEnabled(on.get("per_role", False))
         if hasattr(self, "per_role_avoid_check"):
@@ -776,8 +790,7 @@ class MainWindow(QMainWindow):
             self.timer.stop()
             self._next_random_ts = 0.0
             return
-        minutes = max(1, int(self.settings.get("interval_minutes", 30) or 30))
-        interval_sec = minutes * 60
+        interval_sec = max(30, int(self.settings.get("interval_seconds", 1800) or 1800))
         last_ts = float(self.settings.get("last_random_at", 0.0) or 0.0)
         elapsed = time.time() - last_ts if last_ts > 0 else 0.0
         rem_sec = (
@@ -1157,19 +1170,7 @@ class MainWindow(QMainWindow):
             mode="window",
             version=APP_VERSION,
             window_visible=self.isVisible(),
-            get_pack_folders=lambda: dict(self.settings.get("pack_folders") or {}),
-            set_pack_folders=self._engine_set_pack_folders,
         )
-
-    def _engine_set_pack_folders(self, data) -> dict:
-        """Replace the library's pack folders from an engine request."""
-        tree = FolderTree.from_dict(data)
-        self._pack_tree = tree
-        tree.reconcile([theme["id"] for theme in self.themes])
-        self.settings["pack_folders"] = tree.to_dict()
-        self.save_settings()
-        self._refresh_library_rows()
-        return tree.to_dict()
 
     @staticmethod
     def _write_engine_reply(sock, reply: dict) -> None:
@@ -1186,8 +1187,7 @@ class MainWindow(QMainWindow):
     def _handle_engine_ipc(self, sock, payload: str) -> None:
         """Serve one ``ENGINE:<json>`` request without opening (or blocking) the UI.
 
-        Folder transforms and pack-folder writes run here on the GUI thread;
-        pack conversions run on a background task and the reply is written
+        Pack conversions run on a background task and the reply is written
         when they finish, so a hidden tray window stays responsive and other
         IPC commands keep flowing meanwhile.
         """
@@ -1285,6 +1285,9 @@ class MainWindow(QMainWindow):
         self.views.auto = AutoView(self)
         self.pages.addWidget(self.views.auto.page)
 
+        self.views.customization = CustomizationView(self)
+        self.pages.addWidget(self.views.customization.page)
+
         def coming_soon_page(name: str) -> QWidget:
             page = QWidget()
             page.setObjectName(name)
@@ -1297,7 +1300,8 @@ class MainWindow(QMainWindow):
             return page
 
         self.views.shop = coming_soon_page("shopPage")
-        self.views.editor = coming_soon_page("editorPage")
+        self.views.editor = EditorView(self)
+        self.pages.addWidget(self.views.editor)
 
         self.views.settings = SettingsView(self)
         self.pages.addWidget(self.views.settings.page)
@@ -1413,6 +1417,14 @@ class MainWindow(QMainWindow):
         # Settings owns the system integration toggles; probe off-thread.
         if idx == PAGE_SETTINGS:
             self._sync_system_toggles_async()
+        # The Editor tab still shows "Coming soon"; the bridge starts the
+        # companion cseditor app when it is installed.
+        if idx == PAGE_EDITOR:
+            self.views.editor.check_and_launch()
+        # Customization reads the theme list; refresh on entry so the rules
+        # and hotkey rows always match what is installed.
+        if idx == PAGE_CUSTOMIZATION:
+            self.views.customization.refresh()
 
     # --- 2-Way System Toggle Sync & Handlers ----------------------------------
     def _refresh_desktop_launcher_button(self) -> None:
@@ -1946,7 +1958,6 @@ class MainWindow(QMainWindow):
                 1
                 for i in range(self.list.count())
                 if not self.list.item(i).isHidden()
-                and self.list.item(i).data(ROLE_KIND) != "folder"
             )
         filter_active = bool(
             hasattr(self, "search") and self.search.text().strip()
@@ -2250,6 +2261,15 @@ class MainWindow(QMainWindow):
     def _rebuild_tray_quick_menu(self) -> None:
         if not self.tray:
             return
+        ids = [t["id"] for t in agent.quick_apply_themes(self.themes)]
+        if ids == getattr(self, "_tray_menu_ids", None):
+            # Same packs: only the checked state moves with the active one.
+            for action in self.tray_quick_menu.actions():
+                if action.isCheckable() and action.data() is not None:
+                    action.setChecked(self._is_active_pack(str(action.data())))
+            self.tray.setIcon(self._build_tray_icon())
+            return
+        self._tray_menu_ids = ids
         self.tray_quick_menu.clear()
         for t in agent.quick_apply_themes(self.themes):
             # A single "&" would underline the letter behind it.
@@ -2259,7 +2279,8 @@ class MainWindow(QMainWindow):
                 self._is_active_pack(t["id"])
             )
             tid = t["id"]
-            act.triggered.connect(lambda _checked=False, theme_id=tid: self._apply_by_id(theme_id))
+            act.setData(tid)
+            act.triggered.connect(lambda _checked=False, theme_id=tid: self._apply_pack_by_id(theme_id))
             self.tray_quick_menu.addAction(act)
         self.tray.setIcon(self._build_tray_icon())
 
@@ -2599,7 +2620,6 @@ class MainWindow(QMainWindow):
         if ensure_pool_initialized(self.settings, self.themes):
             self.save_settings()
 
-        self._reconcile_pack_tree()
         self._fill_library_rows()
 
         # Selection below must not fire currentItemChanged: details (and the
@@ -2634,38 +2654,20 @@ class MainWindow(QMainWindow):
         self._update_status_indicator()
         self._prime_thumbnails_async(self.themes)
 
-    # --- Pack folders (FolderTree-backed library grouping) ------------------
-
-    def _reconcile_pack_tree(self) -> None:
-        """Reload the persisted pack tree and sync it with the scanned packs."""
-        self._pack_tree = FolderTree.from_dict(self.settings.get("pack_folders"))
-        had_stored = bool(self.settings.get("pack_folders"))
-        if self._pack_tree.reconcile([theme["id"] for theme in self.themes]) and had_stored:
-            self._save_pack_tree()
-
-    def _save_pack_tree(self) -> None:
-        self.settings["pack_folders"] = self._pack_tree.to_dict()
-        self.save_settings()
-
-    def _expand_pack_ancestors(self, node_id: str) -> None:
-        parent = self._pack_tree.parent_of(node_id) or ROOT_ID
-        while parent:
-            self._pack_tree.set_collapsed(parent, False)
-            parent = self._pack_tree.parent_of(parent) or ROOT_ID
+    # --- Library list rows (flat pack order) --------------------------------
 
     def _first_pack_row(self) -> int:
         for i in range(self.list.count()):
             item = self.list.item(i)
-            if item is not None and not item.isHidden() and item.data(ROLE_KIND) != "folder":
+            if item is not None and not item.isHidden() and item.data(ROLE_ID):
                 return i
         return -1
 
     def _fill_library_rows(self) -> None:
-        """Rebuild list rows from the pack tree without emitting signals."""
+        """Rebuild list rows from the scanned packs without emitting signals."""
         from PySide6.QtWidgets import QListWidgetItem
 
         included_set = set(self.settings.get("random_included", []))
-        by_id = {theme["id"]: theme for theme in self.themes}
         self._populating_list = True
         # Do not let list.clear()/setCurrentRow() trigger a transient empty
         # details panel and a second preview decode.  Details are synchronized
@@ -2673,42 +2675,17 @@ class MainWindow(QMainWindow):
         signals_were_blocked = self.list.blockSignals(True)
         try:
             self.list.clear()
-            for row in self._pack_tree.flatten(include_collapsed=True):
+            for theme in self.themes:
                 item = QListWidgetItem()
-                if row.kind == "folder":
-                    self._fill_library_folder_item(item, row)
-                else:
-                    theme = by_id.get(row.node_id)
-                    if theme is None:
-                        continue
-                    self._fill_library_item(item, theme, included_set, row)
+                self._fill_library_item(item, theme, included_set)
                 self.list.addItem(item)
         finally:
             self.list.blockSignals(signals_were_blocked)
             self._populating_list = False
-
-    def _fill_library_folder_item(self, item, row) -> None:
-        item.setText(row.name)
-        item.setToolTip(self.tr_key("folder_items", count=row.item_count))
-        item.setIcon(svg_icon("folder", tokens.palette().accent_fg, 18))
-        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
-        item.setCheckState(Qt.CheckState.Unchecked)
-        item.setData(ROLE_ID, "")
-        item.setData(ROLE_KIND, "folder")
-        item.setData(ROLE_FOLDER_ID, row.node_id)
-        item.setData(ROLE_DEPTH, row.depth)
-        item.setData(ROLE_COLLAPSED, bool(row.collapsed))
-        item.setData(ROLE_PARENT_FOLDER, row.parent_id)
-        item.setData(ROLE_UNDER_COLLAPSED, bool(row.under_collapsed))
-        item.setData(ROLE_COUNT, row.item_count)
-        item.setData(ROLE_USER, False)
-        item.setData(ROLE_MIXED, False)
-        item.setData(ROLE_PATH, "")
-        item.setData(ROLE_GENERATED, False)
-        item.setData(ROLE_SUBTITLE, self.tr_key("folder_items", count=row.item_count))
+        self._refresh_pack_shortcuts()
 
     def _refresh_library_rows(self, preserve_id: str | None = None) -> None:
-        """Re-row the library after a folder change, keeping the selection."""
+        """Rebuild the library after a change, keeping the selection."""
         if preserve_id is None:
             current = self.selected()
             preserve_id = current["id"] if current else ""
@@ -2730,127 +2707,24 @@ class MainWindow(QMainWindow):
                 self.list.blockSignals(blocked)
         self.list.viewport().update()
 
-    def _prompt_new_pack_folder(self, parent_id: str = ROOT_ID, with_item: str | None = None) -> str:
-        name, ok = QInputDialog.getText(
-            self, self.tr_key("folder_new"), self.tr_key("folder_name_prompt")
-        )
-        if not ok or not name.strip():
-            return ""
-        folder_id = self._pack_tree.create_folder(name, parent_id=parent_id)
-        if not folder_id:
-            return ""
-        self._expand_pack_ancestors(folder_id)
-        if with_item:
-            self._pack_tree.move_into(with_item, folder_id)
-            self._expand_pack_ancestors(with_item)
-        self._save_pack_tree()
-        self._refresh_library_rows(preserve_id=with_item or None)
-        return folder_id
-
-    def _prompt_rename_pack_folder(self, folder_id: str) -> None:
-        name, ok = QInputDialog.getText(
-            self,
-            self.tr_key("folder_rename"),
-            self.tr_key("folder_name_prompt"),
-            text=self._pack_tree.folder_name(folder_id),
-        )
-        if ok and name.strip() and self._pack_tree.rename_folder(folder_id, name):
-            self._save_pack_tree()
-            self._refresh_library_rows()
-
-    def _on_pack_folder_toggled(self, folder_id: str) -> None:
-        if self._pack_tree.toggle_collapsed(folder_id) is not None and self._pack_tree.is_folder(folder_id):
-            self._save_pack_tree()
-            self._refresh_library_rows()
-
-    def _on_pack_node_dropped(self, dragged_id: str, target_id: str, after: bool, into: bool) -> None:
-        if not dragged_id or not target_id or dragged_id == target_id:
-            return
-        if into:
-            moved = self._pack_tree.move_into(dragged_id, target_id)
-            if moved:
-                self._pack_tree.set_collapsed(target_id, False)
-        else:
-            moved = self._pack_tree.move_before(dragged_id, target_id, after=bool(after))
-        if not moved:
-            return
-        self._expand_pack_ancestors(dragged_id)
-        self._save_pack_tree()
-        self._refresh_library_rows(
-            preserve_id=dragged_id if not self._pack_tree.is_folder(dragged_id) else None
-        )
-
-    def _on_pack_folder_context(self, folder_id: str, pos) -> None:
-        row = next(
-            (r for r in self._pack_tree.flatten(include_collapsed=True)
-             if r.kind == "folder" and r.node_id == folder_id),
-            None,
-        )
-        if row is None:
-            return
-        menu = QMenu(self)
-        if row.collapsed:
-            menu.addAction(self.tr_key("folder_expand"), lambda: self._on_pack_folder_toggled(folder_id))
-        else:
-            menu.addAction(self.tr_key("folder_collapse_action"), lambda: self._on_pack_folder_toggled(folder_id))
-        menu.addAction(self.tr_key("folder_rename"), lambda: self._prompt_rename_pack_folder(folder_id))
-        menu.addAction(
-            self.tr_key("folder_new"),
-            lambda: self._prompt_new_pack_folder(parent_id=folder_id),
-        )
-        menu.addSeparator()
-        menu.addAction(
-            self.tr_key("folder_ungroup"),
-            lambda: self._ungroup_pack_folder(folder_id),
-        )
-        menu.exec(pos)
-
-    def _ungroup_pack_folder(self, folder_id: str) -> None:
-        if self._pack_tree.delete_folder(folder_id):
-            self._save_pack_tree()
-            self._refresh_library_rows()
-
     def _on_pack_context(self, theme_id: str, pos) -> None:
         theme = next((t for t in self.themes if t["id"] == theme_id), None)
         if theme is None:
             return
         menu = QMenu(self)
-        move_menu = menu.addMenu(self.tr_key("move_to_folder"))
-        parent = self._pack_tree.parent_of(theme_id)
-        if parent:
-            move_menu.addAction(
-                self.tr_key("move_to_top_level"),
-                lambda: self._move_pack_to(theme_id, ROOT_ID),
+        menu.addAction(self.tr_key("btn_apply_selected"), lambda: self._apply_pack_by_id(theme_id))
+        menu.addSeparator()
+        if self.settings.get("pack_hotkeys", {}).get(theme_id):
+            menu.addAction(
+                self.tr_key("act_clear_pack_hotkey"),
+                lambda: self._clear_pack_hotkey(theme_id),
             )
-        for row in self._pack_tree.flatten(include_collapsed=True):
-            if row.kind == "folder" and row.node_id != parent:
-                move_menu.addAction(
-                    "    " * row.depth + row.name,
-                    lambda _fid=row.node_id, tid=theme_id: self._move_pack_to(tid, _fid),
-                )
-        move_menu.addAction(
-            self.tr_key("new_folder_with_item"),
-            lambda: self._prompt_new_pack_folder(with_item=theme_id),
-        )
+        else:
+            menu.addAction(
+                self.tr_key("act_assign_pack_hotkey"),
+                lambda: self._prompt_pack_hotkey(theme_id),
+            )
         menu.exec(pos)
-
-    def _move_pack_to(self, theme_id: str, parent_id: str) -> None:
-        if self._pack_tree.move_into(theme_id, parent_id):
-            self._expand_pack_ancestors(theme_id)
-            if parent_id:
-                self._pack_tree.set_collapsed(parent_id, False)
-            self._save_pack_tree()
-            self._refresh_library_rows(preserve_id=theme_id)
-
-    # --- Preview folder/collapse persistence ---------------------------------
-
-    def _on_preview_folders_changed(self, theme_key: str, layout: dict) -> None:
-        all_layouts = self.settings.get("preview_cursor_folders")
-        if not isinstance(all_layouts, dict):
-            all_layouts = {}
-            self.settings["preview_cursor_folders"] = all_layouts
-        all_layouts[str(theme_key)] = layout
-        self.save_settings()
 
     def _on_preview_collapsed_changed(self, collapsed: bool) -> None:
         self.settings["preview_collapsed"] = bool(collapsed)
@@ -2859,7 +2733,7 @@ class MainWindow(QMainWindow):
         if library_view is not None:
             library_view.set_preview_collapsed(bool(collapsed))
 
-    def _fill_library_item(self, item, t: dict, included_set: set, row=None) -> None:
+    def _fill_library_item(self, item, t: dict, included_set: set) -> None:
         is_mixed = is_mixed_theme(t)
         is_virtual = bool(t.get("virtual"))
         missing_roles = [str(role) for role in (t.get("missing_roles") or [])]
@@ -2900,12 +2774,6 @@ class MainWindow(QMainWindow):
         )
         item.setData(ROLE_VIRTUAL, is_virtual)
         item.setData(ROLE_GENERATED, is_generated_theme(t))
-        item.setData(ROLE_KIND, "pack")
-        item.setData(ROLE_FOLDER_ID, "")
-        item.setData(ROLE_DEPTH, int(row.depth) if row is not None else 0)
-        item.setData(ROLE_COLLAPSED, False)
-        item.setData(ROLE_PARENT_FOLDER, row.parent_id if row is not None else ROOT_ID)
-        item.setData(ROLE_UNDER_COLLAPSED, bool(row.under_collapsed) if row is not None else False)
         item.setData(
             ROLE_SUBTITLE,
             self.tr_key(
@@ -2943,8 +2811,6 @@ class MainWindow(QMainWindow):
         self._populating_list = True
         for i in range(self.list.count()):
             it = self.list.item(i)
-            if it.data(ROLE_KIND) == "folder":
-                continue
             theme_id = it.data(ROLE_ID)
             if bool(it.data(ROLE_GENERATED)) or is_generated_theme_id(theme_id):
                 it.setCheckState(Qt.CheckState.Unchecked)
@@ -2953,7 +2819,9 @@ class MainWindow(QMainWindow):
                 included.append(theme_id)
         self._populating_list = False
         self.settings["random_included"] = included
-        self.save_settings()
+        # Debounced: unmarking several packs in a row must not write the
+        # settings file on every tick.  Flushed on close / hand-over.
+        self._save_settings_soon()
         self.list.viewport().update()
         self._update_status_indicator()
         if self.source_filter.currentIndex() == 3:
@@ -2965,8 +2833,6 @@ class MainWindow(QMainWindow):
         included: list[str] = []
         for i in range(self.list.count()):
             it = self.list.item(i)
-            if it.data(ROLE_KIND) == "folder":
-                continue
             checked = wanted(it)
             it.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
             if checked:
@@ -3001,12 +2867,8 @@ class MainWindow(QMainWindow):
         q = text.lower().strip()
         mode = self.source_filter.currentIndex()
         filter_active = bool(q or mode != 0)
-        matches: dict[int, bool] = {}
-        matching_ids: set[str] = set()
         for i in range(self.list.count()):
             item = self.list.item(i)
-            if item.data(ROLE_KIND) == "folder":
-                continue
             # Mixed is generated by the app, not a user-imported pack.
             is_mixed = bool(item.data(ROLE_MIXED))
             is_user = bool(item.data(ROLE_USER)) and not is_mixed
@@ -3018,35 +2880,7 @@ class MainWindow(QMainWindow):
                 or (mode == 3 and is_checked)
             )
             match_text = q in item.text().lower() or q in str(item.data(ROLE_ID) or "").lower()
-            matches[i] = bool(match_source and match_text)
-            if matches[i] and item.data(ROLE_ID):
-                matching_ids.add(str(item.data(ROLE_ID)))
-        if q:
-            # Searching a folder's name finds the packs grouped inside it.
-            for i in range(self.list.count()):
-                item = self.list.item(i)
-                if item.data(ROLE_KIND) == "folder" and q in item.text().lower():
-                    matching_ids.update(
-                        self._pack_tree.descendant_item_ids(str(item.data(ROLE_FOLDER_ID) or ""))
-                    )
-        for i in range(self.list.count()):
-            item = self.list.item(i)
-            if item.data(ROLE_KIND) == "folder":
-                folder_id = str(item.data(ROLE_FOLDER_ID) or "")
-                if filter_active:
-                    # While searching/filtering, a folder shows exactly when
-                    # a descendant pack matches (ancestors included).
-                    descendants = set(self._pack_tree.descendant_item_ids(folder_id))
-                    visible = bool(descendants & matching_ids)
-                else:
-                    visible = not bool(item.data(ROLE_UNDER_COLLAPSED))
-                item.setHidden(not visible)
-                continue
-            visible = (
-                matches.get(i, False)
-                or (q and str(item.data(ROLE_ID) or "") in matching_ids)
-            ) and (filter_active or not bool(item.data(ROLE_UNDER_COLLAPSED)))
-            item.setHidden(not visible)
+            item.setHidden(not (match_source and match_text))
         self._update_status_indicator()
 
     def selected(self) -> dict | None:
@@ -3259,16 +3093,19 @@ class MainWindow(QMainWindow):
         self._animate_page_enter(preview)
 
     def _update_list_active_labels(self) -> None:
-        self._populating_list = True
+        """Flip only the rows whose ACTIVE state actually changed.
+
+        setData on every row repaints the whole list on every apply.
+        """
+        changed = False
         for i in range(self.list.count()):
             it = self.list.item(i)
-            tid = it.data(ROLE_ID)
-            it.setData(
-                ROLE_ACTIVE,
-                self._is_active_pack(tid),
-            )
-        self._populating_list = False
-        self.list.viewport().update()
+            active = self._is_active_pack(it.data(ROLE_ID))
+            if bool(it.data(ROLE_ACTIVE)) != active:
+                it.setData(ROLE_ACTIVE, active)
+                changed = True
+        if changed:
+            self.list.viewport().update()
 
     def _set_default_mode(self, enabled: bool) -> None:
         """Pause automatic cursor changes without discarding user preferences."""
@@ -3476,9 +3313,7 @@ class MainWindow(QMainWindow):
                 return
             if self._apply_in_progress:
                 return
-            if self._desktop_preview_snapshot is not None:
-                self._restore_desktop_cursor_preview()
-            self._apply_selected_async(t, self._cursor_mappings_for(t["id"]))
+            self._apply_pack_async(t["id"])
         except Exception as exc:
             self._pulse_button(getattr(self, "apply_btn", None), "error")
             self.show_toast(
@@ -3487,9 +3322,36 @@ class MainWindow(QMainWindow):
                 timeout_ms=7000,
             )
 
-    def _apply_selected_async(self, theme: dict, mappings: dict) -> None:
-        theme_id, path, size = theme["id"], Path(theme["path"]), self.size.value()
-        mappings = dict(mappings)
+    def _apply_pack_async(
+        self,
+        theme_id: str,
+        *,
+        custom_base_id: str | None = None,
+        defer_preview: bool = False,
+        show_dialog: bool = False,
+    ) -> bool:
+        """Apply a pack off the GUI thread; returns whether a task started.
+
+        Hotkeys, the tray menu, per-app switching and the Apply button all
+        go through here so a slow backend (dconf/gsettings, first-time
+        scalable-cursor generation) never freezes the window.  Internal
+        callers that need a synchronous result keep ``_apply_by_id``.
+        """
+        if self._apply_in_progress:
+            return False
+        theme = next((t for t in self.themes if t["id"] == theme_id), None)
+        if theme is None:
+            return False
+        if (theme.get("virtual") or theme["id"] == MIXED_THEME_ID) and is_mixed_theme(theme):
+            # The placeholder has no on-disk theme to apply yet.  Materialise
+            # a real mixed pack first, just like the pack's Random button.
+            self.randomize_mixed(allow_default_exit=True)
+            return True
+        if self._desktop_preview_snapshot is not None:
+            self._restore_desktop_cursor_preview()
+        path = Path(theme["path"])
+        size = self.size.value()
+        mappings = self._cursor_mappings_for(theme_id)
         self._apply_in_progress = True
         self._set_button_busy(self.apply_btn, True)
         self.statusBar().showMessage(f"{self.tr_key('apply_busy')} {theme['name']}", 0)
@@ -3531,7 +3393,9 @@ class MainWindow(QMainWindow):
                 return
             target, ok, errors = result
             applied = self._finish_apply(
-                target, size, ok, errors, False, theme_id if mappings else "",
+                target, size, ok, errors, show_dialog,
+                custom_base_id if custom_base_id is not None else (theme_id if mappings else ""),
+                select_row=True, defer_preview=defer_preview,
             )
             if applied and not errors:
                 self.show_toast(self.tr_key("toast_applied", name=theme["name"]), kind="success")
@@ -3547,6 +3411,7 @@ class MainWindow(QMainWindow):
         task.cancelled.connect(lambda: done((theme_id, False, [])))
         task.finished.connect(release)
         task.start()
+        return True
 
     def _refresh_mixed_after_rotation(
         self,
@@ -3786,11 +3651,6 @@ class MainWindow(QMainWindow):
             self._tick_countdown()
             return
         triggers = sanitize_triggers(self.settings.get("shuffle_triggers"))
-        # Taking over from the tray agent is not the start of a session.
-        if "startup" in triggers and resumed is None:
-            delay_ms = max(0, int(self.settings.get("startup_delay_seconds", 1) or 0)) * 1000
-            self._startup_work_due = time.monotonic() + delay_ms / 1000 + 1
-            QTimer.singleShot(delay_ms, lambda: self.randomize(trigger="startup"))
         if resumed is not None:
             # The agent has seen to this minute's scheduled change.
             from datetime import datetime
@@ -3852,6 +3712,300 @@ class MainWindow(QMainWindow):
         self.hotkey.set_shortcut(hotkey)
         self.shortcut.setKey(QKeySequence(hotkey))
         self.random_btn.setText(f"{self.tr_key('btn_random_now')} ({hotkey})")
+
+    # --- Per-pack hotkeys ----------------------------------------------------
+    def _refresh_pack_shortcuts(self) -> None:
+        """Rebuild the in-app QShortcuts for every pack with a hotkey.
+
+        On GNOME the same bindings are also registered as system
+        keybindings (``--apply <id>``) so they work with the window
+        hidden; the QShortcut is the guaranteed path everywhere.
+        """
+        for sc in getattr(self, "_pack_shortcuts", {}).values():
+            sc.setEnabled(False)
+            sc.deleteLater()
+        self._pack_shortcuts = {}
+        hotkeys = self.settings.get("pack_hotkeys")
+        if not isinstance(hotkeys, dict) or not hotkeys:
+            return
+        known = {t["id"] for t in self.themes}
+        for theme_id, accel in hotkeys.items():
+            if theme_id not in known or not isinstance(accel, str) or not accel.strip():
+                continue
+            sc = QShortcut(QKeySequence(accel), self)
+            sc.setContext(Qt.ShortcutContext.WindowShortcut)
+            sc.activated.connect(lambda tid=theme_id: self._apply_pack_by_id(tid))
+            self._pack_shortcuts[theme_id] = sc
+
+    def _apply_pack_by_id(self, theme_id: str) -> bool:
+        """Apply one pack by id, whatever the selection is (off-thread)."""
+        return self._apply_pack_async(theme_id)
+
+    def _register_pack_shortcut(self, theme_id: str, accel: str) -> None:
+        """Best-effort system keybinding for a pack hotkey (GNOME only)."""
+        try:
+            from ..platforms.factory import get_backend
+
+            backend = get_backend()
+            if backend.supports_global_shortcut():
+                theme = next((t for t in self.themes if t["id"] == theme_id), None)
+                backend.set_pack_shortcut(theme_id, accel, name=theme["name"] if theme else theme_id)
+        except Exception:
+            pass  # the in-app QShortcut still works
+
+    def _prompt_pack_hotkey(self, theme_id: str) -> None:
+        from PySide6.QtWidgets import QDialog, QDialogButtonBox, QVBoxLayout
+        from .components.widgets import HotkeyEdit
+
+        theme = next((t for t in self.themes if t["id"] == theme_id), None)
+        if theme is None:
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle(self.tr_key("pack_hotkey_dialog_title", name=theme["name"]))
+        layout = QVBoxLayout(dialog)
+        hint = QLabel(self.tr_key("pack_hotkey_dialog_hint"))
+        hint.setWordWrap(True)
+        hint.setObjectName("mutedText")
+        layout.addWidget(hint)
+        edit = HotkeyEdit(self.settings.get("pack_hotkeys", {}).get(theme_id, ""))
+        edit.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        edit.rejected.connect(
+            lambda accel: self.show_toast(
+                self.tr_key("pack_hotkey_types_text", accel=accel), kind="error", timeout_ms=3500
+            )
+        )
+        layout.addWidget(edit)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        accel = edit.shortcut()
+        if not accel:
+            return
+        hotkeys = dict(self.settings.get("pack_hotkeys") or {})
+        owner = pack_hotkey_conflict(
+            hotkeys, theme_id, accel, self.settings.get("hotkey", "Ctrl+Alt+R")
+        )
+        if owner:
+            owner_name = (
+                self.tr_key("lbl_app_hotkey")
+                if owner == "global"
+                else next((t["name"] for t in self.themes if t["id"] == owner), owner)
+            )
+            self.show_toast(
+                self.tr_key("pack_hotkey_conflict", accel=accel, owner=owner_name),
+                kind="error",
+                timeout_ms=3500,
+            )
+            return
+        hotkeys[theme_id] = accel
+        self.settings["pack_hotkeys"] = hotkeys
+        self.save_settings()
+        self._refresh_pack_shortcuts()
+        self._refresh_pack_hotkey_rows()
+        self._register_pack_shortcut(theme_id, accel)
+        self.show_toast(
+            self.tr_key("pack_hotkey_assigned", accel=accel, name=theme["name"]),
+            kind="success",
+            timeout_ms=3000,
+        )
+
+    def _clear_pack_hotkey(self, theme_id: str) -> None:
+        hotkeys = dict(self.settings.get("pack_hotkeys") or {})
+        hotkeys.pop(theme_id, None)
+        self.settings["pack_hotkeys"] = hotkeys
+        self.save_settings()
+        self._refresh_pack_shortcuts()
+        self._refresh_pack_hotkey_rows()
+        try:
+            from ..platforms.factory import get_backend
+
+            get_backend().remove_pack_shortcut(theme_id)
+        except Exception:
+            pass
+        theme = next((t for t in self.themes if t["id"] == theme_id), None)
+        self.show_toast(
+            self.tr_key("pack_hotkey_cleared", name=theme["name"] if theme else theme_id),
+            kind="success",
+            timeout_ms=2500,
+        )
+
+    # --- Per-application cursor switching ------------------------------------
+    def _foreground_app_id(self) -> str | None:
+        try:
+            from ..platforms.factory import get_backend
+
+            return get_backend().foreground_app_id()
+        except Exception:
+            return None
+
+    def _poll_foreground_app(self) -> None:
+        app_id = self._foreground_app_id()
+        if not app_id:
+            return
+        previous = getattr(self, "_last_foreground_app", None)
+        self._last_foreground_app = app_id
+        if previous == app_id or getattr(self, "_apply_in_progress", False):
+            return
+        mappings = sanitize_app_cursor_mappings(self.settings.get("app_cursor_mappings"))
+        if not mappings:
+            return
+        wanted = should_switch_app_cursor(
+            previous_app=previous,
+            current_app=app_id,
+            mappings=mappings,
+            available_theme_ids={t["id"] for t in self.themes},
+            current_theme_id=self.current_id or "",
+            default_mode=bool(getattr(self, "_default_mode", False)),
+        )
+        if wanted:
+            self._apply_pack_by_id(wanted)
+            theme = next((t for t in self.themes if t["id"] == wanted), None)
+            if theme:
+                self.show_toast(
+                    self.tr_key("app_cursor_applied", app=app_id, pack=theme["name"]),
+                    kind="success",
+                    timeout_ms=2500,
+                )
+
+    def _rebuild_app_cursor_controls(self) -> None:
+        if not hasattr(self, "app_cursor_pack_combo"):
+            return
+        combo = self.app_cursor_pack_combo
+        combo.blockSignals(True)
+        try:
+            combo.clear()
+            for theme in self.themes:
+                combo.addItem(theme["name"], theme["id"])
+            if not hasattr(self, "app_cursor_list"):
+                return
+            lst = self.app_cursor_list
+            lst.clear()
+            names = {t["id"]: t["name"] for t in self.themes}
+            for app_id, theme_id in sorted(self.settings.get("app_cursor_mappings", {}).items()):
+                lst.addItem(
+                    self.tr_key(
+                        "app_cursor_rule",
+                        app=app_id,
+                        pack=names.get(theme_id, theme_id),
+                    )
+                )
+                lst.item(lst.count() - 1).setData(Qt.ItemDataRole.UserRole, app_id)
+        finally:
+            combo.blockSignals(False)
+        if hasattr(self, "app_cursor_count_lbl"):
+            self.app_cursor_count_lbl.setText(
+                self.tr_key("app_cursor_rules_count", count=lst.count())
+            )
+        if hasattr(self, "app_cursor_empty_lbl"):
+            self.app_cursor_empty_lbl.setVisible(lst.count() == 0)
+        if hasattr(self, "app_cursor_detect_note"):
+            self.app_cursor_detect_note.setVisible(self._foreground_app_id() is None)
+        self._refresh_pack_hotkey_rows()
+
+    def _refresh_pack_hotkey_rows(self) -> None:
+        """Rebuild the Customization tab's per-pack hotkey rows."""
+        if not hasattr(self, "pack_hotkey_rows_layout"):
+            return
+        from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
+
+        layout = self.pack_hotkey_rows_layout
+        while layout.count():
+            item = layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        query = (
+            self.pack_hotkey_search.text().strip().lower()
+            if hasattr(self, "pack_hotkey_search")
+            else ""
+        )
+        try:
+            from ..platforms.factory import get_backend
+
+            global_accel = (
+                self.settings.get("gnome_shortcut", "<Primary><Alt>r")
+                if get_backend().supports_global_shortcut()
+                else self.settings.get("hotkey", "Ctrl+Alt+R")
+            )
+        except Exception:
+            global_accel = self.settings.get("hotkey", "Ctrl+Alt+R")
+        global_row = QHBoxLayout()
+        global_row.setSpacing(10)
+        global_lbl = QLabel(self.tr_key("lbl_app_hotkey"))
+        global_row.addWidget(global_lbl, 1)
+        global_pill = QLabel(global_accel)
+        global_pill.setObjectName("infoPill")
+        global_row.addWidget(global_pill)
+        holder = QWidget()
+        holder.setLayout(global_row)
+        layout.addWidget(holder)
+
+        hotkeys = self.settings.get("pack_hotkeys") or {}
+        shown = 0
+        for theme in self.themes:
+            name = theme.get("name") or theme["id"]
+            if query and query not in name.lower() and query not in str(theme.get("id", "")).lower():
+                continue
+            shown += 1
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            row.addWidget(QLabel(name), 1)
+            accel = hotkeys.get(theme["id"])
+            pill = QLabel(accel if accel else self.tr_key("lbl_no_hotkey"))
+            pill.setObjectName("infoPill" if accel else "mutedText")
+            row.addWidget(pill)
+            assign = QPushButton(self.tr_key("btn_assign_hotkey"))
+            assign.setProperty("btnSize", "xs")
+            assign.clicked.connect(
+                lambda _checked, tid=theme["id"]: self._prompt_pack_hotkey(tid)
+            )
+            row.addWidget(assign)
+            clear = QPushButton(self.tr_key("btn_clear_hotkey"))
+            clear.setProperty("btnSize", "xs")
+            clear.setEnabled(bool(accel))
+            clear.clicked.connect(
+                lambda _checked, tid=theme["id"]: self._clear_pack_hotkey(tid)
+            )
+            row.addWidget(clear)
+            holder = QWidget()
+            holder.setLayout(row)
+            layout.addWidget(holder)
+        if shown == 0 and query:
+            empty = QLabel(self.tr_key("lbl_no_packs_match"))
+            empty.setObjectName("mutedText")
+            layout.addWidget(empty)
+
+    def _on_app_cursor_detect(self) -> None:
+        app_id = self._foreground_app_id()
+        if not app_id:
+            self.show_toast(self.tr_key("app_cursor_no_app"), kind="error", timeout_ms=3000)
+            return
+        self.app_cursor_app_edit.setText(app_id)
+
+    def _on_app_cursor_add(self) -> None:
+        app_id = normalize_app_id(self.app_cursor_app_edit.text())
+        theme_id = self.app_cursor_pack_combo.currentData()
+        if not app_id or not theme_id:
+            return
+        mappings = sanitize_app_cursor_mappings(self.settings.get("app_cursor_mappings"))
+        mappings[app_id] = str(theme_id)
+        self.settings["app_cursor_mappings"] = mappings
+        self.save_settings()
+        self._rebuild_app_cursor_controls()
+
+    def _on_app_cursor_remove(self) -> None:
+        item = self.app_cursor_list.currentItem()
+        if item is None:
+            return
+        app_id = item.data(Qt.ItemDataRole.UserRole)
+        mappings = dict(self.settings.get("app_cursor_mappings") or {})
+        mappings.pop(str(app_id), None)
+        self.settings["app_cursor_mappings"] = mappings
+        self.save_settings()
+        self._rebuild_app_cursor_controls()
 
     def _on_language_selected(self) -> None:
         language = self.lang_combo.currentData()
@@ -4239,13 +4393,13 @@ class MainWindow(QMainWindow):
         mappings = self.settings.get("cursor_mappings")
         if isinstance(mappings, dict):
             mappings.pop(theme_id, None)
-        # Folder organization: the pack leaves its folder (the next populate
-        # reconciles the tree), and its per-theme cursor layout goes with it.
-        self._pack_tree.reconcile([t["id"] for t in self.themes if t["id"] != theme_id])
-        self.settings["pack_folders"] = self._pack_tree.to_dict()
-        preview_folders = self.settings.get("preview_cursor_folders")
-        if isinstance(preview_folders, dict):
-            preview_folders.pop(theme_id, None)
+        hotkeys = self.settings.get("pack_hotkeys")
+        if isinstance(hotkeys, dict):
+            hotkeys.pop(theme_id, None)
+        mappings = self.settings.get("app_cursor_mappings")
+        if isinstance(mappings, dict):
+            for app_id in [k for k, v in mappings.items() if v == theme_id]:
+                mappings.pop(app_id, None)
         if self.settings.get("custom_cursor_base_id") == theme_id:
             self.settings["custom_cursor_base_id"] = ""
         for key in ("pinned_roles", "per_role_last_assignments"):
@@ -4370,6 +4524,7 @@ class MainWindow(QMainWindow):
 
     def _show_automation_settings(self) -> None:
         """Bring the controls of the Automation tab in line with the settings."""
+        self._rebuild_app_cursor_controls()
         # First, so that the handlers of the other controls see the right triggers.
         active_triggers = set(sanitize_triggers(self.settings.get("shuffle_triggers")))
         for tid, chk in self.trigger_checks.items():
@@ -4377,10 +4532,9 @@ class MainWindow(QMainWindow):
             chk.setChecked(tid in active_triggers)
             chk.blockSignals(False)
         for spin, key in (
-            (self.interval, "interval_minutes"),
+            (self.interval, "interval_seconds"),
             (self.clicks_per_shuffle, "clicks_per_shuffle"),
             (self.idle_minutes_spin, "idle_minutes"),
-            (self.startup_delay_spin, "startup_delay_seconds"),
             (self.per_role_percent_spin, "per_role_random_percent"),
             (self.auto_cooldown_spin, "auto_cooldown_seconds"),
         ):
@@ -4502,7 +4656,7 @@ class MainWindow(QMainWindow):
             self._apply_restored_settings_to_ui()
             self._on_triggers_changed()
             self._sync_system_toggles()
-            # Not restore_schedule(): the "startup" trigger is for launching the app.
+            # Not restore_schedule(): taking over from the agent is not a fresh launch.
             self._arm_timer()
             self._tick_countdown()
             self.refresh(blocking=True)
@@ -4811,7 +4965,8 @@ class _ViewsNamespace:
     header: HeaderView
     library: LibraryView
     auto: AutoView
-    editor: QWidget
+    customization: CustomizationView
+    editor: EditorView
     about: AboutView
     statusbar: StatusBarView
     toast: ToastOverlay

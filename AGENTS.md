@@ -10,8 +10,9 @@ The project targets Python 3.10 or later and is licensed under GPL-3.0-only.
 
 ```text
 main.py                  source entry point (stays at the root)
-agent/                   Rust tray agent: tray icon and schedule while the window is
-                         closed; Linux over D-Bus, Windows over Win32, no crates
+agent/                   Rust tray agent: tray icon, schedule, per-app cursor rules
+                         and global hotkeys while the window is closed; Linux over
+                         D-Bus, Windows over Win32, no crates
 cursor_shuffle/
   app.py                 CLI and GUI bootstrap (headless flags, IPC probes)
   core/                  randomizer (Shuffle Bag, triggers, pins, settings), i18n,
@@ -76,6 +77,19 @@ site/                    GitHub Pages website; `python site/build.py` writes sit
   language is chosen (`core/i18n.py`) and which Xcursor image is shown
   (`decode_xcursor`). After changing `_TRAY_ICON_SVG`, run
   `python scripts/render_agent_icon.py`.
+- The background tasks are likewise mirrored in the agent: per-app cursor
+  rules (`core/app_cursor.py` vs `agent/src/app_cursor.rs`, polled from the
+  focused-app report in `platforms/linux.py`/`windows.py` vs
+  `agent/src/linux/foreground.rs`/`windows.rs`) and global hotkeys
+  (`hotkey`/`pack_hotkeys` in `ui/main_window.py` vs `agent/src/hotkeys.rs`).
+  On Linux the hotkeys stay OS-level GNOME keybindings running the app's CLI
+  (`--random`/`--apply <id>`), so the agent registers nothing there; on
+  Windows it registers them with `RegisterHotKey` from the tray thread.
+  The agent decides whether a pack still exists from `installed_themes.json`
+  (ids only, written by `core/agent.py:write_tray_themes` next to
+  `tray_themes.json`), falling back to the Quick Apply list when absent.
+  Per-app rules stay dormant on Wayland desktops without a focused-window
+  API (only Hyprland and X11 report one).
 - Website copy: `site/content.py`, in both languages; layout: `site/template.html`
   and `site/assets/`. Use only the cursor art rendered by `site/tools/cursors3d/`
   (`models.py`, `render.mjs`, then `export.py`), never third-party packs. `.github/workflows/pages.yml` deploys it from `main`.
@@ -108,18 +122,17 @@ The interface is a package so screens stay independently readable:
   `ui/__init__.py`.
 - `state.py` — immutable `UiState` snapshot plus the pure text builders.
 - `workers.py` — `_BackgroundTask` and the bounded decode pools.
-- `components/library_list.py` — theme list widget and its item delegate, with
-  FolderTree folder rows (non-selectable headings, depth indent) and internal
-  pack drag & drop; external file drops still import.
-- `components/preview.py` — `CheckerboardCanvas` and `CursorPreviewWidget`.
+- `components/library_list.py` — theme list widget and its item delegate;
+  external file drops still import.
+ - `components/preview.py` — `CheckerboardCanvas` and `CursorPreviewWidget`.
   Preview tiles are aliased-file groups (`group_cursor_files` in
-  `cursors/xcursor.py`: one tile per role/resolved file), can be dragged into
-  per-theme FolderTree folders, and the panel collapses to a main-cursor strip
-  (`collapsedChanged`; the library sidebar widens while collapsed).
+  `cursors/xcursor.py`: one tile per role/resolved file), and the panel
+  collapses to a main-cursor strip (`collapsedChanged`; the library sidebar
+  widens while collapsed).
 - `components/dialogs.py` — modal/non-modal dialogs (BLZ guide, missing
   import).
 - `views/` — one module per screen (`header`, `sidebar`, `toast`, `library`,
-  `auto`, `settings`, `about`, `statusbar`); each exposes a `build(window, …)` helper and keeps
+  `auto`, `customization`, `settings`, `about`, `statusbar`); each exposes a `build(window, …)` helper and keeps
   the window-attribute names the tests expect.
 - `main_window.py` — `MainWindow`: state, signals, shuffling and the glue
   between views.
@@ -192,7 +205,11 @@ When modifying platform integration, cursor parsing, archive handling, backup/re
 
 Both build scripts also build the tray agent with `cargo` (Rust 1.82+). After
 changing it, run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`
-and `cargo test` in `agent/`.
+and `cargo test` in `agent/`. The agent has no crates; on Linux it links only
+`libc` and `libX11` (foreground detection), on Windows only the Win32 system
+libraries. Its pure logic (`scheduler.rs`, `settings.rs`, `app_cursor.rs`,
+`hotkeys.rs`, `json.rs`) is unit-tested there; platform FFI is only
+exercised on a real desktop.
 
 Linux AppImage:
 

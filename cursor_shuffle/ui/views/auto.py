@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -52,7 +53,7 @@ class AutoView:
         outer = QWidget()
         outer.setObjectName("autoPageRoot")
         outer_hbox = QHBoxLayout(outer)
-        outer_hbox.setContentsMargins(28, 22, 28, 28)
+        outer_hbox.setContentsMargins(20, 16, 20, 20)
         outer_hbox.addStretch(1)
 
         col_widget = QWidget()
@@ -61,7 +62,7 @@ class AutoView:
         col_widget.setMinimumWidth(480)
         col_vbox = QVBoxLayout(col_widget)
         col_vbox.setContentsMargins(0, 0, 0, 0)
-        col_vbox.setSpacing(14)
+        col_vbox.setSpacing(12)
 
         outer_hbox.addWidget(col_widget, 10)
         outer_hbox.addStretch(1)
@@ -84,9 +85,9 @@ class AutoView:
 
         card = make_card()
         form = QFormLayout(card)
-        form.setContentsMargins(16, 14, 16, 14)
-        form.setHorizontalSpacing(14)
-        form.setVerticalSpacing(10)
+        form.setContentsMargins(12, 12, 12, 12)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(8)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
 
@@ -113,7 +114,7 @@ class AutoView:
 
         interval_row = QHBoxLayout()
         interval_row.setSpacing(10)
-        window.interval = self._number_box("interval_minutes", 1, 1440)
+        window.interval = self._number_box("interval_seconds", 30, 86400)
         window.interval.valueChanged.connect(lambda _v: window._on_interval_changed())
         window.countdown_lbl = QLabel(window.tr_key("status_off"))
         window.countdown_lbl.setObjectName("infoPill")
@@ -152,12 +153,6 @@ class AutoView:
         idle_row.addWidget(window.idle_minutes_spin)
         idle_row.addStretch()
 
-        startup_delay_row = QHBoxLayout()
-        startup_delay_row.setSpacing(10)
-        window.startup_delay_spin = self._number_box("startup_delay_seconds", 0, 60)
-        startup_delay_row.addWidget(window.startup_delay_spin)
-        startup_delay_row.addStretch()
-
         per_role_row = QHBoxLayout()
         per_role_row.setSpacing(10)
         window.per_role_percent_spin = self._number_box("per_role_random_percent", 10, 100)
@@ -188,8 +183,6 @@ class AutoView:
         if not clicks_supported:
             window.clicks_unsupported_lbl.setWordWrap(True)
             form.addRow(window.clicks_unsupported_lbl)
-        form.addRow(_trig_row("startup", "trig_startup"))
-        window._add_translated_form_row(form, "lbl_startup_delay", startup_delay_row)
         form.addRow(_trig_row("schedule", "trig_schedule"))
         window._add_translated_form_row(form, "lbl_schedule_times", schedule_row)
         form.addRow(_trig_row("per_role", "trig_per_role"))

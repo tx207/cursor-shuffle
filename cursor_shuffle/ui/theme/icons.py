@@ -42,6 +42,11 @@ _ICONS: dict[str, str] = {
         '<path d="M16 3.5a2.12 2.12 0 0 1 3 3L10 15.5 6.5 16l.5-3.5z"/>'
         '<path d="m15 5 3 3"/>'
     ),
+    "sliders": (
+        '<path d="M21 4h-7"/><path d="M10 4H3"/><circle cx="12" cy="4" r="2"/>'
+        '<path d="M21 12h-9"/><path d="M8 12H3"/><circle cx="10" cy="12" r="2"/>'
+        '<path d="M21 20h-5"/><path d="M12 20H3"/><circle cx="14" cy="20" r="2"/>'
+    ),
     "settings": (
         '<path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h4m4 0h10"/>'
         '<circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/>'

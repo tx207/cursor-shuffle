@@ -269,8 +269,25 @@ def quick_apply_themes(themes: list[dict]) -> list[dict]:
     return ([theme for theme in source if theme["user"]] or source[:12])[:15]
 
 
+def _write_json_atomic(path, data) -> bool:
+    """Write `data` as JSON to `path` through a temp file, as always."""
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
+        ) as handle:
+            json.dump(data, handle, ensure_ascii=False)
+        os.replace(handle.name, path)
+        return True
+    except OSError:
+        return False
+
+
 def write_tray_themes(themes: list[dict]) -> None:
-    """Save the Quick Apply list where the agent reads it."""
+    """Save the Quick Apply list where the agent reads it.
+
+    Also writes every scanned pack's id, so the agent can tell a pack a
+    hotkey or per-app rule points at is still installed.
+    """
     from ..cursors.cursor_customization import custom_theme_id
 
     entries = []
@@ -285,12 +302,17 @@ def write_tray_themes(themes: list[dict]) -> None:
             # In use instead of the pack when the user has changed cursors in it.
             "copy": custom_theme_id(theme["id"]),
         })
-    path = get_config_dir() / "tray_themes.json"
-    try:
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
-        ) as handle:
-            json.dump(entries, handle, ensure_ascii=False)
-        os.replace(handle.name, path)
-    except OSError:
+    if not _write_json_atomic(get_config_dir() / "tray_themes.json", entries):
         _LOG.warning("Could not save the tray's Quick Apply list", exc_info=True)
+
+    installed = []
+    for theme in themes:
+        theme_id = theme.get("id")
+        if isinstance(theme_id, str) and theme_id:
+            try:
+                theme_id.encode("utf-8")
+            except UnicodeEncodeError:
+                continue
+            installed.append(theme_id)
+    if installed and not _write_json_atomic(get_config_dir() / "installed_themes.json", installed):
+        _LOG.warning("Could not save the installed pack list", exc_info=True)

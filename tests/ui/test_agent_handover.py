@@ -99,21 +99,19 @@ class HandOverTests(unittest.TestCase):
             window._hand_over_to_agent()  # an old agent is still busy
         self.start.assert_not_called()
 
-    def test_a_pending_startup_shuffle_keeps_the_window(self) -> None:
-        with patch.object(MainWindow, "randomize"):
-            window = self.window(shuffle_triggers=["startup"], startup_delay_seconds=0)
+    def test_restore_schedule_never_schedules_a_startup_shuffle(self) -> None:
+        # The "after app start" trigger was removed: restore_schedule only
+        # arms the timer/schedule, so the window can hand over right away.
+        with patch.object(MainWindow, "randomize") as randomize:
+            window = self.window(shuffle_triggers=["timer", "startup"])
             window.restore_schedule()
+            randomize.assert_not_called()
             window._hand_over_to_agent()
-            self.start.assert_not_called()
-            self.assertTrue(window._hand_over_timer.isActive())
-            self.app.processEvents()  # the shuffle runs
-        window._startup_work_due = 0.0  # its margin has passed
-        window._hand_over_to_agent()
-        self.start.assert_called_once()
+            self.start.assert_called_once()
 
     def test_taking_over_continues_the_countdown_and_the_click_count(self) -> None:
         due = int(time.time()) + 100
-        changes = {"shuffle_triggers": ["timer", "clicks", "startup"], "startup_delay_seconds": 0}
+        changes = {"shuffle_triggers": ["timer", "clicks"]}
         # Earlier tests may leave timers behind, so look at which window calls.
         with patch.object(MainWindow, "randomize", autospec=True) as randomize:
             fresh = self.window(**changes)

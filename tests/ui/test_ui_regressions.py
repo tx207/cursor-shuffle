@@ -1129,7 +1129,7 @@ class UiRegressionTests(unittest.TestCase):
                                   window.pool_mode_combo, *window.pin_combos.values()):
                         self.assertIsInstance(combo, SettingsComboBox)
                     for spin in (window.interval, window.clicks_per_shuffle,
-                                 window.idle_minutes_spin, window.startup_delay_spin,
+                                 window.idle_minutes_spin,
                                  window.per_role_percent_spin, window.auto_cooldown_spin):
                         self.assertIsInstance(spin, SettingsSpinBox)
 
@@ -1579,64 +1579,6 @@ class UiRegressionTests(unittest.TestCase):
                 preview.close()
                 preview.deleteLater()
 
-    def test_preview_cursor_folders_group_collapse_and_drop(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            theme = Path(tmp) / "Demo"
-            (theme / "cursors").mkdir(parents=True)
-            (theme / "index.theme").write_text("[Icon Theme]\nName=Demo\n", encoding="utf-8")
-            for name in ("default", "hand2", "text", "wait"):
-                (theme / "cursors" / name).write_bytes(b"not a real cursor")
-
-            preview = CursorPreviewWidget(Translator("en"), inherit_enabled=False)
-            layouts: list[tuple[str, dict]] = []
-            preview.foldersChanged.connect(lambda key, data: layouts.append((key, data)))
-            try:
-                preview.load_theme(theme, preferred_size=16, blocking=True)
-                folder_id = preview.create_cursor_folder("Grouped")
-                self.assertTrue(folder_id)
-                self.assertTrue(preview.move_cursor("hand2", folder_id))
-                self.assertEqual(preview._folder_tree.parent_of("hand2"), folder_id)
-                self.assertIn(folder_id, preview._folder_headers)
-                self.assertFalse(preview._folder_headers[folder_id].isHidden())
-                # 4 tiles + 1 folder heading in the grid.
-                self.assertEqual(preview._preview_grid.count(), 5)
-                self.assertEqual(layouts[-1][0], "Demo")
-                self.assertEqual(layouts[-1][1], preview.folder_layout())
-
-                # Collapsing hides the grouped tile but keeps its heading.
-                preview.toggle_cursor_folder(folder_id)
-                hand_tile = preview._tile_widgets[preview._tile_cursor_names.index("hand2")]
-                self.assertTrue(hand_tile.isHidden())
-                self.assertEqual(preview._preview_grid.count(), 4)
-                preview.toggle_cursor_folder(folder_id)
-
-                # Dropping a tile payload onto the heading moves it inside.
-                from PySide6.QtCore import QPointF
-
-                class _Drop:
-                    def __init__(self, mime):
-                        self._mime = mime
-
-                    def mimeData(self):
-                        return self._mime
-
-                    def position(self):
-                        return QPointF(5, 5)
-
-                header = preview._folder_headers[folder_id]
-                mime = preview._drag_payload("cursor", "wait")
-                self.assertEqual(preview._parse_drag_mime(mime), ("cursor", "wait"))
-                self.assertTrue(preview._preview_drop(header, _Drop(mime)))
-                self.assertEqual(preview._folder_tree.parent_of("wait"), folder_id)
-
-                # Ungrouping promotes children back to the top level.
-                self.assertTrue(preview.ungroup_cursor_folder(folder_id))
-                self.assertEqual(preview._folder_tree.parent_of("hand2"), "")
-                self.assertNotIn(folder_id, preview._folder_headers)
-            finally:
-                preview.close()
-                preview.deleteLater()
-
     def test_preview_tiles_refit_when_window_narrows(self) -> None:
         """Tiles re-space to the preview width; none is cut off at the edge."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -1707,119 +1649,6 @@ class UiRegressionTests(unittest.TestCase):
         finally:
             window.close()
             window.deleteLater()
-
-    def test_pack_folders_group_collapse_filter_and_persist(self) -> None:
-        from cursor_shuffle.ui.components.library_list import (
-            ROLE_FOLDER_ID,
-            ROLE_KIND,
-        )
-
-        with tempfile.TemporaryDirectory() as tmp:
-            records = []
-            for pack_id in ("PackA", "PackB", "PackC"):
-                pack_path = Path(tmp) / pack_id
-                pack_path.mkdir()
-                records.append({
-                    "id": pack_id,
-                    "name": pack_id,
-                    "comment": "",
-                    "user": True,
-                    "count": 1,
-                    "path": str(pack_path),
-                    "inherits": "",
-                    "missing": False,
-                    "missing_roles": [],
-                })
-            settings = {
-                "random_included_initialized": True,
-                "random_included": [pack["id"] for pack in records],
-                "language": "en",
-                "hotkey": "",
-                "blz_guide_seen": True,
-                "shuffle_triggers": [],
-            }
-            with (
-                patch("cursor_shuffle.ui.load_settings_file", return_value=dict(settings)),
-                patch("cursor_shuffle.ui.save_settings_file"),
-                patch.object(MainWindow, "refresh", lambda self, *args, **kwargs: None),
-            ):
-                window = MainWindow(start_hidden=True)
-            try:
-                with patch.object(window.preview, "load_theme"):
-                    window._populate_themes([dict(r) for r in records])
-
-                def row_kinds():
-                    return [
-                        (
-                            window.list.item(i).data(ROLE_KIND),
-                            window.list.item(i).data(Qt.ItemDataRole.UserRole)
-                            or window.list.item(i).data(ROLE_FOLDER_ID),
-                        )
-                        for i in range(window.list.count())
-                    ]
-
-                self.assertEqual(
-                    row_kinds(),
-                    [
-                        ("pack", "CursorShuffleMixed"),
-                        ("pack", "PackA"),
-                        ("pack", "PackB"),
-                        ("pack", "PackC"),
-                    ],
-                )
-
-                folder_id = window._pack_tree.create_folder("Favorites")
-                window._on_pack_node_dropped("PackB", folder_id, False, True)
-                self.assertEqual(window._pack_tree.parent_of("PackB"), folder_id)
-                # The grouping persists into settings immediately.
-                self.assertEqual(
-                    window.settings["pack_folders"], window._pack_tree.to_dict()
-                )
-                self.assertEqual(
-                    row_kinds(),
-                    [
-                        ("pack", "CursorShuffleMixed"),
-                        ("pack", "PackA"),
-                        ("pack", "PackC"),
-                        ("folder", folder_id),
-                        ("pack", "PackB"),
-                    ],
-                )
-
-                # Collapsing hides the grouped pack but not its heading.
-                window._on_pack_folder_toggled(folder_id)
-                by_id = {
-                    window.list.item(i).data(Qt.ItemDataRole.UserRole)
-                    or window.list.item(i).data(ROLE_FOLDER_ID): window.list.item(i)
-                    for i in range(window.list.count())
-                }
-                self.assertFalse(by_id["PackA"].isHidden())
-                self.assertFalse(by_id[folder_id].isHidden())
-                self.assertTrue(by_id["PackB"].isHidden())
-
-                # Searching resurrects matches inside collapsed folders
-                # (with their ancestor headings) and hides the rest.
-                window.filter_themes("PackB")
-                self.assertTrue(by_id["PackB"].isHidden() is False)
-                self.assertFalse(by_id[folder_id].isHidden())
-                self.assertTrue(by_id["PackA"].isHidden())
-                window.filter_themes("")
-
-                # Pool bulk actions must never absorb a folder row.
-                window._select_all_user_in_pool()
-                self.assertEqual(
-                    sorted(window.settings["random_included"]),
-                    ["PackA", "PackB", "PackC"],
-                )
-
-                # Ungrouping promotes the pack back to the top level.
-                window._ungroup_pack_folder(folder_id)
-                self.assertEqual(window._pack_tree.parent_of("PackB"), "")
-                self.assertNotIn("folder", [kind for kind, _id in row_kinds()])
-            finally:
-                window._quitting = True
-                window.close()
-                window.deleteLater()
 
     def test_engine_ipc_serves_hidden_window(self) -> None:
         """Another app can drive the engines over IPC while the window is

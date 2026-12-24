@@ -193,16 +193,17 @@ class MixedPackTests(unittest.TestCase):
 
 
 class SetModeTests(unittest.TestCase):
-    def test_set_mode_can_turn_startup_off_for_good(self) -> None:
+    def test_set_triggers_filters_the_removed_startup_trigger(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(randomizer, "CONFIG_DIR", Path(tmp)), \
                 patch.object(randomizer, "WIN_CONFIG_DIR", Path(tmp)), \
                 patch("cursor_shuffle.app.send_ipc_command", return_value=(False, "")):
             with redirect_stdout(StringIO()):
-                self.assertEqual(run_headless_cli(["--set-triggers", "timer,startup"]), 0)
-                self.assertEqual(run_headless_cli(["--set-mode", "theme_bag"]), 0)
-            # What the next launch sees, after migration has run again.
-            self.assertEqual(randomizer.load_settings_file()["shuffle_triggers"], ["timer"])
+                # "startup" no longer exists, so the CLI rejects the list.
+                self.assertEqual(run_headless_cli(["--set-triggers", "timer,startup"]), 2)
+            self.assertEqual(
+                randomizer.load_settings_file()["shuffle_triggers"], ["timer", "per_role"]
+            )
 
 
 class TrayAgentTests(unittest.TestCase):

@@ -287,15 +287,25 @@ class LinuxBackend(PlatformBackend):
         # 1. GNOME / Cinnamon / MATE via gsettings
         if any(de in env for de in ("gnome", "cinnamon", "mate")) or shutil.which("gsettings"):
             if "gnome" in env:
-                theme = next(
-                    (item for item in scan_themes(theme_id=theme_id) if item["id"] == theme_id),
-                    None,
-                )
-                if theme:
+                # Re-applying the same pack must not re-scan every theme
+                # directory; a cached path is used only while it still
+                # points at a directory named after the theme.
+                cached = getattr(self, "_theme_path_cache", {}).get(theme_id)
+                if cached is None or not (Path(cached).is_dir() and Path(cached).name == theme_id):
+                    found = next(
+                        (item for item in scan_themes(theme_id=theme_id) if item["id"] == theme_id),
+                        None,
+                    )
+                    cached = Path(found["path"]) if found else None
+                    if not hasattr(self, "_theme_path_cache"):
+                        self._theme_path_cache: dict[str, Path] = {}
+                    if cached is not None:
+                        self._theme_path_cache[theme_id] = cached
+                if cached is not None:
                     from ..cursors.gnome_cursor_theme import ensure_scalable_cursor_theme
 
                     compatible, message = ensure_scalable_cursor_theme(
-                        Path(theme["path"]),
+                        cached,
                         theme_id,
                         int(size),
                         self.XDG_DATA_HOME,
@@ -818,8 +828,14 @@ class LinuxBackend(PlatformBackend):
         )
         return "true" in out.lower() if ok else None
 
-    def set_global_shortcut(
-        self, shortcut: str = "<Primary><Alt>r", entry_script: Path | None = None
+    @staticmethod
+    def pack_shortcut_slot(theme_id: str) -> str:
+        """GNOME custom-keybinding path owned by one pack's hotkey."""
+        slug = re.sub(r"[^A-Za-z0-9_-]", "-", str(theme_id or "")).strip("-") or "pack"
+        return f"{LinuxBackend.GNOME_CUSTOM_BASE}/cursor-shuffle-pack-{slug}/"
+
+    def _set_keybinding(
+        self, slot: str, name: str, command: str, shortcut: str
     ) -> tuple[bool, str]:
         accel = self._gnome_shortcut(shortcut)
         if not accel:
@@ -827,49 +843,53 @@ class LinuxBackend(PlatformBackend):
         ok, paths, error = self._read_custom_keybindings()
         if not ok:
             return False, error
-
-        if self.GNOME_CUSTOM_SLOT not in paths:
-            ok_set, err_set = self._write_custom_keybindings([*paths, self.GNOME_CUSTOM_SLOT])
+        if slot not in paths:
+            ok_set, err_set = self._write_custom_keybindings([*paths, slot])
             if not ok_set:
                 return False, tr("gnome_shortcut_update_failed", detail=err_set)
-
-        item_schema = f"{self.GNOME_MEDIA_SCHEMA}.custom-keybinding:{self.GNOME_CUSTOM_SLOT}"
-        cmd = self.build_cli_command("--random", entry_script=entry_script)
-
-        for key, val in (
-            ("name", tr("gnome_shortcut_name")),
-            ("command", cmd),
-            ("binding", accel),
-        ):
+        item_schema = f"{self.GNOME_MEDIA_SCHEMA}.custom-keybinding:{slot}"
+        for key, val in (("name", name), ("command", command), ("binding", accel)):
             ok_k, err_k = self.run(["gsettings", "set", item_schema, key, val])
             if not ok_k:
                 return False, tr("gnome_shortcut_key_failed", item=key, detail=err_k)
+        return True, tr("gnome_shortcut_registered", accel=accel, cmd=command)
 
-        return True, tr("gnome_shortcut_registered", accel=accel, cmd=cmd)
-
-    def remove_global_shortcut(self) -> tuple[bool, str]:
+    def _remove_keybinding(self, slot: str) -> tuple[bool, str]:
         ok, paths, error = self._read_custom_keybindings()
         if not ok:
             return False, error
-
-        if self.GNOME_CUSTOM_SLOT in paths:
-            remaining = [path for path in paths if path != self.GNOME_CUSTOM_SLOT]
+        if slot in paths:
+            remaining = [path for path in paths if path != slot]
             ok_set, err_set = self._write_custom_keybindings(remaining)
             if not ok_set:
                 return False, tr("gnome_shortcut_update_failed", detail=err_set)
-
-        item_schema = f"{self.GNOME_MEDIA_SCHEMA}.custom-keybinding:{self.GNOME_CUSTOM_SLOT}"
+        item_schema = f"{self.GNOME_MEDIA_SCHEMA}.custom-keybinding:{slot}"
         for key in ("name", "command", "binding"):
             self.run(["gsettings", "reset", item_schema, key])
         return True, tr("gnome_shortcut_removed")
 
-    def is_gnome_shortcut_registered(self) -> bool:
-        if not shutil.which("gsettings"):
-            return False
-        ok, raw = self.run(
-            ["gsettings", "get", self.GNOME_MEDIA_SCHEMA, "custom-keybindings"], timeout=2.0
+    def set_global_shortcut(
+        self, shortcut: str = "<Primary><Alt>r", entry_script: Path | None = None
+    ) -> tuple[bool, str]:
+        cmd = self.build_cli_command("--random", entry_script=entry_script)
+        return self._set_keybinding(
+            self.GNOME_CUSTOM_SLOT, tr("gnome_shortcut_name"), cmd, shortcut
         )
-        return ok and self.GNOME_CUSTOM_SLOT in raw
+
+    def remove_global_shortcut(self) -> tuple[bool, str]:
+        return self._remove_keybinding(self.GNOME_CUSTOM_SLOT)
+
+    def set_pack_shortcut(
+        self, theme_id: str, shortcut: str, name: str = "", entry_script: Path | None = None
+    ) -> tuple[bool, str]:
+        """Bind ``shortcut`` to applying ``theme_id`` via the CLI."""
+        cmd = self.build_cli_command(f"--apply {shlex.quote(theme_id)}", entry_script=entry_script)
+        return self._set_keybinding(
+            self.pack_shortcut_slot(theme_id), name or theme_id, cmd, shortcut
+        )
+
+    def remove_pack_shortcut(self, theme_id: str) -> tuple[bool, str]:
+        return self._remove_keybinding(self.pack_shortcut_slot(theme_id))
 
     # --- GNOME custom-keybinding helpers ---
     def _read_custom_keybindings(self) -> tuple[bool, list[str], str]:
@@ -1087,6 +1107,55 @@ class LinuxBackend(PlatformBackend):
     def idle_supported(self) -> bool:
         return self.idle_seconds() is not None
 
+    def foreground_app_id(self) -> str | None:
+        """Window class of the focused app, when the session can report it.
+
+        X11 sessions answer via libX11 (``XGetInputFocus`` +
+        ``XGetWMClass``); Hyprland via ``hyprctl``.  Other Wayland desktops
+        expose no focused-window API to an unprivileged app, so they
+        return ``None`` and per-app rules stay dormant there.
+        """
+        if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            try:
+                proc = subprocess.run(
+                    ["hyprctl", "activewindow", "-j"], text=True,
+                    capture_output=True, timeout=2,
+                )
+                if proc.returncode == 0 and proc.stdout.strip():
+                    import json
+
+                    data = json.loads(proc.stdout)
+                    cls = str(data.get("class") or "").strip()
+                    if cls:
+                        return cls.lower()
+            except Exception:
+                pass
+        if not os.environ.get("DISPLAY"):
+            return None
+        try:
+            import ctypes
+
+            x11 = ctypes.CDLL("libX11.so.6")
+            display = x11.XOpenDisplay(None)
+            if not display:
+                return None
+            try:
+                focus = ctypes.c_ulong()
+                revert = ctypes.c_int()
+                x11.XGetInputFocus.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int)]
+                if not x11.XGetInputFocus(display, ctypes.byref(focus), ctypes.byref(revert)) or not focus.value:
+                    return None
+                res_name = ctypes.c_char_p()
+                res_class = ctypes.c_char_p()
+                x11.XGetWMClass.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_char_p), ctypes.POINTER(ctypes.c_char_p)]
+                if not x11.XGetWMClass(display, focus.value, ctypes.byref(res_name), ctypes.byref(res_class)):
+                    return None
+                return (res_class.value or res_name.value or b"").decode("utf-8", "replace").strip().lower() or None
+            finally:
+                x11.XCloseDisplay(display)
+        except Exception:
+            return None
+
     @staticmethod
     def _is_wayland_session() -> bool:
         stype = os.environ.get("XDG_SESSION_TYPE", "").strip().lower()
@@ -1243,6 +1312,20 @@ def can_listen_global_mouse_clicks() -> tuple[bool, str]:
 
 def detect_gnome_tray_support() -> tuple[bool, str]:
     return _backend().detect_tray_support()
+
+
+def foreground_app_id() -> str | None:
+    return _backend().foreground_app_id()
+
+
+def set_pack_shortcut(
+    theme_id: str, shortcut: str, name: str = "", entry_script: Path | None = None
+) -> tuple[bool, str]:
+    return _backend().set_pack_shortcut(theme_id, shortcut, name, entry_script)
+
+
+def remove_pack_shortcut(theme_id: str) -> tuple[bool, str]:
+    return _backend().remove_pack_shortcut(theme_id)
 
 
 def is_autostart_enabled() -> bool:

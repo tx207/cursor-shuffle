@@ -362,7 +362,7 @@ class DefaultCursorUiTests(unittest.TestCase):
             "language": "en",
             "hotkey": "",
             "blz_guide_seen": True,
-            "shuffle_triggers": ["timer", "clicks", "startup", "schedule", "idle"],
+            "shuffle_triggers": ["timer", "clicks", "schedule", "idle"],
             "active_theme": "Demo",
             "custom_cursor_base_id": "Base",
             "default_mode": False,
@@ -546,9 +546,9 @@ class DefaultCursorUiTests(unittest.TestCase):
             finally:
                 self._close(window)
 
-    def test_default_mode_skips_startup_rotation(self) -> None:
+    def test_default_mode_skips_rotation(self) -> None:
         settings = self._settings()
-        settings.update(default_mode=True, shuffle_triggers=["startup", "timer"])
+        settings.update(default_mode=True, shuffle_triggers=["timer"])
         with (
             patch("cursor_shuffle.ui.load_settings_file", return_value=settings),
             patch("cursor_shuffle.ui.save_settings_file"),

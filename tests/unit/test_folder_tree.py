@@ -121,6 +121,37 @@ def test_round_trip_and_sanitize_garbage():
     assert FolderTree.sanitize_data({"children": [{"kind": "item", "id": "z"}]})
 
 
+def test_move_before_folder_target_reorders_and_moves_out():
+    tree = make_tree()
+    tree.reconcile(["a", "b", "c"])
+    fav = tree.create_folder("Fav")
+    tree.move_into("b", fav)
+    # Lower half of a folder heading drops after the folder itself.
+    assert tree.move_before("a", fav, after=True)
+    assert tree.all_item_ids() == ["c", "b", "a"]
+    assert tree.parent_of("a") == ""
+    # Upper half (before) puts it ahead of the folder.
+    assert tree.move_before("c", fav)
+    assert tree.parent_of("c") == ""
+    # Dropping an inner item after its own folder moves it out, in order.
+    assert tree.move_before("b", fav, after=True)
+    assert tree.parent_of("b") == ""
+    assert tree.all_item_ids() == ["c", "b", "a"]
+
+
+def test_move_into_root_appends_at_top_level_end():
+    tree = make_tree()
+    tree.reconcile(["a", "b"])
+    fav = tree.create_folder("Fav")
+    tree.move_into("a", fav)
+    assert tree.move_into("a", "")
+    assert tree.all_item_ids() == ["b", "a"]
+    assert tree.parent_of("a") == ""
+    # Moving a folder back to the root end is allowed too.
+    assert tree.move_into(fav, "")
+    assert tree.folder_ids() == [fav]
+
+
 def test_rename_toggle_and_unknown_nodes_are_noops():
     tree = make_tree()
     fav = tree.create_folder("Old")

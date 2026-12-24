@@ -50,6 +50,19 @@ class PlatformBackend(Protocol):
 
     def remove_global_shortcut(self) -> tuple[bool, str]: ...
 
+    def set_pack_shortcut(
+        self, theme_id: str, shortcut: str, name: str = "", entry_script: Path | None = None
+    ) -> tuple[bool, str]: ...
+
+    def remove_pack_shortcut(self, theme_id: str) -> tuple[bool, str]: ...
+
+    def foreground_app_id(self) -> str | None:
+        """Stable id of the focused app (window class / executable), or None.
+
+        Per-app cursor rules match on this value; ``None`` means the session
+        cannot report a focused window (e.g. GNOME on Wayland).
+        """
+
 
 # Runtime backend instance (set by get_backend)
 _backend_instance: PlatformBackend | None = None

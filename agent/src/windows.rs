@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use crate::hotkeys::{HotkeyAction, HotkeyBinding};
 use crate::icon::Image;
 use crate::menu::{self, Item};
 use crate::scheduler::LocalTime;
@@ -149,6 +150,14 @@ extern "system" {
         overlapped: *mut c_void,
     ) -> i32;
     fn FlushFileBuffers(file: Handle) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, process_id: u32) -> Handle;
+    fn QueryFullProcessImageNameW(
+        handle: Handle,
+        type_: u32,
+        name: *mut u16,
+        size: *mut u32,
+    ) -> i32;
+    fn CloseHandle(object: Handle) -> i32;
 }
 
 #[link(name = "user32")]
@@ -204,6 +213,11 @@ extern "system" {
     fn DestroyIcon(icon: Handle) -> i32;
     fn GetSystemMetrics(index: i32) -> i32;
     fn SetProcessDPIAware() -> i32;
+    fn GetForegroundWindow() -> Handle;
+    fn GetWindowThreadProcessId(hwnd: Handle, process_id: *mut u32) -> u32;
+    fn GetClassNameW(hwnd: Handle, buffer: *mut u16, count: i32) -> i32;
+    fn RegisterHotKey(hwnd: Handle, id: i32, modifiers: u32, vk: u32) -> i32;
+    fn UnregisterHotKey(hwnd: Handle, id: i32) -> i32;
 }
 
 #[link(name = "shell32")]
@@ -246,6 +260,10 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_UPDATE: u32 = WM_APP + 2;
 const WM_STOP: u32 = WM_APP + 3;
 const WM_BALLOON: u32 = WM_APP + 4;
+/// The main thread asks the tray thread to re-register its hotkeys.
+const WM_HOTKEYS: u32 = WM_APP + 5;
+const WM_HOTKEY: u32 = 0x0312;
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
 const NIM_ADD: u32 = 0;
 const NIM_MODIFY: u32 = 1;
@@ -433,10 +451,18 @@ fn serve(pipe: Handle, events: &Sender<Event>) {
 type Shared = Arc<Mutex<View>>;
 type Notice = Arc<Mutex<Option<(String, String)>>>;
 
+/// The bindings the main thread last asked for; written by it, applied by
+/// the tray thread, which is the only thread allowed to register hotkeys.
+type Hotkeys = Arc<Mutex<Vec<HotkeyBinding>>>;
+
 struct TrayState {
     events: Sender<Event>,
     shared: Shared,
     notice: Notice,
+    hotkeys: Hotkeys,
+    /// Ids currently registered, with what each one does.
+    registered: Vec<u32>,
+    actions: std::collections::HashMap<u32, HotkeyAction>,
     icon_roots: Vec<PathBuf>,
     icon: Handle,
     shown: Option<(String, u64)>,
@@ -657,6 +683,37 @@ fn menu(hwnd: Handle, view: &View, x: i32, y: i32) -> Option<Action> {
     menu::action(view, picked)
 }
 
+/// Replace every registered hotkey with the bindings the main thread asked
+/// for. Only this thread pumps messages, so only it may register them.
+fn apply_hotkeys(hwnd: Handle) {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let Some(state) = state.as_mut() else {
+            return;
+        };
+        // SAFETY: `hwnd` is this thread's window; the ids are our own.
+        unsafe {
+            for &id in &state.registered {
+                UnregisterHotKey(hwnd, id as i32);
+            }
+        }
+        state.registered.clear();
+        state.actions.clear();
+        let Ok(desired) = state.hotkeys.lock().map(|guard| guard.clone()) else {
+            return;
+        };
+        // SAFETY: `hwnd` is this thread's window; ids are ours, 1-based.
+        unsafe {
+            for binding in desired {
+                if RegisterHotKey(hwnd, binding.id as i32, binding.modifiers, binding.vk) != 0 {
+                    state.registered.push(binding.id);
+                    state.actions.insert(binding.id, binding.action);
+                }
+            }
+        }
+    });
+}
+
 fn send(action: Action) {
     STATE.with(|state| {
         if let Some(state) = state.borrow().as_ref() {
@@ -701,6 +758,26 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
+        WM_HOTKEY => {
+            let action = STATE.with(|state| {
+                state
+                    .borrow()
+                    .as_ref()
+                    .and_then(|s| s.actions.get(&(wparam as u32)).cloned())
+            });
+            if let Some(action) = action {
+                let action = match action {
+                    HotkeyAction::Shuffle => Action::Shuffle,
+                    HotkeyAction::Apply(theme_id) => Action::Apply(theme_id),
+                };
+                send(action);
+            }
+            0
+        }
+        WM_HOTKEYS => {
+            apply_hotkeys(hwnd);
+            0
+        }
         WM_UPDATE => {
             publish(hwnd, false);
             0
@@ -715,6 +792,16 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_DESTROY => {
+            STATE.with(|state| {
+                if let Some(state) = state.borrow().as_ref() {
+                    // SAFETY: `hwnd` is this thread's window; the ids are ours.
+                    unsafe {
+                        for &id in &state.registered {
+                            UnregisterHotKey(hwnd, id as i32);
+                        }
+                    }
+                }
+            });
             let data = notify_data(hwnd);
             // SAFETY: identifies the icon added for this window.
             unsafe {
@@ -805,6 +892,7 @@ pub struct Desktop {
     icon_roots: Vec<PathBuf>,
     view: Option<View>,
     tray: Option<TrayThread>,
+    hotkeys: Hotkeys,
 }
 
 impl Desktop {
@@ -817,6 +905,7 @@ impl Desktop {
             icon_roots,
             view: None,
             tray: None,
+            hotkeys: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -841,12 +930,16 @@ impl Desktop {
         let icon_roots = self.icon_roots.clone();
         let for_thread = shared.clone();
         let notice_for_thread = notice.clone();
+        let hotkeys_for_thread = self.hotkeys.clone();
         let (ready, hwnd) = mpsc::channel();
         let thread = thread::Builder::new().name("tray".into()).spawn(move || {
             let state = TrayState {
                 events,
                 shared: for_thread,
                 notice: notice_for_thread,
+                hotkeys: hotkeys_for_thread,
+                registered: Vec::new(),
+                actions: std::collections::HashMap::new(),
                 icon_roots,
                 icon: std::ptr::null_mut(),
                 shown: None,
@@ -898,6 +991,67 @@ impl Desktop {
 
     /// The clicks trigger is not offered on Windows.
     pub fn listen_for_clicks(&mut self, _wanted: bool) {}
+
+    /// The global and per-pack hotkeys, for the tray thread to register.
+    /// Without a tray thread there is nowhere to put them yet; the next
+    /// sync after the tray appears registers them.
+    pub fn sync_hotkeys(&mut self, bindings: &[HotkeyBinding]) {
+        if let Ok(mut hotkeys) = self.hotkeys.lock() {
+            *hotkeys = bindings.to_vec();
+        }
+        if let Some(tray) = &self.tray {
+            // SAFETY: posting to a window of this process.
+            unsafe { PostMessageW(tray.hwnd as Handle, WM_HOTKEYS, 0, 0) }
+        }
+    }
+
+    /// Executable name of the foreground window (`.exe` stripped), for
+    /// per-app cursor rules; falls back to the window class when the owning
+    /// process cannot be queried. `None` when there is no foreground window.
+    pub fn foreground_app_id(&self) -> Option<String> {
+        // SAFETY: no arguments.
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        // SAFETY: `hwnd` is a window; `pid` names a writable local.
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        let handle = if pid != 0 {
+            // SAFETY: `PROCESS_QUERY_LIMITED_INFORMATION` only.
+            unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) }
+        } else {
+            std::ptr::null_mut()
+        };
+        if !handle.is_null() {
+            let mut buffer = [0u16; 1024];
+            let mut size = buffer.len() as u32;
+            // SAFETY: `buffer` holds `size` units for the call.
+            let ok = unsafe {
+                QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size)
+            };
+            // SAFETY: the handle opened above.
+            unsafe { CloseHandle(handle) };
+            if ok != 0 {
+                let name = String::from_utf16_lossy(&buffer[..size as usize]);
+                let file = std::path::Path::new(&name).file_name()?;
+                let lower = file.to_string_lossy().to_lowercase();
+                let stripped = lower.strip_suffix(".exe").unwrap_or(&lower);
+                if !stripped.is_empty() {
+                    return Some(stripped.to_owned());
+                }
+            }
+        }
+        let mut class = [0u16; 256];
+        // SAFETY: `class` holds room for the length passed.
+        if unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) } != 0 {
+            let text = String::from_utf16_lossy(&class).trim().to_lowercase();
+            if !text.is_empty() {
+                return Some(text);
+            }
+        }
+        None
+    }
 }
 
 impl Drop for Desktop {

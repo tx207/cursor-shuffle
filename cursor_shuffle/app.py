@@ -44,7 +44,7 @@ _WRITING_FLAGS = (
     "--set-triggers", "--set-mode", "--engine", "--engine-ping",
 )
 # What --trigger accepts: the changes that happen on their own.
-_AUTOMATIC_TRIGGERS = ("timer", "schedule", "startup", "idle")
+_AUTOMATIC_TRIGGERS = ("timer", "schedule", "idle")
 # Only one of these at a time.  --size goes with the last three.
 _ACTIONS = (
     "--quit", "--default", "--status", "--set-triggers", "--set-mode",
@@ -175,22 +175,7 @@ def _headless_engine_context():
     """EngineContext backed only by the settings file (no window resident)."""
     from cursor_engines.service import EngineContext
 
-    def get_pack_folders() -> dict:
-        return load_settings_file().get("pack_folders") or {}
-
-    def set_pack_folders(data) -> dict:
-        from cursor_engines.folder_tree import FolderTree
-
-        settings = load_settings_file()
-        tree = FolderTree.from_dict(data)
-        settings["pack_folders"] = tree.to_dict()
-        save_settings_file(settings)
-        return tree.to_dict()
-
-    return EngineContext(
-        mode="headless", version=APP_VERSION,
-        get_pack_folders=get_pack_folders, set_pack_folders=set_pack_folders
-    )
+    return EngineContext(mode="headless", version=APP_VERSION)
 
 
 def _find_theme(theme_id: str) -> dict | None:

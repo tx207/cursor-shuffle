@@ -89,7 +89,7 @@ class HeadlessCliTests(unittest.TestCase):
             with redirect_stdout(output):
                 result = run_headless_cli(["--list-triggers"])
         self.assertEqual(result, 0)
-        self.assertEqual(output.getvalue().strip(), "timer,clicks,startup,schedule,per_role,idle")
+        self.assertEqual(output.getvalue().strip(), "timer,clicks,schedule,per_role,idle")
 
     def test_settings_only_commands_never_load_the_platform_backend(self) -> None:
         """--status / --set-triggers must work on a machine without Qt GUI libs."""
@@ -145,6 +145,7 @@ class SettingsAndShuffleTests(unittest.TestCase):
             path = Path(tmp) / "settings.json"
             path.write_text(json.dumps({
                 "startup_delay_seconds": 999,
+                "interval_seconds": 5,
                 "per_role_random_percent": 3,
                 "auto_cooldown_seconds": -5,
                 "idle_minutes": 0,
@@ -154,7 +155,8 @@ class SettingsAndShuffleTests(unittest.TestCase):
                 "role_bags": {"pointer": ["Pack", 3], "bad": ["X"]},
             }), encoding="utf-8")
             settings = load_settings_file(path)
-            self.assertEqual(settings["startup_delay_seconds"], 60)
+            self.assertEqual(settings["interval_seconds"], 30)
+            self.assertNotIn("startup_delay_seconds", settings)
             self.assertEqual(settings["per_role_random_percent"], 10)
             self.assertEqual(settings["auto_cooldown_seconds"], 0)
             self.assertEqual(settings["idle_minutes"], 1)
@@ -205,7 +207,9 @@ class SettingsAndShuffleTests(unittest.TestCase):
         defaults = default_settings()
         self.assertEqual(defaults["shuffle_triggers"], ["timer", "per_role"])
         self.assertTrue(defaults["random_enabled"])
-        self.assertEqual(defaults["interval_minutes"], 30)
+        self.assertEqual(defaults["interval_seconds"], 1800)
+        self.assertNotIn("interval_minutes", defaults)
+        self.assertNotIn("startup_delay_seconds", defaults)
         self.assertEqual(defaults["per_role_random_percent"], 100)
         self.assertTrue(defaults["triggers_migrated"])
         # A missing settings file loads exactly those defaults…
@@ -218,7 +222,7 @@ class SettingsAndShuffleTests(unittest.TestCase):
         migrate_triggers(cfg)
         self.assertEqual(cfg["shuffle_triggers"], ["timer", "per_role"])
         self.assertTrue(cfg["random_enabled"])
-        self.assertFalse(cfg["random_on_start"])
+        self.assertNotIn("random_on_start", cfg)
 
     def test_atomic_save_leaves_no_temporary_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

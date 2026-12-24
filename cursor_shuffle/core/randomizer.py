@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import APP_SLUG, APP_VERSION, LEGACY_CONFIG_DIRS
-from cursor_engines.folder_tree import FolderTree
+
 from cursor_engines.windows_pack import CANONICAL_ROLES
 from .host_env import user_dir
 
@@ -34,7 +34,6 @@ CONFIG_FILE = CONFIG_DIR / "settings.json"
 TRIGGER_IDS: tuple[str, ...] = (
     "timer",
     "clicks",
-    "startup",
     "schedule",
     "per_role",
     "idle",
@@ -137,7 +136,7 @@ def default_settings() -> dict:
         "mixed_theme_id": "",
         "active_role_assignments": {},
         "size": 24,
-        "interval_minutes": 30,
+        "interval_seconds": 1800,
         "random_enabled": True,
         "random_pool_mode": "selected",
         "random_included": [],
@@ -147,7 +146,6 @@ def default_settings() -> dict:
         "reset_timer_on_manual": True,
         "hotkey": "Ctrl+Alt+R",
         "gnome_shortcut": "<Primary><Alt>r",
-        "random_on_start": False,
         "close_behavior": "auto",
         "preview_inherit_parent": True,
         "instant_size_apply": True,
@@ -160,7 +158,6 @@ def default_settings() -> dict:
         "triggers_migrated": True,
         "clicks_per_shuffle": 5,
         "shuffle_click_counter": 0,
-        "startup_delay_seconds": 1,
         "schedule_times": "08:00,12:00,18:00",
         "last_schedule_fired": "",
         "idle_minutes": 5,
@@ -168,6 +165,8 @@ def default_settings() -> dict:
         "per_role_avoid_last": True,
         "auto_cooldown_seconds": 20,
         "pinned_roles": {},
+        "pack_hotkeys": {},
+        "app_cursor_mappings": {},
         "role_bags": {},
         "per_role_last_assignments": {},
         "blz_guide_seen": False,
@@ -229,17 +228,24 @@ def migrate_triggers(cfg: dict) -> None:
             migrated = [t for t in migrated if t != "timer"]
         triggers = migrated
         cfg["triggers_migrated"] = True
-    if cfg.get("random_on_start") and "startup" not in triggers:
-        triggers.append("startup")
     cfg["shuffle_triggers"] = [t for t in TRIGGER_IDS if t in set(triggers)]
     cfg["random_enabled"] = "timer" in cfg["shuffle_triggers"]
-    cfg["random_on_start"] = "startup" in cfg["shuffle_triggers"]
+    cfg.pop("random_on_start", None)
+    cfg.pop("startup_delay_seconds", None)
+
+    # The rotation interval used to be stored in whole minutes; convert it
+    # once so the UI can offer sub-minute intervals (minimum 30 seconds).
+    if "interval_seconds" not in cfg and "interval_minutes" in cfg:
+        try:
+            cfg["interval_seconds"] = max(30, int(cfg["interval_minutes"]) * 60)
+        except (TypeError, ValueError):
+            cfg["interval_seconds"] = 1800
+    cfg.pop("interval_minutes", None)
 
     # Keep persisted/user-edited values inside the ranges exposed by the UI.
     limits = {
-        "interval_minutes": (1, 1440, 30),
+        "interval_seconds": (30, 86400, 1800),
         "clicks_per_shuffle": (1, 100, 5),
-        "startup_delay_seconds": (0, 60, 1),
         "idle_minutes": (1, 480, 5),
         "per_role_random_percent": (10, 100, 100),
         "auto_cooldown_seconds": (0, 600, AUTO_TRIGGER_COOLDOWN_SECONDS),
@@ -356,19 +362,18 @@ def sanitize_settings(settings: dict) -> None:
         for theme_id, mappings in settings["cursor_mappings"].items()
         if isinstance(mappings, dict)
     }
-    # Folder layouts are user organization, never a reason to fail loading:
-    # anything malformed sanitizes to an (empty) valid tree.
-    settings["pack_folders"] = FolderTree.sanitize_data(settings.get("pack_folders"))
-    raw_cursor_folders = settings.get("preview_cursor_folders")
-    settings["preview_cursor_folders"] = (
-        {
-            str(theme_id): FolderTree.sanitize_data(tree)
-            for theme_id, tree in raw_cursor_folders.items()
-            if isinstance(tree, dict)
-        }
-        if isinstance(raw_cursor_folders, dict)
-        else {}
-    )
+    settings.pop("pack_folders", None)
+    settings.pop("preview_cursor_folders", None)
+    settings["pack_hotkeys"] = {
+        str(theme_id): str(accel)
+        for theme_id, accel in settings.get("pack_hotkeys", {}).items()
+        if isinstance(theme_id, str) and isinstance(accel, str) and accel.strip()
+    } if isinstance(settings.get("pack_hotkeys"), dict) else {}
+    settings["app_cursor_mappings"] = {
+        str(app_id): str(theme_id)
+        for app_id, theme_id in settings.get("app_cursor_mappings", {}).items()
+        if isinstance(app_id, str) and app_id.strip() and isinstance(theme_id, str) and theme_id
+    } if isinstance(settings.get("app_cursor_mappings"), dict) else {}
     settings["role_bags"] = {
         role: [item for item in value if isinstance(item, str)]
         for role, value in settings["role_bags"].items()
@@ -400,6 +405,13 @@ def load_settings_file(config_file: Path | None = None) -> dict:
     # shuffle_mode instead of silently inheriting the fresh-install
     # default triggers merged in below.
     legacy_triggers_file = "triggers_migrated" not in data and "shuffle_triggers" not in data
+    # The interval used to be whole minutes; convert before defaults fill
+    # in interval_seconds so an old file keeps its rotation period.
+    if "interval_seconds" not in data and "interval_minutes" in data:
+        try:
+            data["interval_seconds"] = max(30, int(data["interval_minutes"]) * 60)
+        except (TypeError, ValueError):
+            pass
     for k, v in defaults.items():
         data.setdefault(k, v)
     if legacy_triggers_file:
@@ -452,14 +464,9 @@ def sanitize_triggers(triggers: object) -> list[str]:
 
 
 def store_triggers(cfg: dict, triggers: object) -> None:
-    """Set the triggers together with the two 2.0 flags that mirror them.
-
-    ``migrate_triggers`` adds "startup" back while ``random_on_start`` is set,
-    so writing the list on its own cannot turn that trigger off.
-    """
+    """Set the triggers together with the flag that mirrors the timer."""
     cfg["shuffle_triggers"] = sanitize_triggers(triggers)
     cfg["random_enabled"] = "timer" in cfg["shuffle_triggers"]
-    cfg["random_on_start"] = "startup" in cfg["shuffle_triggers"]
 
 
 def sanitize_pinned_roles(pinned: object) -> dict[str, str]:
@@ -790,11 +797,11 @@ def detect_conflicts(settings: dict) -> list[dict]:
         })
 
     try:
-        interval = int(settings.get("interval_minutes", 30) or 30)
+        interval = int(settings.get("interval_seconds", 1800) or 1800)
     except (TypeError, ValueError):
-        interval = 30
+        interval = 1800
     clicks_n = max(1, int(settings.get("clicks_per_shuffle", 5) or 5))
-    if "timer" in triggers and "clicks" in triggers and interval < 2 and clicks_n <= 3:
+    if "timer" in triggers and "clicks" in triggers and interval < 120 and clicks_n <= 3:
         conflicts.append({
             "id": "too_frequent",
             "triggers": ("timer", "clicks"),

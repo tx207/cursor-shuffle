@@ -21,11 +21,20 @@
 //! answers with one line: `STATUS`, `RELOAD` or `QUIT`. The reply to `QUIT`
 //! hands the countdown and the click count back; a change in progress is
 //! finished before the agent exits.
+//!
+//! Beside the schedule, the agent carries the other background tasks over
+//! from the window: per-app cursor rules (`app_cursor.rs`, polled from the
+//! platform's focused-app report) and global hotkeys (`hotkeys.rs`, via
+//! `RegisterHotKey` on Windows; Linux keeps the desktop's own keybindings,
+//! which run the app's CLI). Each only starts the app's CLI, like the
+//! schedule does, so the window stays the only writer of settings.
 
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
+mod app_cursor;
 #[cfg(unix)]
 mod dbus;
+mod hotkeys;
 mod i18n;
 mod icon;
 mod json;
@@ -44,6 +53,7 @@ use std::process::ExitCode;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::hotkeys::{HotkeyAction, HotkeyBinding};
 use crate::i18n::Labels;
 use crate::icon::Image;
 use crate::log::Log;
@@ -272,6 +282,14 @@ struct Agent {
     stopping: bool,
     last_idle_check: Instant,
     last_open: Option<Instant>,
+    /// The focused app last seen, for per-app cursor rules.
+    last_foreground_app: Option<String>,
+    last_app_check: Instant,
+    /// Every pack the window last scanned; empty until the app writes it.
+    installed: Vec<String>,
+    installed_state: Option<(SystemTime, u64)>,
+    /// The hotkeys last handed to the desktop, so unchanged ones stay put.
+    hotkeys_synced: Vec<HotkeyBinding>,
 }
 
 enum Flow {
@@ -286,6 +304,10 @@ impl Agent {
 
     fn themes_path(&self) -> PathBuf {
         self.options.config_dir.join("tray_themes.json")
+    }
+
+    fn installed_path(&self) -> PathBuf {
+        self.options.config_dir.join("installed_themes.json")
     }
 
     fn pending_update_path(&self) -> PathBuf {
@@ -318,6 +340,98 @@ impl Agent {
             self.themes_state = state;
             self.themes = settings::load_themes(&self.themes_path());
         }
+        let state = stat(&self.installed_path());
+        if state != self.installed_state {
+            self.installed_state = state;
+            let ids = settings::load_installed_ids(&self.installed_path());
+            if !ids.is_empty() {
+                self.installed = ids;
+            }
+        }
+    }
+
+    /// Whether per-app rules could fire at all.
+    fn app_cursor_wanted(&self) -> bool {
+        !self.scheduler.settings().default_mode
+            && !self.scheduler.settings().app_cursor_mappings.is_empty()
+    }
+
+    /// The packs a rule may switch to: everything the window scanned, or
+    /// the Quick Apply list when the app has not written the fuller list.
+    fn available_theme_ids(&self) -> Vec<String> {
+        if !self.installed.is_empty() {
+            return self.installed.clone();
+        }
+        self.themes.iter().map(|theme| theme.id.clone()).collect()
+    }
+
+    /// Whether `theme_id` still exists; unknown only when no list is known
+    /// at all, in which case the app's command decides.
+    fn theme_known(&self, theme_id: &str) -> bool {
+        if !self.installed.is_empty() {
+            return self.installed.iter().any(|id| id == theme_id);
+        }
+        self.themes.iter().any(|theme| theme.id == theme_id)
+            || (self.installed.is_empty() && self.themes.is_empty())
+    }
+
+    /// One look at the focused app; switches packs on a real focus change.
+    fn poll_foreground_app(&mut self) {
+        let Some(app) = self.desktop.foreground_app_id() else {
+            return;
+        };
+        let previous = self.last_foreground_app.replace(app.clone());
+        if previous.as_deref() == Some(app.as_str()) {
+            return;
+        }
+        if self.scheduler.busy() {
+            return;
+        }
+        let settings = self.scheduler.settings();
+        let Some(theme) = app_cursor::should_switch(
+            previous.as_deref(),
+            Some(&app),
+            &settings.app_cursor_mappings,
+            &self.available_theme_ids(),
+            &settings.active_theme,
+            settings.default_mode,
+        ) else {
+            return;
+        };
+        self.log.line(&format!("per-app rule: {app} -> {theme}"));
+        self.pick(Job::Apply(theme));
+    }
+
+    /// The hotkeys to register: the shuffle hotkey, then every per-pack one
+    /// whose pack is still installed and whose accelerator parses.
+    fn desired_hotkeys(&self) -> Vec<HotkeyBinding> {
+        let settings = self.scheduler.settings();
+        let mut bindings = Vec::new();
+        let mut next_id = 1u32;
+        if let Some((modifiers, vk)) = crate::hotkeys::parse_accel(&settings.hotkey) {
+            bindings.push(HotkeyBinding {
+                id: next_id,
+                modifiers,
+                vk,
+                action: HotkeyAction::Shuffle,
+            });
+            next_id += 1;
+        }
+        for (theme_id, accel) in &settings.pack_hotkeys {
+            if !self.theme_known(theme_id) {
+                continue;
+            }
+            if let Some((modifiers, vk)) = crate::hotkeys::parse_accel(accel) {
+                bindings.push(HotkeyBinding {
+                    id: next_id,
+                    modifiers,
+                    vk,
+                    action: HotkeyAction::Apply(theme_id.clone()),
+                });
+                next_id += 1;
+            }
+        }
+        bindings
     }
 
     fn view(&self) -> View {
@@ -518,11 +632,24 @@ impl Agent {
             }
             self.desktop
                 .listen_for_clicks(self.scheduler.clicks_wanted());
+            if self.app_cursor_wanted() && self.last_app_check.elapsed() >= Duration::from_secs(1) {
+                self.last_app_check = Instant::now();
+                self.poll_foreground_app();
+            }
             let view = self.view();
             self.desktop.show(view);
+            let desired = self.desired_hotkeys();
+            if desired != self.hotkeys_synced {
+                self.hotkeys_synced = desired.clone();
+                self.desktop.sync_hotkeys(&desired);
+            }
 
             let current = now();
             let mut wait = self.scheduler.wait_for(current);
+            if self.app_cursor_wanted() {
+                // Focus changes are only seen on a look, as in the window.
+                wait = wait.min(Duration::from_secs(1));
+            }
             if let Some(update_wait) = self.update_check.wait_for(current) {
                 wait = wait.min(update_wait);
             }
@@ -611,6 +738,11 @@ fn main() -> ExitCode {
         stopping: false,
         last_idle_check: Instant::now(),
         last_open: None,
+        last_foreground_app: None,
+        last_app_check: Instant::now(),
+        installed: Vec::new(),
+        installed_state: None,
+        hotkeys_synced: Vec::new(),
         log,
         events,
         options,

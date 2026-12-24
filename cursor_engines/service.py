@@ -31,9 +31,8 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
-from cursor_engines.folder_tree import FolderTree
 
 
 def _default_engine_version() -> str:
@@ -68,11 +67,6 @@ _SLOW_ACTIONS = frozenset({
 ENGINE_ACTIONS: tuple[str, ...] = (
     "ping",
     "capabilities",
-    "folder.sanitize",
-    "folder.reconcile",
-    "folder.flatten",
-    "pack_folders.get",
-    "pack_folders.set",
     *(sorted(_SLOW_ACTIONS)),
 )
 
@@ -94,9 +88,7 @@ class EngineContext:
 
     ``mode`` is ``"window"`` when the request is served by the running GUI
     (even hidden in the tray) and ``"headless"`` when a short-lived CLI
-    process runs it directly.  The pack-folder callbacks are how the live
-    ``pack_folders`` setting is read/written; without them those actions
-    answer ``not_resident``.
+    process runs it directly.
     """
 
     def __init__(
@@ -105,14 +97,10 @@ class EngineContext:
         mode: str = "headless",
         version: str = "",
         window_visible: bool = False,
-        get_pack_folders: Callable[[], dict] | None = None,
-        set_pack_folders: Callable[[dict], dict] | None = None,
     ) -> None:
         self.mode = mode
         self.version = version or _default_engine_version()
         self.window_visible = window_visible
-        self.get_pack_folders = get_pack_folders
-        self.set_pack_folders = set_pack_folders
 
 
 def _import_result_dict(result) -> dict:
@@ -156,32 +144,6 @@ def _dispatch(action: str, params: dict, context: EngineContext, progress) -> di
         }
     if action == "capabilities":
         return {"actions": list(ENGINE_ACTIONS)}
-
-    if action == "folder.sanitize":
-        return {"tree": FolderTree.sanitize_data(params.get("data"))}
-    if action == "folder.reconcile":
-        item_ids = params.get("item_ids")
-        if not isinstance(item_ids, list) or not all(isinstance(i, str) for i in item_ids):
-            raise EngineRequestError("invalid_params", "Param 'item_ids' must be a list of strings")
-        tree = FolderTree.from_dict(params.get("data"))
-        tree.reconcile(item_ids)
-        return {"tree": tree.to_dict()}
-    if action == "folder.flatten":
-        tree = FolderTree.from_dict(params.get("data"))
-        rows = tree.flatten(include_collapsed=bool(params.get("include_collapsed", False)))
-        return {"rows": [asdict(row) for row in rows]}
-
-    if action == "pack_folders.get":
-        if context.get_pack_folders is None:
-            raise EngineRequestError("not_resident", "No running Cursor Shuffle window to read pack folders from")
-        return {"tree": FolderTree.sanitize_data(context.get_pack_folders())}
-    if action == "pack_folders.set":
-        data = params.get("tree", params.get("data"))
-        if data is None:
-            raise EngineRequestError("invalid_params", "Missing required param 'tree'")
-        if context.set_pack_folders is None:
-            raise EngineRequestError("not_resident", "No running Cursor Shuffle window to write pack folders to")
-        return {"tree": FolderTree.sanitize_data(context.set_pack_folders(data))}
 
     if action in ("convert.windows_to_xcursor", "convert.windows_zip_to_xcursor"):
         from cursor_engines.windows_to_xcursor import convert_windows_pack_to_xcursor

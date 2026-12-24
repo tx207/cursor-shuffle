@@ -81,7 +81,9 @@ reply = handle_engine_request(
      "params": {"data": tree.to_dict(), "item_ids": ["pack-a"]}},
     EngineContext(mode="headless", version="9.9.9"),
 )
-assert reply["ok"] is True and reply["id"] == 3, reply
+# Folder actions were dropped from the app-facing dispatch; the engine
+# itself still works standalone (checked above).
+assert reply["ok"] is False and reply["error"]["code"] == "unknown_action", reply
 ping = handle_engine_request({"action": "ping"}, EngineContext(mode="headless", version="9.9.9"))
 assert ping["result"]["version"] == "9.9.9" and ping["result"]["mode"] == "headless"
 

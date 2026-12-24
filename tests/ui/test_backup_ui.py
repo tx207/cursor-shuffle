@@ -43,8 +43,8 @@ class BackupRestoreUiTests(unittest.TestCase):
         self.messages: list[tuple[str, str]] = []
         settings = default_settings()
         settings.update(
-            language="en", hotkey="", size=32, shuffle_triggers=["startup"], blz_guide_seen=True,
-            startup_delay_seconds=0, random_included=[], random_included_initialized=True,
+            language="en", hotkey="", size=32, shuffle_triggers=["timer"], blz_guide_seen=True,
+            random_included=[], random_included_initialized=True,
         )
 
         def scan(*_args, **_kwargs):

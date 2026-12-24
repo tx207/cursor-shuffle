@@ -19,7 +19,6 @@ const QUIET_AFTER_AUTOMATIC: f64 = 30.0;
 pub enum Trigger {
     Timer,
     Schedule,
-    Startup,
     Idle,
     /// Enough mouse clicks were counted.
     Click,
@@ -37,7 +36,6 @@ impl Trigger {
         match self {
             Trigger::Timer => Some("timer"),
             Trigger::Schedule => Some("schedule"),
-            Trigger::Startup => Some("startup"),
             Trigger::Idle => Some("idle"),
             Trigger::Click | Trigger::Manual | Trigger::Select => None,
         }
@@ -45,10 +43,7 @@ impl Trigger {
 
     /// Whether this kind of change leaves a running interval untouched.
     fn keeps_interval(self) -> bool {
-        matches!(
-            self,
-            Trigger::Schedule | Trigger::Startup | Trigger::Idle | Trigger::Select
-        )
+        matches!(self, Trigger::Schedule | Trigger::Idle | Trigger::Select)
     }
 }
 
@@ -66,7 +61,6 @@ pub struct LocalTime {
 pub struct Scheduler {
     settings: Settings,
     next_due: Option<f64>,
-    startup_at: Option<f64>,
     last_schedule: Option<LocalTime>,
     idle_fired: bool,
     mouse_clicks: u32,
@@ -79,16 +73,12 @@ impl Scheduler {
         let mut scheduler = Self {
             settings,
             next_due: None,
-            startup_at: None,
             last_schedule: None,
             idle_fired: false,
             mouse_clicks: 0,
             running: None,
             quiet_until: 0.0,
         };
-        if scheduler.active() && scheduler.settings.startup {
-            scheduler.startup_at = Some(now + scheduler.settings.startup_delay_secs);
-        }
         scheduler.arm(now);
         scheduler
     }
@@ -97,7 +87,6 @@ impl Scheduler {
     /// the window has seen to this minute's schedule, and its countdown to
     /// `next` goes on.
     pub fn resume(&mut self, next: Option<f64>, now: f64, local: LocalTime) {
-        self.startup_at = None;
         self.last_schedule = Some(LocalTime { second: 0, ..local });
         let latest = now + self.settings.interval_secs + 1.0;
         if let Some(next) = next.filter(|&next| next > now && next <= latest) {
@@ -174,9 +163,6 @@ impl Scheduler {
         if !self.settings.idle {
             self.idle_fired = false;
         }
-        if !self.active() {
-            self.startup_at = None;
-        }
         if self.interval_key() != before {
             self.arm(now);
         }
@@ -200,10 +186,6 @@ impl Scheduler {
     pub fn poll(&mut self, now: f64, local: LocalTime) -> Option<Trigger> {
         if self.running.is_some() || !self.active() {
             return None;
-        }
-        if self.startup_at.is_some_and(|at| now >= at) {
-            self.startup_at = None;
-            return Some(Trigger::Startup);
         }
         if self.timer_on() {
             match self.next_due {
@@ -309,7 +291,7 @@ impl Scheduler {
         let restart = match trigger {
             Trigger::Timer => true,
             Trigger::Manual | Trigger::Click => self.settings.reset_timer_on_manual,
-            Trigger::Schedule | Trigger::Startup | Trigger::Idle | Trigger::Select => false,
+            Trigger::Schedule | Trigger::Idle | Trigger::Select => false,
         };
         if restart {
             self.next_due = Some(now + self.settings.interval_secs);
@@ -320,7 +302,7 @@ impl Scheduler {
     pub fn wait_for(&self, now: f64) -> Duration {
         let mut wait = TICK;
         if self.running.is_none() && self.active() {
-            for due in [self.startup_at, self.next_due].into_iter().flatten() {
+            for due in [self.next_due].into_iter().flatten() {
                 wait = wait.min(due - now);
             }
         }
@@ -424,12 +406,11 @@ mod tests {
     #[test]
     fn taking_over_from_the_window_keeps_its_countdown() {
         let mut settings = base();
-        settings.startup = true;
         settings.schedule = true;
         let mut s = Scheduler::new(settings.clone(), T);
         s.resume(Some(T + 42.0), T, at(8, 0));
         assert_eq!(s.next_due(), Some(T + 42.0));
-        // Neither startup nor this minute's schedule runs again.
+        // This minute's schedule does not run again.
         assert_eq!(s.poll(T + 30.0, at(8, 0)), None);
         assert_eq!(s.poll(T + 42.0, at(8, 1)), Some(Trigger::Timer));
 
@@ -445,7 +426,6 @@ mod tests {
     fn default_mode_stops_everything() {
         let mut settings = base();
         settings.default_mode = true;
-        settings.startup = true;
         let mut s = Scheduler::new(settings, T);
         assert_eq!(s.next_due(), None);
         assert_eq!(s.poll(T + 100_000.0, at(8, 0)), None);
@@ -465,26 +445,6 @@ mod tests {
         let mut s = Scheduler::new(settings, T);
         assert_eq!(s.manual(), None);
         assert_eq!(s.manual(), Some(Trigger::Manual));
-    }
-
-    #[test]
-    fn startup_fires_once_after_its_delay() {
-        let mut settings = base();
-        settings.startup = true;
-        settings.startup_delay_secs = 5.0;
-        let mut s = Scheduler::new(settings.clone(), T);
-        assert_eq!(s.poll(T + 4.0, at(1, 0)), None);
-        assert_eq!(s.wait_for(T + 4.0), Duration::from_secs(1));
-        assert_eq!(s.poll(T + 5.0, at(1, 0)), Some(Trigger::Startup));
-        run(
-            &mut s,
-            Trigger::Startup,
-            T + 5.0,
-            rotated(settings, T + 5.0),
-        );
-        assert_eq!(s.poll(T + 30.0, at(1, 0)), None);
-        // Startup leaves the interval running, as the window does.
-        assert_eq!(s.next_due(), Some(T + 600.0));
     }
 
     #[test]

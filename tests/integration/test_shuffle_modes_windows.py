@@ -262,14 +262,14 @@ class TestShuffleTriggers(unittest.TestCase):
             shuffle_triggers=["per_role"], pinned_roles={"pointer": "t1"}))}
         self.assertIn("per_role_pin", warn_ids)
         frequent = detect_conflicts(_settings(
-            shuffle_triggers=["timer", "clicks"], interval_minutes=1, clicks_per_shuffle=2))
+            shuffle_triggers=["timer", "clicks"], interval_seconds=60, clicks_per_shuffle=2))
         self.assertIn("too_frequent", {c["id"] for c in frequent})
         self.assertEqual([c["severity"] for c in frequent if c["id"] == "too_frequent"], ["warn"])
         idle_timer = detect_conflicts(_settings(shuffle_triggers=["idle", "timer"]))
         self.assertIn("idle_timer", {c["id"] for c in idle_timer})
         manual_only = detect_conflicts(_settings(shuffle_triggers=[]))
         self.assertIn("manual_only", {c["id"] for c in manual_only})
-        clean = detect_conflicts(_settings(shuffle_triggers=["startup"]))
+        clean = detect_conflicts(_settings(shuffle_triggers=["timer"]))
         self.assertEqual(clean, [])
 
     def test_record_outcome_updates_history_and_stats(self):
@@ -397,19 +397,22 @@ class TestTriggerMigration(unittest.TestCase):
         cfg = self._load({"shuffle_mode": "theme_bag", "random_enabled": False})
         self.assertEqual(cfg["shuffle_triggers"], [])
 
-    def test_random_on_start_adds_startup_trigger(self):
+    def test_legacy_random_on_start_is_ignored(self):
         cfg = self._load({"shuffle_mode": "theme_bag", "random_enabled": True, "random_on_start": True})
-        self.assertEqual(cfg["shuffle_triggers"], ["timer", "startup"])
+        self.assertEqual(cfg["shuffle_triggers"], ["timer"])
+        self.assertNotIn("random_on_start", cfg)
 
     def test_trigger_param_clamps_on_load(self):
         cfg = self._load({
             "startup_delay_seconds": 999,
+            "interval_seconds": 5,
             "per_role_random_percent": 3,
             "auto_cooldown_seconds": -50,
             "idle_minutes": 0,
             "clicks_per_shuffle": 500,
         })
-        self.assertEqual(cfg["startup_delay_seconds"], 60)
+        self.assertEqual(cfg["interval_seconds"], 30)
+        self.assertNotIn("startup_delay_seconds", cfg)
         self.assertEqual(cfg["per_role_random_percent"], 10)
         self.assertEqual(cfg["auto_cooldown_seconds"], 0)
         self.assertEqual(cfg["idle_minutes"], 1)
@@ -678,7 +681,7 @@ class TestBackupRestore(unittest.TestCase):
             self._make_theme(icons, "PackB")
             settings = default_settings()
             settings["size"] = 48
-            settings["interval_minutes"] = 15
+            settings["interval_seconds"] = 900
             settings["shuffle_triggers"] = ["timer", "clicks"]
             settings["shuffle_bag"] = ["PackA"]
             settings["active_theme"] = "PackA"
@@ -700,7 +703,7 @@ class TestBackupRestore(unittest.TestCase):
             result = restore_backup(archive, target_icons, settings=target_settings, safety_backup_dir=root / "safety")
             self.assertEqual(sorted(result["restored_themes"]), ["PackA", "PackB"])
             self.assertEqual(target_settings["size"], 48)
-            self.assertEqual(target_settings["interval_minutes"], 15)
+            self.assertEqual(target_settings["interval_seconds"], 900)
             self.assertEqual(target_settings["shuffle_triggers"], ["timer", "clicks"])
             restored = target_icons / "PackA"
             self.assertTrue((restored / "index.theme").is_file())

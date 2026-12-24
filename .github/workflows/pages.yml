@@ -23,9 +23,17 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Enable Pages with the Actions build type (and set up the
+      # environment) before uploading. Without this step deploy-pages
+      # fails after a successful upload when Pages was left on the
+      # legacy branch source.
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
       - name: Build
-        run: python3 site/build.py
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        run: |
+          python3 site/build.py
+          test -s site/dist/index.html
+          test -s site/dist/vi/index.html
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5
         with:
           path: site/dist
       - id: deployment

@@ -69,8 +69,8 @@ class LibraryView:
         self.sidebar = sidebar
 
         left = QVBoxLayout(sidebar)
-        left.setContentsMargins(18, 18, 18, 14)
-        left.setSpacing(12)
+        left.setContentsMargins(12, 12, 12, 10)
+        left.setSpacing(10)
 
         heading_row = QHBoxLayout()
         heading_row.setSpacing(6)
@@ -79,13 +79,6 @@ class LibraryView:
         self.count_lbl = QLabel("")
         self.count_lbl.setObjectName("subtleText")
         heading_row.addWidget(self.count_lbl)
-        # Group packs into folders, like a file manager (FolderTree engine).
-        self.btn_new_folder = make_icon_button("folder", window.tr_key("folder_new"), size=28)
-        window._bind_translation(self.btn_new_folder, "folder_new", setter="setToolTip")
-        self.btn_new_folder.setObjectName("iconBtn")
-        self.btn_new_folder.setFixedSize(28, 28)
-        self.btn_new_folder.clicked.connect(window._prompt_new_pack_folder)
-        heading_row.addWidget(self.btn_new_folder)
         left.addLayout(heading_row)
 
         # Search field with inline leading search glyph.
@@ -126,12 +119,9 @@ class LibraryView:
         window.list.setSpacing(2)
         window.list.currentItemChanged.connect(window._on_library_selection_changed)
         window.list.itemClicked.connect(window._sync_selected_shuffle_mode)
-        window.list.itemChanged.connect(window._on_list_item_checked)
         window.list.itemDoubleClicked.connect(lambda _: window.apply_selected())
         window.list.filesDropped.connect(window._on_files_dropped)
-        window.list.folderToggleRequested.connect(window._on_pack_folder_toggled)
-        window.list.nodeDropRequested.connect(window._on_pack_node_dropped)
-        window.list.folderContextRequested.connect(window._on_pack_folder_context)
+        window.list.itemChanged.connect(window._on_list_item_checked)
         window.list.packContextRequested.connect(window._on_pack_context)
         left.addWidget(window.list, 1)
 
@@ -314,12 +304,10 @@ class LibraryView:
         header_block.addLayout(pack_actions)
         right.addLayout(header_block)
 
-        preview_folders = window.settings.get("preview_cursor_folders")
         window.preview = CursorPreviewWidget(
             window.i18n,
             inherit_enabled=bool(window.settings.get("preview_inherit_parent", True)),
             collapsed=bool(window.settings.get("preview_collapsed", False)),
-            folder_layouts=preview_folders if isinstance(preview_folders, dict) else None,
         )
         window.preview.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
         window.preview.setMinimumHeight(280)
@@ -328,7 +316,6 @@ class LibraryView:
         window.preview.previewCursorReleased.connect(window._on_preview_cursor_released)
         window.preview.mappingChanged.connect(window._on_cursor_mapping_changed)
         window.preview.restoreRequested.connect(window._on_restore_cursor_mappings)
-        window.preview.foldersChanged.connect(window._on_preview_folders_changed)
         window.preview.collapsedChanged.connect(window._on_preview_collapsed_changed)
         right.addWidget(window.preview, 1)
         self._preview_layout_index = right.count() - 1
@@ -523,7 +510,6 @@ class LibraryView:
         self._window.btn_mixed_random.setIcon(svg_icon("shuffle", pal.accent_fg, 14))
         refresh_button_icon(self.btn_refresh)
         refresh_button_icon(self.btn_more)
-        refresh_button_icon(self.btn_new_folder)
 
 
 __all__ = ["LibraryView"]

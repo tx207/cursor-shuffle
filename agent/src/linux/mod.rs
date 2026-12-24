@@ -1,6 +1,7 @@
 //! Linux: SNI tray, a Unix socket for commands, idle time and X11 clicks.
 
 mod clicks;
+mod foreground;
 mod tray;
 
 use std::ffi::{c_char, c_int, c_long};
@@ -281,6 +282,16 @@ impl Desktop {
             .ok()?;
         output.status.success().then_some(ms.max(0.0) / 1000.0)
     }
+
+    /// The focused app, for per-app cursor rules; `None` on Wayland desktops
+    /// without a focused-window API, where the rules stay dormant.
+    pub fn foreground_app_id(&self) -> Option<String> {
+        foreground::foreground_app_id()
+    }
+
+    /// Hotkeys are the desktop's own keybindings on Linux (GNOME custom
+    /// keybindings run the app's CLI), so there is nothing to register here.
+    pub fn sync_hotkeys(&mut self, _bindings: &[crate::hotkeys::HotkeyBinding]) {}
 
     /// Global clicks can only be seen on X11.
     pub fn listen_for_clicks(&mut self, wanted: bool) {
