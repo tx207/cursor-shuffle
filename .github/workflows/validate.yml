@@ -46,7 +46,10 @@ jobs:
             {
               echo "Ubuntu test failures:"
               echo '```text'
-              tail -120 pytest.log
+              awk '/^=+ FAILURES =+/{f=1} /^=+ tests coverage =+/{f=0} /^=+ short test summary/{f=0} f' pytest.log | head -250
+              echo "--- short summary ---"
+              grep -E "^(FAILED|SUBFAILED|ERROR)" pytest.log | tail -40
+              tail -1 pytest.log
               echo '```'
             } > report.md
             gh pr comment "$PR_NUMBER" --body-file report.md || true
@@ -87,7 +90,17 @@ jobs:
         run: |
           if (Test-Path pytest.log) {
             "Windows test failures:" | Out-File -Encoding utf8 report.md
-            Get-Content pytest.log -Tail 120 | Out-File -Encoding utf8 -Append report.md
+            $lines = Get-Content pytest.log
+            $fail = $lines | Select-String -Pattern '^=+ FAILURES'
+            if ($fail) {
+              $start = $fail.LineNumber - 1
+              $lines[$start..([Math]::Min($lines.Count - 1, $start + 249))] | Out-File -Encoding utf8 -Append report.md
+            } else {
+              $lines | Select-Object -Last 120 | Out-File -Encoding utf8 -Append report.md
+            }
+            "--- short summary ---" | Out-File -Encoding utf8 -Append report.md
+            $lines | Select-String -Pattern '^(FAILED|SUBFAILED|ERROR)' | Select-Object -Last 40 | ForEach-Object { $_.Line } | Out-File -Encoding utf8 -Append report.md
+            $lines | Select-Object -Last 1 | Out-File -Encoding utf8 -Append report.md
             gh pr comment $env:PR_NUMBER --body-file report.md
           }
 

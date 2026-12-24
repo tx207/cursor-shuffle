@@ -19,7 +19,8 @@ from cursor_shuffle.ui.views.sidebar import PAGE_CUSTOMIZATION
 
 
 def _row_texts(widget) -> list[str]:
-    return [child.text() for child in widget.findChildren((QLabel, QPushButton))]
+    children = widget.findChildren(QLabel) + widget.findChildren(QPushButton)
+    return [child.text() for child in children]
 
 
 def _row_buttons(widget, text: str) -> list[QPushButton]:
@@ -80,14 +81,16 @@ class CustomizationViewTests(unittest.TestCase):
         self.addCleanup(window.close)
         window._rebuild_app_cursor_controls()
         self.assertEqual(window.app_cursor_list.count(), 0)
-        self.assertTrue(window.app_cursor_empty_lbl.isVisible())
+        # The window itself stays hidden here, so judge the label's own
+        # shown/hidden state rather than its effective visibility.
+        self.assertFalse(window.app_cursor_empty_lbl.isHidden())
 
         window.app_cursor_app_edit.setText("Firefox")
         window.app_cursor_pack_combo.setCurrentIndex(0)
         window._on_app_cursor_add()
         self.assertEqual(window.app_cursor_list.count(), 1)
         self.assertEqual(window.app_cursor_count_lbl.text(), "1 rules")
-        self.assertFalse(window.app_cursor_empty_lbl.isVisible())
+        self.assertTrue(window.app_cursor_empty_lbl.isHidden())
         self.assertEqual(window.settings["app_cursor_mappings"], {"firefox": "PackA"})
 
         window.app_cursor_list.setCurrentRow(0)
