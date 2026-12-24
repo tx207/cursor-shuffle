@@ -4059,6 +4059,27 @@ class MainWindow(QMainWindow):
         except Exception:
             return None
 
+    def _foreground_detection_unavailable(self) -> bool:
+        """Whether the *session* cannot report focused windows at all.
+
+        A momentary miss (nothing focused, or our own window focused) must not
+        show the "detection is unavailable" note; only a platform that has no
+        focused-window API does.
+        """
+        from ..core.app_picker import FOREGROUND_UNAVAILABLE, FOREGROUND_WAYLAND_UNSUPPORTED
+
+        try:
+            from ..platforms.factory import get_backend
+
+            backend = get_backend()
+            status = getattr(backend, "foreground_app_id_status", None)
+            if not callable(status):
+                return backend.foreground_app_id() is None
+            _app_id, state = status()
+            return state in (FOREGROUND_WAYLAND_UNSUPPORTED, FOREGROUND_UNAVAILABLE)
+        except Exception:
+            return True
+
     def _poll_foreground_app(self) -> None:
         app_id = self._foreground_app_id()
         if not app_id:
@@ -4120,7 +4141,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "app_cursor_empty_lbl"):
             self.app_cursor_empty_lbl.setVisible(lst.count() == 0)
         if hasattr(self, "app_cursor_detect_note"):
-            self.app_cursor_detect_note.setVisible(self._foreground_app_id() is None)
+            self.app_cursor_detect_note.setVisible(self._foreground_detection_unavailable())
         self._refresh_pack_hotkey_rows()
 
     def _refresh_pack_hotkey_rows(self) -> None:

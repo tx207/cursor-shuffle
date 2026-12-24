@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import unittest
+import unittest.mock
 from unittest.mock import patch
 
 import pytest
@@ -107,6 +108,54 @@ class AppPickerDialogTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: dialog._count_remaining == 0))
         self.assertEqual(dialog.manual_edit.text(), "")
         self.assertIn("No focused window", dialog.status_lbl.text())
+
+    def test_pick_active_window_self_window_hint(self):
+        dialog = self._make_dialog(
+            focus_reader=lambda: (None, "self_window"), count_seconds=1, tick_ms=5
+        )
+        self.addCleanup(self._teardown, dialog)
+        dialog.btn_pick.click()
+        self.assertTrue(wait_for(lambda: dialog._count_remaining == 0))
+        self.assertEqual(dialog.manual_edit.text(), "")
+        self.assertIn("Cursor Shuffle's own window", dialog.status_lbl.text())
+
+    def test_pick_active_window_never_fills_its_own_identifier(self):
+        """A backend that reports Cursor Shuffle itself must not create a rule."""
+        dialog = self._make_dialog(
+            focus_reader=lambda: ("cursor-shuffle", "ok"), count_seconds=1, tick_ms=5
+        )
+        self.addCleanup(self._teardown, dialog)
+        dialog.btn_pick.click()
+        self.assertTrue(wait_for(lambda: dialog._count_remaining == 0))
+        self.assertEqual(dialog.manual_edit.text(), "")
+        self.assertIn("Cursor Shuffle's own window", dialog.status_lbl.text())
+
+    def test_pick_active_window_unavailable_hint(self):
+        dialog = self._make_dialog(
+            focus_reader=lambda: (None, "unavailable"), count_seconds=1, tick_ms=5
+        )
+        self.addCleanup(self._teardown, dialog)
+        dialog.btn_pick.click()
+        self.assertTrue(wait_for(lambda: dialog._count_remaining == 0))
+        self.assertEqual(dialog.manual_edit.text(), "")
+        self.assertIn("could not be read", dialog.status_lbl.text())
+
+    def test_read_foreground_status_survives_a_failing_backend(self):
+        class BrokenBackend:
+            def foreground_app_id(self):
+                raise RuntimeError("no display")
+
+        dialog = self._make_dialog(backend=BrokenBackend())
+        self.addCleanup(self._teardown, dialog)
+        self.assertEqual(dialog._read_foreground_status(), (None, "unavailable"))
+
+    def test_dialog_without_a_translator_still_shows_real_text(self):
+        dialog = self._make_dialog(i18n=None, focus_reader=lambda: (None, "self_window"))
+        self.addCleanup(self._teardown, dialog)
+        dialog._finish_pick()
+        text = dialog.status_lbl.text()
+        self.assertTrue(text)
+        self.assertNotIn("app_picker_", text)
 
     def test_installed_list_loads_filters_and_select_fills_field(self):
         apps = [
@@ -228,6 +277,22 @@ class AppCursorChooseWindowTests(unittest.TestCase):
         self.assertFalse(hasattr(window, "btn_app_cursor_detect"))
         window._on_app_cursor_picked("firefox")
         self.assertEqual(window.app_cursor_app_edit.text(), "firefox")
+
+    def test_detect_note_only_hides_for_unusable_sessions(self):
+        window = self._make_window()
+        self.addCleanup(window.close)
+        backend = unittest.mock.Mock()
+        with patch("cursor_shuffle.platforms.factory.get_backend", return_value=backend):
+            backend.foreground_app_id_status.return_value = (None, "wayland_unsupported")
+            self.assertTrue(window._foreground_detection_unavailable())
+            backend.foreground_app_id_status.return_value = (None, "unavailable")
+            self.assertTrue(window._foreground_detection_unavailable())
+            # Our own window having the focus is a momentary miss, not a
+            # session that cannot report focus.
+            backend.foreground_app_id_status.return_value = (None, "self_window")
+            self.assertFalse(window._foreground_detection_unavailable())
+            backend.foreground_app_id_status.return_value = ("firefox", "ok")
+            self.assertFalse(window._foreground_detection_unavailable())
 
     def test_choose_button_opens_the_picker_dialog(self):
         window = self._make_window()

@@ -109,6 +109,48 @@ CANONICAL_TO_WIN: dict[str, str] = {v: k for k, v in WIN_CURSOR_MAP.items()}
 
 
 # ---------------------------------------------------------------------------
+# Foreground window probe
+# ---------------------------------------------------------------------------
+
+def _win32_foreground_window() -> tuple[str | None, int | None, bool]:
+    """``(app_id, pid, is_self)`` for the foreground window.
+
+    ``app_id`` is the owning executable's name without ``.exe`` (window class
+    as a fallback), ``pid`` the owning process, and ``is_self`` whether that
+    process is this one.  ``(None, None, False)`` when there is no foreground
+    window or Win32 cannot answer.
+    """
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return None, None, False
+        pid = ctypes.wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        owner = int(pid.value) or None
+        app_id: str | None = None
+        handle = kernel32.OpenProcess(0x1000, False, pid.value)  # QUERY_LIMITED
+        if handle:
+            try:
+                buf = ctypes.create_unicode_buffer(1024)
+                size = ctypes.wintypes.DWORD(len(buf))
+                if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                    name = Path(buf.value).name
+                    if name:
+                        app_id = name[:-4].lower() if name.lower().endswith(".exe") else name.lower()
+            finally:
+                kernel32.CloseHandle(handle)
+        if app_id is None:
+            cls = ctypes.create_unicode_buffer(256)
+            if user32.GetClassNameW(hwnd, cls, len(cls)):
+                app_id = cls.value.strip().lower() or None
+        return app_id, owner, owner is not None and owner == os.getpid()
+    except Exception:
+        return None, None, False
+
+
+# ---------------------------------------------------------------------------
 # Windows Backend Implementation
 # ---------------------------------------------------------------------------
 
@@ -529,35 +571,16 @@ $shortcut.Save()
         """Executable name of the foreground window (``.exe`` stripped).
 
         Falls back to the window class when the owning process cannot be
-        queried; returns ``None`` when there is no foreground window.
+        queried; returns ``None`` when there is no foreground window, or when
+        the foreground window is Cursor Shuffle's own (so the picker and the
+        per-app rules never target the app itself).
         """
-        try:
-            user32 = ctypes.windll.user32
-            kernel32 = ctypes.windll.kernel32
-            hwnd = user32.GetForegroundWindow()
-            if not hwnd:
-                return None
-            pid = ctypes.wintypes.DWORD()
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            handle = kernel32.OpenProcess(0x1000, False, pid.value)  # QUERY_LIMITED
-            if handle:
-                try:
-                    buf = ctypes.create_unicode_buffer(1024)
-                    size = ctypes.wintypes.DWORD(len(buf))
-                    if kernel32.QueryFullProcessImageNameW(
-                        handle, 0, buf, ctypes.byref(size)
-                    ):
-                        name = Path(buf.value).name
-                        if name:
-                            return name[:-4].lower() if name.lower().endswith(".exe") else name.lower()
-                finally:
-                    kernel32.CloseHandle(handle)
-            cls = ctypes.create_unicode_buffer(256)
-            if user32.GetClassNameW(hwnd, cls, len(cls)):
-                return cls.value.strip().lower() or None
-        except Exception:
-            pass
-        return None
+        from ..core.app_picker import is_self_app_id
+
+        app_id, _pid, is_self = _win32_foreground_window()
+        if is_self or is_self_app_id(app_id):
+            return None
+        return app_id
 
     def foreground_app_id_status(self) -> tuple[str | None, str]:
         """``(app_id, status)`` via Win32 (``GetForegroundWindow`` chain).
@@ -567,9 +590,24 @@ $shortcut.Save()
         ``GetWindowThreadProcessId`` -> ``QueryFullProcessImageNameW``,
         ``.exe`` stripped, window-class fallback), so picker rules and
         tray rules agree.
+
+        A foreground window owned by this process is reported as
+        ``self_window``: a modal picker that still has the focus would
+        otherwise hand back its own executable and create a rule for itself.
         """
-        app_id = self.foreground_app_id()
-        return (app_id, "ok") if app_id else (None, "no_window")
+        from ..core.app_picker import (
+            FOREGROUND_NO_WINDOW,
+            FOREGROUND_OK,
+            FOREGROUND_SELF_WINDOW,
+            is_self_app_id,
+        )
+
+        app_id, _pid, is_self = _win32_foreground_window()
+        if is_self or is_self_app_id(app_id):
+            return None, FOREGROUND_SELF_WINDOW
+        if app_id:
+            return app_id, FOREGROUND_OK
+        return None, FOREGROUND_NO_WINDOW
 
     # -----------------------------------------------------------------------
     # Global Mouse Click Listener (Win32 button-state polling)

@@ -6,8 +6,9 @@ All three ways fill the same manual field and are committed through a single
 1. **Pick active window** — count down 3s, then read the focused window
    through the platform backend (Win32 ``GetForegroundWindow`` chain /
    X11 ``WM_CLASS`` via libX11, or ``hyprctl`` on Hyprland).  Sessions that
-   cannot report focus (plain Wayland, headless) get a friendly hint
-   pointing at the other two ways instead of an error.
+   cannot report focus (Wayland without Hyprland, headless) and reports that
+   name Cursor Shuffle's own window get a friendly hint pointing at the other
+   two ways instead of an error.
 2. **Installed apps** — loaded off-thread (``_BackgroundTask``) from the
    Windows Uninstall registry / Start Menu shortcuts or the ``.desktop``
    files under the XDG application directories.  Click an entry to fill the
@@ -35,19 +36,30 @@ from PySide6.QtWidgets import (
 
 from ...core.app_picker import (
     FOREGROUND_NO_WINDOW,
+    FOREGROUND_SELF_WINDOW,
     FOREGROUND_UNAVAILABLE,
     FOREGROUND_WAYLAND_UNSUPPORTED,
     InstalledApp,
     app_id_from_exe_path,
     filter_installed_apps,
+    is_self_app_id,
     load_installed_apps,
     validate_manual_app_id,
 )
-from ...core.i18n import Translator, tr
+from ...core.i18n import EN_TRANSLATIONS, Translator, tr
 from ..deps import dep
 from ..workers import _BackgroundTask
 from ..theme import tokens
 from ..theme.icons import pixmap as svg_pixmap
+
+# Status of a failed "Pick active window" -> the i18n key that explains it.
+# ``no_window`` and unknown statuses fall through to ``app_picker_no_app``.
+_PICK_STATUS_KEYS = {
+    FOREGROUND_WAYLAND_UNSUPPORTED: "app_picker_wayland_hint",
+    FOREGROUND_SELF_WINDOW: "app_picker_self_window",
+    FOREGROUND_UNAVAILABLE: "app_picker_unavailable",
+    FOREGROUND_NO_WINDOW: "app_picker_no_app",
+}
 
 
 class AppPickerDialog(QDialog):
@@ -259,11 +271,31 @@ class AppPickerDialog(QDialog):
         return widget
 
     def _tr(self, key: str, **kwargs) -> str:
+        """Translate ``key``, never raising and never leaking a raw key.
+
+        ``i18n`` is optional (the dialog can be built standalone), so this
+        falls back to the process-wide translator and finally to the bundled
+        English table.
+        """
         if self.i18n is not None:
-            return self.i18n.tr(key, **kwargs)
-        # No translator injected (standalone/dialog-only use): fall back to
-        # the app-wide default instead of leaking the raw i18n key.
-        return tr(key, **kwargs)
+            try:
+                return self.i18n.tr(key, **kwargs)
+            except Exception:
+                pass
+        text = ""
+        try:
+            text = tr(key, **kwargs)
+        except Exception:
+            text = ""
+        if not text or text == key:
+            template = EN_TRANSLATIONS.get(key)
+            if template is None:
+                return text or key
+            try:
+                return template.format(**kwargs)
+            except (KeyError, IndexError, ValueError):
+                return template
+        return text
 
     def retranslate_ui(self) -> None:
         self.setWindowTitle(self._tr("app_picker_title"))
@@ -368,14 +400,16 @@ class AppPickerDialog(QDialog):
         self._set_status("app_picker_countdown", seconds=self._count_remaining)
 
     def _finish_pick(self):
+        """Read the focused window once and report exactly why it failed."""
         app_id, status = self._read_foreground_status()
+        if app_id and is_self_app_id(app_id):
+            # Some shells report our own dialog class before the backend can
+            # match its pid; never turn that into a rule for Cursor Shuffle.
+            app_id, status = None, FOREGROUND_SELF_WINDOW
         if app_id:
             self._apply_selection(app_id, picked=True)
             return
-        if status == FOREGROUND_WAYLAND_UNSUPPORTED:
-            self._set_status("app_picker_wayland_hint")
-        else:
-            self._set_status("app_picker_no_app")
+        self._set_status(_PICK_STATUS_KEYS.get(status, "app_picker_no_app"))
 
     def _select_in_list(self, app_id: str):
         for row in range(self.apps_list.count()):

@@ -331,7 +331,36 @@ def test_classify_foreground_failure():
     assert classify_foreground_failure(is_wayland=False, has_display=False) == FOREGROUND_UNAVAILABLE
     # X11 focus failed (or X11 present but focus lost).
     assert classify_foreground_failure(is_wayland=False, has_display=True) == FOREGROUND_NO_WINDOW
-    assert classify_foreground_failure(is_wayland=True, has_display=True) == FOREGROUND_NO_WINDOW
+    # GNOME/KDE Wayland export DISPLAY for XWayland; XGetInputFocus cannot see
+    # native windows there, so this is a Wayland session, not "no window".
+    assert classify_foreground_failure(is_wayland=True, has_display=True) == FOREGROUND_WAYLAND_UNSUPPORTED
+
+
+def test_session_is_wayland_reads_the_real_session_markers():
+    from cursor_shuffle.core.app_picker import session_is_wayland
+
+    # XWayland keeps DISPLAY set on Wayland; it must not decide the session.
+    assert session_is_wayland({"DISPLAY": ":0"}) is False
+    assert session_is_wayland({"DISPLAY": ":0", "WAYLAND_DISPLAY": "wayland-0"}) is True
+    assert session_is_wayland({"DISPLAY": ":0", "XDG_SESSION_TYPE": "wayland"}) is True
+    assert session_is_wayland({"DISPLAY": ":0", "XDG_SESSION_TYPE": " Wayland "}) is True
+    assert session_is_wayland({"DISPLAY": ":0", "QT_QPA_PLATFORM": "wayland"}) is True
+    assert session_is_wayland({"DISPLAY": ":0", "XDG_SESSION_TYPE": "x11"}) is False
+    assert session_is_wayland({}) is False
+
+
+def test_self_app_ids_reject_cursorshuffle_windows():
+    from cursor_shuffle.core.app_picker import is_self_app_id, self_app_ids
+
+    assert "cursor-shuffle" in self_app_ids()
+    assert "io.github.tx207.cursor-shuffle" in self_app_ids()
+    assert is_self_app_id("Cursor Shuffle") is True
+    assert is_self_app_id("io.github.tx207.cursor-shuffle") is True
+    # A source checkout runs as python; that must stay pickable for other apps.
+    assert is_self_app_id("python3") is False
+    assert is_self_app_id("firefox") is False
+    assert is_self_app_id("") is False
+    assert is_self_app_id(None) is False
 
 
 def test_scan_desktop_apps_is_deterministic(tmp_path):

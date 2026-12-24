@@ -24,14 +24,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Mapping
 
+from .. import APP_ID, APP_NAME, APP_SLUG
 from .app_cursor import normalize_app_id
 
 # Foreground-reporting statuses, mirroring the backend protocol's
-# ``foreground_app_id_status``.  ``wayland_unsupported`` is the only one the
-# picker treats specially: it means "this session cannot report a focused
-# window", so the dialog points at the list/manual paths instead of an error.
+# ``foreground_app_id_status``.  ``wayland_unsupported`` and
+# ``self_window`` are the ones the picker treats specially: the first means
+# "this session cannot report a focused window", the second means the report
+# named Cursor Shuffle itself, and both point at the list/manual paths
+# instead of an error.
 FOREGROUND_OK = "ok"
 FOREGROUND_WAYLAND_UNSUPPORTED = "wayland_unsupported"
+FOREGROUND_SELF_WINDOW = "self_window"
 FOREGROUND_NO_WINDOW = "no_window"
 FOREGROUND_UNAVAILABLE = "unavailable"
 
@@ -504,19 +508,64 @@ def load_installed_apps() -> list[InstalledApp]:
     return scan_desktop_apps(default_desktop_dirs())
 
 
+def session_is_wayland(env: Mapping[str, str] | None = None) -> bool:
+    """Whether this process runs on a Wayland session.
+
+    ``DISPLAY`` is *not* part of the test: GNOME and KDE export it on Wayland
+    too (that is XWayland), so checking it alone makes a Wayland session look
+    like X11.  ``WAYLAND_DISPLAY`` and ``XDG_SESSION_TYPE`` are the reliable
+    signals; ``QT_QPA_PLATFORM`` covers launches that force the Qt Wayland
+    backend (GNOME's application launcher, the AppImage runner).
+    """
+    values = os.environ if env is None else env
+    if str(values.get("WAYLAND_DISPLAY", "")).strip():
+        return True
+    if str(values.get("XDG_SESSION_TYPE", "")).strip().lower() == "wayland":
+        return True
+    return str(values.get("QT_QPA_PLATFORM", "")).strip().lower().startswith("wayland")
+
+
+def self_app_ids() -> frozenset[str]:
+    """Identifiers that name Cursor Shuffle's own windows.
+
+    The backends reject the picker's own window by comparing the focused
+    window's pid with :func:`os.getpid`; this list is the fallback for windows
+    that publish no pid, and it covers the window class Qt derives from
+    ``APP_NAME``/``APP_ID``/the executable name.
+    """
+    ids = {APP_SLUG, APP_ID, "cursor_shuffle", "cursorshuffle", normalize_app_id(APP_NAME)}
+    executable = _basename(sys.executable).lower()
+    if executable.endswith(".exe"):
+        ids.add(executable[:-4])
+    elif executable and "python" not in executable:
+        # Frozen builds (PyInstaller/AppImage) run as the app binary itself;
+        # a source checkout runs as "python3", which must not be listed here
+        # or an unrelated Python app could never be picked.
+        ids.add(executable)
+    return frozenset(ids)
+
+
+def is_self_app_id(app_id: object) -> bool:
+    """Whether ``app_id`` identifies Cursor Shuffle rather than a target app."""
+    normalized = normalize_app_id(app_id)
+    return bool(normalized) and normalized in self_app_ids()
+
+
 def classify_foreground_failure(
     *, is_wayland: bool, has_display: bool, is_hyprland: bool = False
 ) -> str:
     """Status for a ``None`` foreground report (pure, unit-testable).
 
     Hyprland (Wayland with ``hyprctl``) and X11 sessions that simply have
-    no focused window report ``no_window``; plain Wayland without a display
-    reports ``wayland_unsupported`` so the picker can guide the user to the
-    list/manual paths; headless sessions report ``unavailable``.
+    no focused window report ``no_window``.  Any other Wayland session reports
+    ``wayland_unsupported`` — even when ``DISPLAY`` is set, because XWayland
+    cannot see native Wayland windows and ``XGetInputFocus`` either returns
+    nothing or a stale XWayland window, so "no window" would be a lie.  A
+    headless session without any display reports ``unavailable``.
     """
     if is_hyprland:
         return FOREGROUND_NO_WINDOW
-    if is_wayland and not has_display:
+    if is_wayland:
         return FOREGROUND_WAYLAND_UNSUPPORTED
     if not has_display:
         return FOREGROUND_UNAVAILABLE
@@ -526,6 +575,7 @@ def classify_foreground_failure(
 __all__ = [
     "FOREGROUND_NO_WINDOW",
     "FOREGROUND_OK",
+    "FOREGROUND_SELF_WINDOW",
     "FOREGROUND_UNAVAILABLE",
     "FOREGROUND_WAYLAND_UNSUPPORTED",
     "InstalledApp",
@@ -535,10 +585,13 @@ __all__ = [
     "dedupe_installed_apps",
     "default_desktop_dirs",
     "filter_installed_apps",
+    "is_self_app_id",
     "load_installed_apps",
     "parse_desktop_entry",
     "scan_desktop_apps",
     "scan_windows_installed_apps",
+    "self_app_ids",
+    "session_is_wayland",
     "validate_manual_app_id",
     "windows_app_from_uninstall_values",
 ]

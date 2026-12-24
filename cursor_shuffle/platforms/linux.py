@@ -1124,77 +1124,260 @@ class LinuxBackend(PlatformBackend):
     def foreground_app_id(self) -> str | None:
         """Window class of the focused app, when the session can report it.
 
-        X11 sessions answer via libX11 (``XGetInputFocus`` +
-        ``XGetWMClass``); Hyprland via ``hyprctl``.  Other Wayland desktops
-        expose no focused-window API to an unprivileged app, so they
-        return ``None`` and per-app rules stay dormant there.
+        X11 sessions answer via libX11 (``XGetInputFocus`` plus the focused
+        window's ``WM_CLASS`` property); Hyprland via ``hyprctl``.  Other
+        Wayland desktops expose no focused-window API to an unprivileged
+        app, so they return ``None`` and per-app rules stay dormant there.
+        Cursor Shuffle's own windows are never reported, so a rule cannot be
+        created for — or triggered by — the app itself.
         """
-        if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
-            try:
-                proc = subprocess.run(
-                    ["hyprctl", "activewindow", "-j"], text=True,
-                    capture_output=True, timeout=2,
-                )
-                if proc.returncode == 0 and proc.stdout.strip():
-                    import json
+        app_id, _status = self.foreground_app_id_status()
+        return app_id
 
-                    data = json.loads(proc.stdout)
-                    cls = str(data.get("class") or "").strip()
-                    if cls:
-                        return cls.lower()
+    def _hyprland_foreground_app_id(self) -> str | None:
+        """``hyprctl activewindow -j`` window class, or ``None``."""
+        try:
+            proc = subprocess.run(
+                ["hyprctl", "activewindow", "-j"], text=True,
+                capture_output=True, timeout=2,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                import json
+
+                data = json.loads(proc.stdout)
+                cls = str(data.get("class") or "").strip()
+                if cls:
+                    return cls.lower()
+        except Exception:
+            pass
+        return None
+
+    def _x11_foreground_report(self) -> tuple[str | None, int | None]:
+        """``(WM_CLASS, pid)`` of the X11 focused window (empty when unknown)."""
+        x11 = _open_x11_library()
+        if x11 is None:
+            return None, None
+        display = x11.XOpenDisplay(None)
+        if not display:
+            return None, None
+        try:
+            return _x11_foreground_window(x11, display)
+        except Exception:
+            return None, None
+        finally:
+            try:
+                x11.XCloseDisplay(display)
             except Exception:
                 pass
-        if not os.environ.get("DISPLAY"):
-            return None
-        try:
-            import ctypes
-
-            x11 = ctypes.CDLL("libX11.so.6")
-            display = x11.XOpenDisplay(None)
-            if not display:
-                return None
-            try:
-                focus = ctypes.c_ulong()
-                revert = ctypes.c_int()
-                x11.XGetInputFocus.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int)]
-                if not x11.XGetInputFocus(display, ctypes.byref(focus), ctypes.byref(revert)) or not focus.value:
-                    return None
-                res_name = ctypes.c_char_p()
-                res_class = ctypes.c_char_p()
-                x11.XGetWMClass.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_char_p), ctypes.POINTER(ctypes.c_char_p)]
-                if not x11.XGetWMClass(display, focus.value, ctypes.byref(res_name), ctypes.byref(res_class)):
-                    return None
-                return (res_class.value or res_name.value or b"").decode("utf-8", "replace").strip().lower() or None
-            finally:
-                x11.XCloseDisplay(display)
-        except Exception:
-            return None
 
     def foreground_app_id_status(self) -> tuple[str | None, str]:
         """``(app_id, status)``; Wayland without Hyprland/X11 is unsupported.
 
-        The identifier itself comes from :meth:`foreground_app_id`
-        (``WM_CLASS`` via libX11, or ``hyprctl`` on Hyprland — the same
+        The identifier itself comes from the ``WM_CLASS`` property of the
+        focused X11 window (or ``hyprctl`` on Hyprland — the same
         report the Rust agent's ``linux/foreground.rs`` polls, so picker
-        rules and tray rules agree).  ``_NET_WM_PID`` is deliberately not
-        used as a fallback: a PID-derived binary name would not match the
-        agent's ``WM_CLASS`` report and would silently break tray rules.
+        rules and tray rules agree).  ``_NET_WM_PID`` is used only to notice
+        that the focused window belongs to this very process: a pid-derived
+        binary name would not match the agent's ``WM_CLASS`` report and would
+        silently break tray rules.
         """
-        app_id = self.foreground_app_id()
-        if app_id:
-            return app_id, "ok"
-        from ..core.app_picker import classify_foreground_failure
+        from ..core.app_picker import (
+            FOREGROUND_OK,
+            FOREGROUND_SELF_WINDOW,
+            classify_foreground_failure,
+            is_self_app_id,
+        )
 
+        wayland = self._is_wayland_session()
+        has_display = bool(os.environ.get("DISPLAY"))
+        is_hyprland = bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"))
+
+        if is_hyprland:
+            app_id = self._hyprland_foreground_app_id()
+            if app_id:
+                if is_self_app_id(app_id):
+                    return None, FOREGROUND_SELF_WINDOW
+                return app_id, FOREGROUND_OK
+
+        # XWayland also exports DISPLAY on a Wayland session.  Probing X11
+        # there still reports XWayland clients (and Hyprland falls back to it
+        # when ``hyprctl`` fails), as long as a miss is classified as a
+        # Wayland session rather than as "no window".
+        app_id, pid = self._x11_foreground_report() if has_display else (None, None)
+        if pid is not None and pid == os.getpid():
+            return None, FOREGROUND_SELF_WINDOW
+        if app_id:
+            if is_self_app_id(app_id):
+                return None, FOREGROUND_SELF_WINDOW
+            return app_id, FOREGROUND_OK
         return None, classify_foreground_failure(
-            is_wayland=self._is_wayland_session(),
-            has_display=bool(os.environ.get("DISPLAY")),
-            is_hyprland=bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")),
+            is_wayland=wayland,
+            has_display=has_display,
+            is_hyprland=is_hyprland,
         )
 
     @staticmethod
     def _is_wayland_session() -> bool:
-        stype = os.environ.get("XDG_SESSION_TYPE", "").strip().lower()
-        return stype == "wayland" or bool(os.environ.get("WAYLAND_DISPLAY"))
+        from ..core.app_picker import session_is_wayland
+
+        return session_is_wayland()
+
+
+# --- X11 focus probe --------------------------------------------------------
+#
+# Xlib is called through ctypes, so ``restype``/``argtypes`` are declared for
+# every function used here.  Without them ctypes assumes ``c_int`` returns: the
+# 64-bit ``Display*`` is then truncated to 32 bits and the garbage pointer
+# makes ``XGetInputFocus`` fail (or crashes the process).
+#
+# ``WM_CLASS`` is read as a property instead of through ``XGetWMClass``: that
+# helper is missing from ``libX11.so.6`` on several distributions (Debian,
+# Ubuntu), where the resulting ``AttributeError`` used to be swallowed and
+# made "Pick active window" report "no focused window" on a healthy X11
+# session.
+
+_X11_POINTER_ROOT = 1  # 0 = None; 1 = PointerRoot, neither is a real window
+_WM_CLASS = b"WM_CLASS"
+_NET_WM_PID = b"_NET_WM_PID"
+
+
+def _open_x11_library():
+    """``libX11`` with the signatures the focus probe needs, or ``None``."""
+    import ctypes
+
+    try:
+        x11 = ctypes.CDLL("libX11.so.6")
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XCloseDisplay.restype = ctypes.c_int
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        x11.XGetInputFocus.restype = ctypes.c_int
+        x11.XGetInputFocus.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_int),
+        ]
+        x11.XInternAtom.restype = ctypes.c_ulong
+        x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        x11.XGetWindowProperty.restype = ctypes.c_int
+        x11.XGetWindowProperty.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+            ctypes.c_long,
+            ctypes.c_long,
+            ctypes.c_int,
+            ctypes.c_ulong,
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.POINTER(ctypes.POINTER(ctypes.c_ubyte)),
+        ]
+        x11.XFree.restype = ctypes.c_int
+        x11.XFree.argtypes = [ctypes.c_void_p]
+    except (OSError, AttributeError):
+        return None
+    return x11
+
+
+def _x11_focused_window(x11, display) -> int:
+    """Window that holds the X11 input focus, or ``0`` when none does.
+
+    ``None`` and ``PointerRoot`` are both "nothing is focused"; XWayland
+    reports them whenever a native Wayland window has the keyboard focus.
+    """
+    import ctypes
+
+    focus = ctypes.c_ulong(0)
+    revert = ctypes.c_int(0)
+    if not x11.XGetInputFocus(display, ctypes.byref(focus), ctypes.byref(revert)):
+        return 0
+    window = int(focus.value)
+    return 0 if window <= _X11_POINTER_ROOT else window
+
+
+def _x11_window_property(x11, display, window: int, prop: bytes, length: int = 64):
+    """``(format, data)`` of an X window property, or ``None``.
+
+    ``data`` is ``bytes`` for 8-bit properties and a list of ints for 32-bit
+    ones, which Xlib widens to one C ``long`` per item.
+    """
+    import ctypes
+
+    atom = int(x11.XInternAtom(display, prop, 1))
+    if not atom:
+        return None
+    actual_type = ctypes.c_ulong(0)
+    actual_format = ctypes.c_int(0)
+    nitems = ctypes.c_ulong(0)
+    bytes_after = ctypes.c_ulong(0)
+    data = ctypes.POINTER(ctypes.c_ubyte)()
+    try:
+        status = x11.XGetWindowProperty(
+            display,
+            window,
+            atom,
+            0,
+            length,
+            0,
+            0,  # AnyPropertyType
+            ctypes.byref(actual_type),
+            ctypes.byref(actual_format),
+            ctypes.byref(nitems),
+            ctypes.byref(bytes_after),
+            ctypes.byref(data),
+        )
+    except Exception:
+        return None
+    if status != 0 or not data:
+        return None
+    try:
+        fmt = int(actual_format.value)
+        count = int(nitems.value)
+        if fmt == 8:
+            return fmt, ctypes.string_at(data, count)
+        if fmt == 32:
+            values = ctypes.cast(data, ctypes.POINTER(ctypes.c_ulong))
+            return fmt, [int(values[index]) for index in range(count)]
+        return fmt, b""
+    finally:
+        try:
+            x11.XFree(ctypes.cast(data, ctypes.c_void_p))
+        except Exception:
+            pass
+
+
+def _x11_window_pid(x11, display, window: int) -> int | None:
+    """``_NET_WM_PID`` of ``window``, or ``None`` when it publishes none."""
+    if not window:
+        return None
+    prop = _x11_window_property(x11, display, window, _NET_WM_PID, length=1)
+    if not prop or prop[0] != 32 or not prop[1]:
+        return None
+    return int(prop[1][0])
+
+
+def _x11_window_class(x11, display, window: int) -> str | None:
+    """``WM_CLASS`` of ``window`` (the class half), or ``None``."""
+    if not window:
+        return None
+    prop = _x11_window_property(x11, display, window, _WM_CLASS)
+    if not prop or prop[0] != 8:
+        return None
+    parts = [part for part in bytes(prop[1]).split(b"\0") if part]
+    if not parts:
+        return None
+    # WM_CLASS is (instance, class); the class half is the stable rule id.
+    return parts[-1].decode("utf-8", "replace").strip().lower() or None
+
+
+def _x11_foreground_window(x11, display) -> tuple[str | None, int | None]:
+    """``(WM_CLASS, pid)`` of the focused X11 window (``None`` when unknown)."""
+    window = _x11_focused_window(x11, display)
+    if not window:
+        return None, None
+    return _x11_window_class(x11, display, window), _x11_window_pid(x11, display, window)
 
 
 def _read_lines(path: Path) -> list[str]:

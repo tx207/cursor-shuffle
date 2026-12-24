@@ -67,9 +67,10 @@ class PlatformBackend(Protocol):
         """``(app_id, status)`` for the focused app, without raising.
 
         ``status`` is one of ``"ok"``, ``"wayland_unsupported"``,
-        ``"no_window"`` or ``"unavailable"`` (see
-        ``core/app_picker.py``).  The app picker uses it to show a friendly
-        Wayland hint instead of a generic failure.
+        ``"self_window"``, ``"no_window"`` or ``"unavailable"`` (see
+        ``core/app_picker.py``).  The app picker uses it to show the real
+        reason — a Wayland session, its own window, or nothing focused —
+        instead of a generic failure.
         """
 
 
