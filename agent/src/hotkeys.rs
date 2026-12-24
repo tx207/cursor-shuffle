@@ -73,7 +73,7 @@ fn vk_for(key: &str) -> Option<u32> {
 pub fn parse_accel(accel: &str) -> Option<(u32, u32)> {
     let mut modifiers = 0;
     let mut vk = None;
-    for part in accel.split(|c| c == '<' || c == '>' || c == '+') {
+    for part in accel.split(['<', '>', '+']) {
         let part = part.trim().to_lowercase();
         if part.is_empty() {
             continue;
