@@ -1001,7 +1001,9 @@ impl Desktop {
         }
         if let Some(tray) = &self.tray {
             // SAFETY: posting to a window of this process.
-            unsafe { PostMessageW(tray.hwnd as Handle, WM_HOTKEYS, 0, 0); }
+            unsafe {
+                PostMessageW(tray.hwnd as Handle, WM_HOTKEYS, 0, 0);
+            }
         }
     }
 

@@ -43,9 +43,10 @@ fn vk_for(key: &str) -> Option<u32> {
         [digit @ b'0'..=b'9'] => return Some(0x30 + u32::from(digit - b'0')),
         _ => {}
     }
-    let number = key.strip_prefix('f')?.parse::<u8>().ok()?;
-    if (1..=12).contains(&number) {
-        return Some(0x6F + u32::from(number));
+    if let Some(number) = key.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()) {
+        if (1..=12).contains(&number) {
+            return Some(0x6F + u32::from(number));
+        }
     }
     Some(match key {
         "up" => 0x26,
