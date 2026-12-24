@@ -1027,9 +1027,8 @@ impl Desktop {
             let mut buffer = [0u16; 1024];
             let mut size = buffer.len() as u32;
             // SAFETY: `buffer` holds `size` units for the call.
-            let ok = unsafe {
-                QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size)
-            };
+            let ok =
+                unsafe { QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size) };
             // SAFETY: the handle opened above.
             unsafe { CloseHandle(handle) };
             if ok != 0 {

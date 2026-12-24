@@ -74,7 +74,10 @@ mod tests {
     }
 
     fn available() -> Vec<String> {
-        ["web", "editor", "other"].into_iter().map(String::from).collect()
+        ["web", "editor", "other"]
+            .into_iter()
+            .map(String::from)
+            .collect()
     }
 
     #[test]
@@ -111,7 +114,14 @@ mod tests {
             None
         );
         assert_eq!(
-            should_switch(Some("firefox"), None, &mappings(), &available(), "other", false),
+            should_switch(
+                Some("firefox"),
+                None,
+                &mappings(),
+                &available(),
+                "other",
+                false
+            ),
             None
         );
     }
@@ -119,7 +129,14 @@ mod tests {
     #[test]
     fn unmapped_missing_and_current_packs_stay() {
         assert_eq!(
-            should_switch(Some("x"), Some("unmapped"), &mappings(), &available(), "web", false),
+            should_switch(
+                Some("x"),
+                Some("unmapped"),
+                &mappings(),
+                &available(),
+                "web",
+                false
+            ),
             None
         );
         let gone = [("gone".to_owned(), "missing".to_owned())];
@@ -128,7 +145,14 @@ mod tests {
             None
         );
         assert_eq!(
-            should_switch(Some("x"), Some("firefox"), &mappings(), &available(), "web", false),
+            should_switch(
+                Some("x"),
+                Some("firefox"),
+                &mappings(),
+                &available(),
+                "web",
+                false
+            ),
             None
         );
     }
@@ -136,7 +160,14 @@ mod tests {
     #[test]
     fn default_mode_suppresses_everything() {
         assert_eq!(
-            should_switch(Some("x"), Some("firefox"), &mappings(), &available(), "other", true),
+            should_switch(
+                Some("x"),
+                Some("firefox"),
+                &mappings(),
+                &available(),
+                "other",
+                true
+            ),
             None
         );
     }

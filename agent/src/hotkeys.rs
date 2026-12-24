@@ -105,10 +105,7 @@ mod tests {
             parse_accel("Ctrl+Shift+1"),
             Some((MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 0x31))
         );
-        assert_eq!(
-            parse_accel("Win+F12"),
-            Some((MOD_WIN | MOD_NOREPEAT, 0x7B))
-        );
+        assert_eq!(parse_accel("Win+F12"), Some((MOD_WIN | MOD_NOREPEAT, 0x7B)));
         assert_eq!(
             parse_accel("Alt+Space"),
             Some((MOD_ALT | MOD_NOREPEAT, 0x20))
