@@ -4,6 +4,7 @@
 Module          Engine
 ==============  ================================================================
 ``folder_tree``          Nested, collapsible folders over opaque item ids
+``pack_folders``         Pack-library folder model: moves, search visibility, storage
 ``windows_pack``         Windows pack import: role mapping, INF schemes,
                          theme building (native or converted)
 ``wincursor``            Low-level ``.cur``/``.ani`` decode + Xcursor encode
@@ -49,6 +50,9 @@ _LAZY: dict[str, str] = {
     "encode_ani": "xcursor_to_windows",
     "encode_cur": "xcursor_to_windows",
     "encode_windows_cursor": "xcursor_to_windows",
+    "PackFolders": "pack_folders",
+    "JsonFileStore": "pack_folders",
+    "MappingStore": "pack_folders",
 }
 
 __all__ = [
@@ -57,6 +61,9 @@ __all__ = [
     "ConvertOptions",
     "FolderRow",
     "FolderTree",
+    "JsonFileStore",
+    "MappingStore",
+    "PackFolders",
     "convert_windows_file_to_xcursor",
     "convert_windows_pack_to_xcursor",
     "convert_windows_zip_to_xcursor",

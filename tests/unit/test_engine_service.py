@@ -41,17 +41,18 @@ def test_ping_capabilities_and_unknown_actions() -> None:
 
     reply = handle_engine_request({"action": "capabilities"}, context)
     actions = reply["result"]["actions"]
-    assert "ping" in actions and "folder.reconcile" not in actions
-    assert "pack_folders.get" not in actions
+    assert "ping" in actions and "folder.reconcile" in actions
+    assert "pack_folders.get" in actions
 
-    # The folder engine is no longer served by the app-facing dispatch.
+    # Pure folder transforms need no store; store-backed actions are refused
+    # when the host holds no pack library.
     reply = handle_engine_request({"action": "folder.reconcile", "params": {
-        "data": {"version": 1, "children": []}, "item_ids": [],
+        "data": {"version": 1, "children": []}, "item_ids": ["a"],
     }})
-    assert reply["ok"] is False and reply["error"]["code"] == "unknown_action"
+    assert reply["ok"] is True and reply["result"]["tree"]["children"] == [{"kind": "item", "id": "a"}]
 
     reply = handle_engine_request({"action": "pack_folders.get"})
-    assert reply["ok"] is False and reply["error"]["code"] == "unknown_action"
+    assert reply["ok"] is False and reply["error"]["code"] == "no_pack_library"
 
     reply = handle_engine_request({"action": "nope"})
     assert reply["ok"] is False

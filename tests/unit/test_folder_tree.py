@@ -163,3 +163,15 @@ def test_rename_toggle_and_unknown_nodes_are_noops():
     assert not tree.toggle_collapsed("nope")
     assert not tree.move_into("nope", fav)
     assert not tree.move_into("x", "nope-folder")
+
+
+def test_default_folder_is_added_once_and_survives_reload() -> None:
+    from cursor_engines.folder_tree import DEFAULT_FOLDER_ID, FolderTree
+
+    data = FolderTree.default_data()
+    assert [node["id"] for node in data["children"]] == [DEFAULT_FOLDER_ID]
+    assert data["children"][0]["children"] == []
+
+    tree = FolderTree.from_dict(data)
+    assert tree.ensure_default_folder() is False  # already present, no duplicate
+    assert FolderTree.from_dict(tree.to_dict()).to_dict() == data

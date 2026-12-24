@@ -165,13 +165,15 @@
         if (!asset) continue;
         const link = $(`[data-file=${key}]`);
         link.href = asset.browser_download_url;
-        link.querySelector("small").textContent = `${Math.round(asset.size / 1e6)} MB`;
+        link.querySelector("small").textContent = `${asset.name} · ${Math.round(asset.size / 1e6)} MB`;
         if (mine && mine[1] === key) $("#cta").href = asset.browser_download_url;
       }
       $("#version b").textContent = release.tag_name.replace(/^v/, "");
       $("#version").hidden = false;
     })
-    .catch(() => {});  // offline or rate limited: the release page links still work
+    .catch(() => {  // offline or rate limited: the buttons open the release page
+      $$("[data-file]").forEach((a) => (a.querySelector("small").textContent = a.dataset.fallback));
+    });
 
   $("#copy").onclick = async (e) => {
     try { await navigator.clipboard.writeText($("#cmd").textContent); } catch { return; }

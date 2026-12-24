@@ -52,13 +52,13 @@ def fragments(c: dict, root: str) -> dict[str, str]:
             for name, win, linux in c["compat"]),
         "file_rows": "\n".join(
             f'<li><div><h3>{os} <span>{kind}</span></h3><p>{note}</p></div>'
-            f'<a class="btn" data-file="{key}" href="{REPO}/releases/latest" '
+            f'<a class="btn" data-file="{key}" href="{REPO}/releases/latest" data-fallback="{c["dl_fallback"]}" '
             f'aria-label="{c["dl_button"]}: {os} {kind}">{c["dl_button"]}<small></small></a></li>'
             for key, os, kind, note in c["files"]),
         "faq_rows": "\n".join(
             f"<details><summary>{q}</summary><p>{a}</p></details>" for q, a in c["faq"]),
         "js_strings": json.dumps(
-            {k: c[k] for k in ("cta_for", "cursor_off", "cursor_on", "copy", "copied", "pinned")},
+            {k: c[k] for k in ("cta_for", "cursor_off", "cursor_on", "copy", "copied", "pinned", "dl_fallback")},
             ensure_ascii=False),
         "json_ld": json.dumps({
             "@context": "https://schema.org", "@type": "SoftwareApplication",

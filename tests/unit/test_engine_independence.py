@@ -81,9 +81,33 @@ reply = handle_engine_request(
      "params": {"data": tree.to_dict(), "item_ids": ["pack-a"]}},
     EngineContext(mode="headless", version="9.9.9"),
 )
-# Folder actions were dropped from the app-facing dispatch; the engine
-# itself still works standalone (checked above).
-assert reply["ok"] is False and reply["error"]["code"] == "unknown_action", reply
+# Folder actions are served by the engine itself, against any store the host
+# hands in (here a plain dict); without a store they are refused.
+from cursor_engines.pack_folders import MappingStore
+
+settings: dict = {}
+def call(action, params, context):
+    return handle_engine_request({"id": 4, "action": action, "params": params}, context)
+
+ctx = EngineContext(mode="headless", version="9.9.9",
+                    folder_store=MappingStore(settings, "pack_folders"))
+assert reply["ok"] is True, reply
+stored = call("pack_folders.set", {"tree": {"version": 1, "children": [
+    {"kind": "item", "id": "pack-a"}, {"kind": "item", "id": "pack-b"}]}}, ctx)
+assert stored["ok"] is True, stored
+created = call("pack_folders.create", {"name": "Favs", "with_item": "pack-a"}, ctx)
+assert created["ok"] and created["result"]["folder_id"], created
+folder = created["result"]["folder_id"]
+toggled = call("pack_folders.toggle", {"id": folder}, ctx)
+assert toggled["ok"] and toggled["result"]["collapsed"] is True, toggled  # open -> closed
+moved = call("pack_folders.move", {"id": "pack-b", "mode": "into", "target": folder}, ctx)
+assert moved["ok"] is True and moved["result"]["moved"] is True, moved
+folder_node = next(c for c in settings["pack_folders"]["children"] if c.get("id") == folder)
+assert [c["id"] for c in folder_node["children"]] == ["pack-a", "pack-b"], folder_node
+bad = call("pack_folders.move", {"id": "pack-a", "mode": "sideways", "target": folder}, ctx)
+assert bad["ok"] is False and bad["error"]["code"] == "invalid_params", bad
+no_store = call("pack_folders.get", {}, EngineContext(mode="headless", version="9.9.9"))
+assert no_store["ok"] is False and no_store["error"]["code"] == "no_pack_library", no_store
 ping = handle_engine_request({"action": "ping"}, EngineContext(mode="headless", version="9.9.9"))
 assert ping["result"]["version"] == "9.9.9" and ping["result"]["mode"] == "headless"
 

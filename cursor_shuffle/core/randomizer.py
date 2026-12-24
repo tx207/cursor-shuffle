@@ -16,6 +16,7 @@ from typing import Any
 
 from .. import APP_SLUG, APP_VERSION, LEGACY_CONFIG_DIRS
 
+from cursor_engines.folder_tree import FolderTree
 from cursor_engines.windows_pack import CANONICAL_ROLES
 from .host_env import user_dir
 
@@ -140,6 +141,8 @@ def default_settings() -> dict:
         "random_enabled": True,
         "random_pool_mode": "selected",
         "random_included": [],
+        "pack_folders": FolderTree.default_data(),
+        "default_folder_seeded": True,
         "random_included_initialized": False,
         "shuffle_bag": [],
         "last_random_at": 0.0,
@@ -362,7 +365,13 @@ def sanitize_settings(settings: dict) -> None:
         for theme_id, mappings in settings["cursor_mappings"].items()
         if isinstance(mappings, dict)
     }
-    settings.pop("pack_folders", None)
+    folders = FolderTree.from_dict(settings.get("pack_folders"))
+    # Libraries created before the default folder existed get it once.  If the
+    # user removes it later it stays removed.
+    if not settings.get("default_folder_seeded"):
+        folders.ensure_default_folder()
+        settings["default_folder_seeded"] = True
+    settings["pack_folders"] = folders.to_dict()
     settings.pop("preview_cursor_folders", None)
     settings["pack_hotkeys"] = {
         str(theme_id): str(accel)

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from ..theme import tokens
 from ..theme.icons import icon as svg_icon
 from ..theme.icons import pixmap as svg_pixmap
-from ..components.library_list import ThemeItemDelegate, ThemeLibraryList
+from ..components.library_list import ROLE_FOLDER, ThemeItemDelegate, ThemeLibraryList
 from ..components.preview import CursorPreviewWidget
 from ..state import LIBRARY_EMPTY, LIBRARY_NO_RESULTS
 from ..theme.tokens import (
@@ -79,6 +79,10 @@ class LibraryView:
         self.count_lbl = QLabel("")
         self.count_lbl.setObjectName("subtleText")
         heading_row.addWidget(self.count_lbl)
+        window.btn_new_folder = make_icon_button("folder", window.tr_key("folder_new"), size=26)
+        window._bind_translation(window.btn_new_folder, "folder_new", setter="setToolTip")
+        window.btn_new_folder.clicked.connect(lambda: window._new_folder())
+        heading_row.addWidget(window.btn_new_folder)
         left.addLayout(heading_row)
 
         # Search field with inline leading search glyph.
@@ -119,10 +123,16 @@ class LibraryView:
         window.list.setSpacing(2)
         window.list.currentItemChanged.connect(window._on_library_selection_changed)
         window.list.itemClicked.connect(window._sync_selected_shuffle_mode)
-        window.list.itemDoubleClicked.connect(lambda _: window.apply_selected())
+        window.list.itemDoubleClicked.connect(
+            lambda item: None if item.data(ROLE_FOLDER) else window.apply_selected()
+        )
         window.list.filesDropped.connect(window._on_files_dropped)
         window.list.itemChanged.connect(window._on_list_item_checked)
         window.list.packContextRequested.connect(window._on_pack_context)
+        window.list.folderToggled.connect(window._on_folder_toggled)
+        window.list.packDropped.connect(window._on_pack_dropped)
+        window.list.folderContextRequested.connect(window._on_folder_context)
+        window.list.emptyContextRequested.connect(window._on_empty_library_context)
         left.addWidget(window.list, 1)
 
         # Empty / no-results state card overlaid on the list area.
@@ -503,6 +513,7 @@ class LibraryView:
     def refresh_icons(self) -> None:
         pal = tokens.palette()
         self._search_icon.setPixmap(svg_pixmap("search", pal.text_muted, 14))
+        self._window.btn_new_folder.setIcon(svg_icon("folder", pal.text_secondary, 14))
         self.btn_import.setIcon(svg_icon("plus", pal.text_on_accent, 15))
         self._window.btn_open_dir.setIcon(svg_icon("folder", pal.text_secondary, 14))
         self._window.btn_delete.setIcon(svg_icon("trash", pal.danger, 14))

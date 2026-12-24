@@ -100,7 +100,7 @@ class CustomizationView:
         window._bind_translation(window.btn_app_cursor_detect, "btn_app_cursor_detect")
         window.btn_app_cursor_detect.clicked.connect(window._on_app_cursor_detect)
         app_row.addWidget(window.btn_app_cursor_detect)
-        layout.addWidget(app_row)
+        layout.addLayout(app_row)
 
         pack_row = QHBoxLayout()
         pack_row.setSpacing(10)
@@ -111,7 +111,7 @@ class CustomizationView:
         window._bind_translation(window.btn_app_cursor_add, "btn_app_cursor_add")
         window.btn_app_cursor_add.clicked.connect(window._on_app_cursor_add)
         pack_row.addWidget(window.btn_app_cursor_add)
-        layout.addWidget(pack_row)
+        layout.addLayout(pack_row)
 
         header_row = QHBoxLayout()
         header_row.setSpacing(10)
@@ -119,7 +119,7 @@ class CustomizationView:
         window.app_cursor_count_lbl.setObjectName("infoPill")
         header_row.addWidget(window.app_cursor_count_lbl)
         header_row.addStretch()
-        layout.addWidget(header_row)
+        layout.addLayout(header_row)
 
         window.app_cursor_list = QListWidget()
         window.app_cursor_list.setObjectName("libraryList")
@@ -138,7 +138,7 @@ class CustomizationView:
         window._bind_translation(window.btn_app_cursor_remove, "btn_app_cursor_remove")
         window.btn_app_cursor_remove.clicked.connect(window._on_app_cursor_remove)
         remove_row.addWidget(window.btn_app_cursor_remove)
-        layout.addWidget(remove_row)
+        layout.addLayout(remove_row)
 
     def _build_pack_hotkeys_card(self) -> None:
         """Per-pack hotkeys: one shortcut per pack, applied instantly."""

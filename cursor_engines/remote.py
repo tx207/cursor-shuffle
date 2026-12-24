@@ -40,9 +40,16 @@ __all__ = [
     "convert_windows_zip_to_xcursor",
     "convert_xcursor_file_to_windows",
     "convert_xcursor_theme_to_windows",
+    "folder_flatten",
+    "folder_reconcile",
     "folder_sanitize",
+    "pack_folders_create",
     "pack_folders_get",
+    "pack_folders_move",
+    "pack_folders_rename",
     "pack_folders_set",
+    "pack_folders_toggle",
+    "pack_folders_ungroup",
     "ping",
 ]
 
@@ -190,6 +197,34 @@ def pack_folders_get() -> dict:
 
 def pack_folders_set(tree: dict) -> dict:
     return call_engine("pack_folders.set", {"tree": tree})
+
+
+def folder_reconcile(data, item_ids) -> dict:
+    return call_engine("folder.reconcile", {"data": data, "item_ids": list(item_ids)})
+
+
+def folder_flatten(data, include_collapsed: bool = True) -> dict:
+    return call_engine("folder.flatten", {"data": data, "include_collapsed": include_collapsed})
+
+
+def pack_folders_move(node_id: str, mode: str = "into", target: str = "") -> dict:
+    return call_engine("pack_folders.move", {"id": node_id, "mode": mode, "target": target})
+
+
+def pack_folders_create(name: str, parent: str = "", with_item: str | None = None) -> dict:
+    return call_engine("pack_folders.create", {"name": name, "parent": parent, "with_item": with_item})
+
+
+def pack_folders_rename(folder_id: str, name: str) -> dict:
+    return call_engine("pack_folders.rename", {"id": folder_id, "name": name})
+
+
+def pack_folders_toggle(folder_id: str) -> dict:
+    return call_engine("pack_folders.toggle", {"id": folder_id})
+
+
+def pack_folders_ungroup(folder_id: str) -> dict:
+    return call_engine("pack_folders.ungroup", {"id": folder_id})
 
 
 def convert_windows_pack_to_xcursor(source, install_root, theme_name=None) -> dict:

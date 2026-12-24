@@ -45,12 +45,14 @@ from PySide6.QtGui import (
 )
 from PySide6.QtNetwork import QLocalServer
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QDialog,
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QListWidgetItem,
     QMainWindow,
     QMenu,
     QProgressDialog,
@@ -75,6 +77,8 @@ from ..cursors.cursor_customization import (
     mixed_theme_sources,
     remove_custom_cursor_theme,
 )
+from cursor_engines.folder_tree import ROOT_ID
+from cursor_engines.pack_folders import MappingStore, PackFolders
 from cursor_engines.windows_pack import (
     install_theme,
     looks_like_windows_pack,
@@ -137,8 +141,13 @@ from .components.library_list import (
     ROLE_ACTIVE,
     ROLE_ACTIVE_TAG,
     ROLE_COUNT,
+    ROLE_DEPTH,
+    ROLE_FOLDER,
+    ROLE_FOLDER_COLLAPSED,
+    ROLE_FOLDER_COUNT,
     ROLE_GENERATED,
     ROLE_ID,
+    ROLE_NODE_ID,
     ROLE_MISSING_ROLES,
     ROLE_MISSING_TAG,
     ROLE_MIXED,
@@ -146,6 +155,7 @@ from .components.library_list import (
     ROLE_PATH,
     ROLE_POOL_TAG,
     ROLE_SUBTITLE,
+    ROLE_UNDER_COLLAPSED,
     ROLE_USER,
     ROLE_VIRTUAL,
 )
@@ -1163,13 +1173,20 @@ class MainWindow(QMainWindow):
 
     # --- cursor_engines requests over IPC (other-app calling surface) -------
     def _engine_context(self):
-        """The live capabilities handed to ``cursor_engines.service``."""
+        """The live capabilities handed to ``cursor_engines.service``.
+
+        The window's own settings hold the pack-folder tree, so IPC folder
+        changes go through the same engine and refresh this library.
+        """
+        from cursor_engines.pack_folders import MappingStore
         from cursor_engines.service import EngineContext
 
         return EngineContext(
             mode="window",
             version=APP_VERSION,
             window_visible=self.isVisible(),
+            folder_store=MappingStore(self.settings, "pack_folders", on_write=self._save_settings_soon),
+            folder_on_change=self._on_pack_folders_changed,
         )
 
     @staticmethod
@@ -1957,7 +1974,7 @@ class MainWindow(QMainWindow):
             visible_rows = sum(
                 1
                 for i in range(self.list.count())
-                if not self.list.item(i).isHidden()
+                if not self.list.item(i).isHidden() and not self.list.item(i).data(ROLE_FOLDER)
             )
         filter_active = bool(
             hasattr(self, "search") and self.search.text().strip()
@@ -2664,47 +2681,220 @@ class MainWindow(QMainWindow):
         return -1
 
     def _fill_library_rows(self) -> None:
-        """Rebuild list rows from the scanned packs without emitting signals."""
-        from PySide6.QtWidgets import QListWidgetItem
+        """Rebuild list rows from the scanned packs without emitting signals.
 
+        Mixed rows come first; everything else follows the folder engine's
+        rows, folder headers included.  Collapsed folders' packs are marked so
+        filtering can hide them.
+        """
         included_set = set(self.settings.get("random_included", []))
+        rows = self._pack_folders().rows(self._library_pack_ids())
+        packs = {str(t["id"]): t for t in self.themes if not is_mixed_theme(t)}
         self._populating_list = True
         # Do not let list.clear()/setCurrentRow() trigger a transient empty
         # details panel and a second preview decode.  Details are synchronized
         # explicitly once after the new row has been selected.
         signals_were_blocked = self.list.blockSignals(True)
         try:
-            self.list.clear()
-            for theme in self.themes:
-                item = QListWidgetItem()
-                self._fill_library_item(item, theme, included_set)
-                self.list.addItem(item)
+            with self._keep_library_scroll():
+                self.list.clear()
+                for theme in self.themes:
+                    if is_mixed_theme(theme):
+                        item = QListWidgetItem()
+                        self._fill_library_item(item, theme, included_set)
+                        self.list.addItem(item)
+                for row in rows:
+                    if row.kind == "folder":
+                        item = self._folder_item(row)
+                    else:
+                        theme = packs.get(row.node_id)
+                        if theme is None:
+                            continue
+                        item = QListWidgetItem()
+                        self._fill_library_item(item, theme, included_set)
+                        item.setData(ROLE_NODE_ID, row.node_id)
+                        item.setData(ROLE_DEPTH, row.depth)
+                        item.setData(ROLE_UNDER_COLLAPSED, row.under_collapsed)
+                    self.list.addItem(item)
         finally:
             self.list.blockSignals(signals_were_blocked)
             self._populating_list = False
         self._refresh_pack_shortcuts()
 
+    @contextmanager
+    def _keep_library_scroll(self, reveal_id: str = ""):
+        """Keep the library list where it was after a rebuild.
+
+        Clearing and refilling the list resets its scroll bar.  Without
+        ``reveal_id`` the old position comes back.  With it (a folder that was
+        just opened) the list scrolls so that folder header is at the top and
+        its packs are in view.  Both happen at once and again after the layout
+        settles.
+        """
+        bar = self.list.verticalScrollBar()
+        position = bar.value()
+        try:
+            yield
+        finally:
+            if reveal_id:
+                def place() -> None:
+                    item = self._folder_header(reveal_id)
+                    if item is not None:
+                        self.list.scrollToItem(item, QAbstractItemView.ScrollHint.PositionAtTop)
+
+                place()
+                QTimer.singleShot(0, place)
+            else:
+                bar.setValue(position)
+                QTimer.singleShot(0, lambda: bar.setValue(position))
+
+    def _folder_header(self, folder_id: str) -> QListWidgetItem | None:
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            if item.data(ROLE_FOLDER) and str(item.data(ROLE_NODE_ID) or "") == folder_id:
+                return item
+        return None
+
+    def _folder_item(self, row) -> QListWidgetItem:
+        item = QListWidgetItem(row.name)
+        # Enabled but not selectable or checkable: the rows stay in the
+        # keyboard order, and a click is handled as a toggle by the list.
+        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        item.setData(ROLE_FOLDER, True)
+        item.setData(ROLE_NODE_ID, row.node_id)
+        item.setData(ROLE_DEPTH, row.depth)
+        item.setData(ROLE_FOLDER_COLLAPSED, row.collapsed)
+        item.setData(ROLE_FOLDER_COUNT, row.item_count)
+        item.setData(ROLE_UNDER_COLLAPSED, row.under_collapsed)
+        item.setData(ROLE_ACTIVE, False)
+        item.setToolTip(row.name)
+        return item
+
+    # --- Pack folders -----------------------------------------------------
+    def _pack_folders(self) -> PackFolders:
+        """The pack-folder engine over the live settings (the same one IPC uses)."""
+        return PackFolders(
+            MappingStore(self.settings, "pack_folders", on_write=self._save_settings_soon),
+            on_change=self._on_pack_folders_changed,
+        )
+
+    def _library_pack_ids(self) -> list[str]:
+        """Ids of the packs that live in the folder tree (Mixed stays pinned on top)."""
+        return [str(t["id"]) for t in self.themes if not is_mixed_theme(t)]
+
+    def _on_pack_folders_changed(self) -> None:
+        """A folder change, from this window or an IPC caller: redraw, keep the scroll."""
+        if hasattr(self, "list") and not self._populating_list:
+            self._refresh_library_rows()
+
+    def _on_folder_toggled(self, folder_id: str) -> None:
+        header = self._folder_header(folder_id)
+        opening = bool(header is not None and header.data(ROLE_FOLDER_COLLAPSED))
+        # The refresh that toggle() triggers reads this to scroll to the folder.
+        self._reveal_folder_id = folder_id if opening else ""
+        try:
+            self._pack_folders().toggle(folder_id, self._library_pack_ids())
+        finally:
+            self._reveal_folder_id = ""
+
+    def _on_pack_dropped(self, pack_id: str, mode: str, target: str) -> None:
+        self._pack_folders().move(pack_id, mode, target, self._library_pack_ids())
+        self._select_pack_id(pack_id)
+
+    def _new_folder(self, parent_id: str = ROOT_ID, with_pack: str | None = None) -> None:
+        name, ok = QInputDialog.getText(
+            self,
+            self.tr_key("folder_new_title"),
+            self.tr_key("folder_name_label"),
+            text=self.tr_key("folder_new"),
+        )
+        if ok and name.strip():
+            self._pack_folders().create(
+                name, parent_id=parent_id, with_item=with_pack, known_ids=self._library_pack_ids()
+            )
+
+    def _rename_folder(self, folder_id: str) -> None:
+        current = self._pack_folders().tree(self._library_pack_ids()).folder_name(folder_id)
+        name, ok = QInputDialog.getText(
+            self,
+            self.tr_key("folder_rename_title"),
+            self.tr_key("folder_name_label"),
+            text=current,
+        )
+        if ok:
+            self._pack_folders().rename(folder_id, name, self._library_pack_ids())
+
+    def _ungroup_folder(self, folder_id: str) -> None:
+        if self._pack_folders().ungroup(folder_id, self._library_pack_ids()):
+            self.show_toast(self.tr_key("folder_ungroup_toast"), kind="success")
+
+    def _select_pack_id(self, pack_id: str) -> None:
+        """Keep a moved pack selected without reloading its details."""
+        for i in range(self.list.count()):
+            if self.list.item(i).data(ROLE_ID) == pack_id:
+                blocked = self.list.blockSignals(True)
+                try:
+                    self.list.setCurrentRow(i)
+                finally:
+                    self.list.blockSignals(blocked)
+                break
+
+    def _add_move_to_folder_menu(self, menu: QMenu, pack_id: str) -> None:
+        pack_folders = self._pack_folders()
+        known = self._library_pack_ids()
+        sub = menu.addMenu(self.tr_key("folder_move_to"))
+        sub.addAction(self.tr_key("folder_top_level"), lambda: self._on_pack_dropped(pack_id, "into", ""))
+        folders = [row for row in pack_folders.rows(known) if row.kind == "folder"]
+        if folders:
+            sub.addSeparator()
+        parent = pack_folders.tree(known).parent_of(pack_id)
+        for row in folders:
+            if row.node_id == parent:
+                continue  # already here
+            label = "    " * row.depth + row.name
+            sub.addAction(label, lambda fid=row.node_id: self._on_pack_dropped(pack_id, "into", fid))
+        menu.addAction(
+            self.tr_key("folder_new_with_item"),
+            lambda: self._new_folder(with_pack=pack_id),
+        )
+
+    def _on_folder_context(self, folder_id: str, pos) -> None:
+        menu = QMenu(self)
+        menu.addAction(self.tr_key("folder_new_subfolder"), lambda: self._new_folder(folder_id))
+        menu.addAction(self.tr_key("folder_rename"), lambda: self._rename_folder(folder_id))
+        menu.addSeparator()
+        menu.addAction(self.tr_key("folder_ungroup"), lambda: self._ungroup_folder(folder_id))
+        menu.exec(pos)
+
+    def _on_empty_library_context(self, pos) -> None:
+        menu = QMenu(self)
+        menu.addAction(self.tr_key("folder_new"), lambda: self._new_folder())
+        menu.exec(pos)
+
     def _refresh_library_rows(self, preserve_id: str | None = None) -> None:
-        """Rebuild the library after a change, keeping the selection."""
+        """Rebuild the library after a change, keeping the selection and the scroll."""
         if preserve_id is None:
             current = self.selected()
             preserve_id = current["id"] if current else ""
-        self._fill_library_rows()
-        self.filter_themes(self.search.text())
-        target_row = -1
-        if preserve_id:
-            for i in range(self.list.count()):
-                if self.list.item(i).data(ROLE_ID) == preserve_id:
-                    target_row = i
-                    break
-        if target_row < 0:
-            target_row = self._first_pack_row()
-        if target_row >= 0:
-            blocked = self.list.blockSignals(True)
-            try:
-                self.list.setCurrentRow(target_row)
-            finally:
-                self.list.blockSignals(blocked)
+        reveal_id = getattr(self, "_reveal_folder_id", "")
+        self._reveal_folder_id = ""
+        with self._keep_library_scroll(reveal_id):
+            self._fill_library_rows()
+            self.filter_themes(self.search.text())
+            target_row = -1
+            if preserve_id:
+                for i in range(self.list.count()):
+                    if self.list.item(i).data(ROLE_ID) == preserve_id:
+                        target_row = i
+                        break
+            if target_row < 0:
+                target_row = self._first_pack_row()
+            if target_row >= 0:
+                blocked = self.list.blockSignals(True)
+                try:
+                    self.list.setCurrentRow(target_row)
+                finally:
+                    self.list.blockSignals(blocked)
         self.list.viewport().update()
 
     def _on_pack_context(self, theme_id: str, pos) -> None:
@@ -2714,6 +2904,9 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         menu.addAction(self.tr_key("btn_apply_selected"), lambda: self._apply_pack_by_id(theme_id))
         menu.addSeparator()
+        if not is_mixed_theme(theme):
+            self._add_move_to_folder_menu(menu, theme_id)
+            menu.addSeparator()
         if self.settings.get("pack_hotkeys", {}).get(theme_id):
             menu.addAction(
                 self.tr_key("act_clear_pack_hotkey"),
@@ -2811,6 +3004,8 @@ class MainWindow(QMainWindow):
         self._populating_list = True
         for i in range(self.list.count()):
             it = self.list.item(i)
+            if it.data(ROLE_FOLDER):
+                continue
             theme_id = it.data(ROLE_ID)
             if bool(it.data(ROLE_GENERATED)) or is_generated_theme_id(theme_id):
                 it.setCheckState(Qt.CheckState.Unchecked)
@@ -2833,6 +3028,8 @@ class MainWindow(QMainWindow):
         included: list[str] = []
         for i in range(self.list.count()):
             it = self.list.item(i)
+            if it.data(ROLE_FOLDER):
+                continue
             checked = wanted(it)
             it.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
             if checked:
@@ -2864,11 +3061,16 @@ class MainWindow(QMainWindow):
         return bool(new)
 
     def filter_themes(self, text: str) -> None:
+        """Show the rows that match, folders included (see ``PackFolders.visible``)."""
         q = text.lower().strip()
         mode = self.source_filter.currentIndex()
         filter_active = bool(q or mode != 0)
+        matched: set[str] = set()
+        rows: list[tuple[QListWidgetItem, bool]] = []
         for i in range(self.list.count()):
             item = self.list.item(i)
+            if item.data(ROLE_FOLDER):
+                continue
             # Mixed is generated by the app, not a user-imported pack.
             is_mixed = bool(item.data(ROLE_MIXED))
             is_user = bool(item.data(ROLE_USER)) and not is_mixed
@@ -2880,7 +3082,20 @@ class MainWindow(QMainWindow):
                 or (mode == 3 and is_checked)
             )
             match_text = q in item.text().lower() or q in str(item.data(ROLE_ID) or "").lower()
-            item.setHidden(not (match_source and match_text))
+            ok = match_source and match_text
+            if ok and item.data(ROLE_ID):
+                matched.add(str(item.data(ROLE_ID)))
+            rows.append((item, ok))
+        shown = self._pack_folders().visible(matched if filter_active else None)
+        for item, ok in rows:
+            if item.data(ROLE_NODE_ID):  # a row of the folder tree
+                item.setHidden(str(item.data(ROLE_NODE_ID)) not in shown)
+            else:  # Mixed and other rows outside the tree
+                item.setHidden(filter_active and not ok)
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            if item.data(ROLE_FOLDER):
+                item.setHidden(str(item.data(ROLE_NODE_ID) or "") not in shown)
         self._update_status_indicator()
 
     def selected(self) -> dict | None:
@@ -3087,6 +3302,8 @@ class MainWindow(QMainWindow):
         check.setChecked(separate)
 
     def _on_library_selection_changed(self, current, previous) -> None:
+        if current is not None and current.data(ROLE_FOLDER):
+            return  # keyboard focus on a folder header: keep the pack shown
         self._sync_selected_shuffle_mode(current)
         self.show_details(current, previous)
         preview = self.preview if current is not None and self.preview.isVisible() else None
@@ -3100,6 +3317,8 @@ class MainWindow(QMainWindow):
         changed = False
         for i in range(self.list.count()):
             it = self.list.item(i)
+            if it.data(ROLE_FOLDER):
+                continue
             active = self._is_active_pack(it.data(ROLE_ID))
             if bool(it.data(ROLE_ACTIVE)) != active:
                 it.setData(ROLE_ACTIVE, active)

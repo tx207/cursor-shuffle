@@ -7,6 +7,7 @@ Thư mục này chứa **implementation thật** của các engine dùng lại �
 | File | Engine | Import chính |
 |---|---|---|
 | `folder_tree.py` | Thư mục lồng nhau (tạo/đổi tên/ungroup, collapse, kéo-thả, reconcile) trên các item id bất kỳ | `from cursor_engines.folder_tree import FolderTree` |
+| `pack_folders.py` | Quản lý thư mục pack trên store (`MappingStore`, `JsonFileStore`), dòng hiển thị, lọc | `from cursor_engines.pack_folders import PackFolders` |
 | `windows_pack.py` | Import pack Windows: bảng role/alias, parse `install.inf`, map role, build theme (giữ nguyên `.cur`/`.ani` hoặc convert) | `from cursor_engines.windows_pack import build_windows_theme` |
 | `wincursor/` | Decode `.cur`/`.ani` cấp thấp + encode Xcursor (`decode_cur`, `encode_xcursor`, `read_xcursor`, `ConvertOptions`) | `from cursor_engines.wincursor import convert_cursor_file` |
 | `windows_to_xcursor.py` | Chuyển pack Windows `.cur`/`.ani` (folder, ZIP, `.inf`, file lẻ) → theme Xcursor | `from cursor_engines.windows_to_xcursor import convert_windows_pack_to_xcursor` |
@@ -88,6 +89,30 @@ Dữ liệu vào luôn được sanitize: id item trùng bị loại, độ sâu
 project khác chỉ cần copy nguyên file `cursor_engines/folder_tree.py`
 thành `folder_tree.py` của bạn và sửa import tương ứng — không cần cả
 `cursor_engines`.
+
+### Quản lý thư mục pack — `pack_folders.py`
+
+`PackFolders` gom mọi thao tác thư mục của thư viện pack trên một **store**:
+`MappingStore(dict)` (ví dụ `settings`) hoặc `JsonFileStore(path)` (file JSON,
+ghi nguyên tử, giữ các khóa khác). Không cần Qt.
+
+```python
+from cursor_engines.pack_folders import JsonFileStore, PackFolders
+
+folders = PackFolders(JsonFileStore("settings.json", "pack_folders"),
+                      on_change=lambda: print("đổi rồi"))
+known = ["pack-a", "pack-b", "pack-c"]                 # các pack đang có
+
+fid = folders.create("Yêu thích", with_item="pack-a", known_ids=known)
+folders.move("pack-b", "into", fid, known)              # mode: into | before | after
+folders.toggle(fid, known)                              # đóng/mở, trả về trạng thái collapsed
+rows = folders.rows(known)                              # thứ tự hiển thị, cả con của thư mục đóng
+shown = folders.visible({"pack-b"}, known)              # id hiển thị khi tìm kiếm (mở mọi thư mục khớp)
+```
+
+Từ app khác, gọi các action tương ứng qua `cursor_engines.remote`
+(`pack_folders_get`, `pack_folders_move`, `pack_folders_create`, …) hoặc
+`ENGINE:<json>`. Xem `AGENTS.md` để biết ranh giới độc lập và danh sách action.
 
 ## 2. Windows → Xcursor — `windows_to_xcursor.py`
 

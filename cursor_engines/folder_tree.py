@@ -44,6 +44,8 @@ MAX_DEPTH = 8
 MAX_NODES = 10_000
 MAX_NAME_LENGTH = 80
 ROOT_ID = ""  # parent id of top-level nodes
+DEFAULT_FOLDER_ID = "folder-default"  # the built-in folder every library starts with
+DEFAULT_FOLDER_NAME = "Default"
 
 
 def _default_id_factory() -> str:
@@ -107,6 +109,23 @@ class FolderTree:
     def to_dict(self) -> dict:
         """A deep-copied, JSON-ready snapshot of the whole tree."""
         return {"version": FORMAT_VERSION, "children": copy.deepcopy(self._root)}
+
+    def ensure_default_folder(self) -> bool:
+        """Add the built-in default folder at the top level if it is missing."""
+        if self._find(DEFAULT_FOLDER_ID) is not None:
+            return False
+        self._root.insert(0, {
+            "kind": "folder", "id": DEFAULT_FOLDER_ID, "name": DEFAULT_FOLDER_NAME,
+            "collapsed": False, "children": [],
+        })
+        return True
+
+    @classmethod
+    def default_data(cls) -> dict:
+        """A fresh tree holding only the built-in default folder."""
+        tree = cls()
+        tree.ensure_default_folder()
+        return tree.to_dict()
 
     @staticmethod
     def sanitize_data(data: object) -> dict:

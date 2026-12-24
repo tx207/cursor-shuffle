@@ -172,10 +172,21 @@ def _print_engine_reply(resp: str) -> int:
 
 
 def _headless_engine_context():
-    """EngineContext backed only by the settings file (no window resident)."""
+    """EngineContext backed only by the settings file (no window resident).
+
+    Folder changes go straight to the settings file; a window opened later
+    reconciles its tree from it.
+    """
+    from cursor_engines.pack_folders import JsonFileStore
     from cursor_engines.service import EngineContext
 
-    return EngineContext(mode="headless", version=APP_VERSION)
+    from .core.randomizer import CONFIG_FILE
+
+    return EngineContext(
+        mode="headless",
+        version=APP_VERSION,
+        folder_store=JsonFileStore(CONFIG_FILE, "pack_folders"),
+    )
 
 
 def _find_theme(theme_id: str) -> dict | None:
