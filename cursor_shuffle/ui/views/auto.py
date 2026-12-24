@@ -135,6 +135,15 @@ class AutoView:
         window.clicks_unsupported_lbl.setObjectName("mutedText")
         window.clicks_unsupported_lbl.setWordWrap(True)
         clicks_supported, _reason = dep("can_listen_global_mouse_clicks")()
+        clicks_hint = window.tr_key("trig_clicks_hint")
+        window.clicks_per_shuffle.setToolTip(clicks_hint)
+        window._bind_translation(
+            window.clicks_per_shuffle, "trig_clicks_hint", setter="setToolTip"
+        )
+        window.click_counter_lbl.setToolTip(clicks_hint)
+        window._bind_translation(
+            window.click_counter_lbl, "trig_clicks_hint", setter="setToolTip"
+        )
 
         schedule_row = QHBoxLayout()
         schedule_row.setSpacing(10)
@@ -177,7 +186,10 @@ class AutoView:
         form.addRow(hint_lbl)
         form.addRow(_trig_row("timer", "trig_timer"))
         window._add_translated_form_row(form, "lbl_interval", interval_row)
-        form.addRow(_trig_row("clicks", "trig_clicks"))
+        clicks_chk = _trig_row("clicks", "trig_clicks")
+        clicks_chk.setToolTip(clicks_hint)
+        window._bind_translation(clicks_chk, "trig_clicks_hint", setter="setToolTip")
+        form.addRow(clicks_chk)
         window._add_translated_form_row(form, "lbl_clicks_per", clicks_row)
         if not clicks_supported:
             window.clicks_unsupported_lbl.setWordWrap(True)
@@ -239,6 +251,19 @@ class AutoView:
         window._add_translated_form_row(form, "lbl_pool_source", window.pool_mode_combo)
         window._add_translated_form_row(form, "lbl_bag_progress", bag_row)
         form.addRow(window.reset_on_manual_check)
+
+        # Do not leave a seemingly active trigger that cannot receive global
+        # events. All checkboxes now exist, so changing this is safe.
+        if not clicks_supported:
+            # This is a capability gate during construction, not a user toggle.
+            # Do not emit toggled: doing so would reset a resumed click count
+            # and update status before ``views.auto`` has been assigned.
+            was_blocked = clicks_chk.blockSignals(True)
+            try:
+                clicks_chk.setChecked(False)
+            finally:
+                clicks_chk.blockSignals(was_blocked)
+            clicks_chk.setEnabled(False)
 
     def _build_pin_card(self) -> None:
         window = self._window

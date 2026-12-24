@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -52,10 +53,14 @@ VK_CODES: dict[str, int] = {
     "insert": 0x2D, "delete": 0x2E,
 }
 
-# SystemParametersInfo
+# SystemParametersInfo.  SPI_SETCURSORS reloads the cursor files, but Windows
+# caches the pointer magnification separately; SPI_SETCURSORSIZE is the call
+# used by the Settings app to apply CursorBaseSize to the running session.
 SPI_SETCURSORS = 0x0057
+SPI_SETCURSORSIZE = 0x2029
 SPIF_UPDATEINIFILE = 0x01
 SPIF_SENDCHANGE = 0x02
+CURSOR_BASE_SIZE = "CursorBaseSize"
 
 # Hotkey modifiers
 MOD_CONTROL = 0x0002
@@ -66,6 +71,10 @@ MOD_WIN = 0x0008
 # Idle detection
 class LASTINPUTINFO(ctypes.Structure):
     _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint32)]
+
+
+class _POINT(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_int32), ("y", ctypes.c_int32)]
 
 
 # ---------------------------------------------------------------------------
@@ -172,13 +181,29 @@ class WindowsBackend(PlatformBackend):
                     winreg.SetValueEx(key, win_name, 0, winreg.REG_SZ, value)
                 winreg.SetValueEx(key, "", 0, winreg.REG_SZ, APP_NAME)
                 winreg.SetValueEx(key, "Scheme Source", 0, winreg.REG_DWORD, SCHEME_SOURCE_USER)
-            self._refresh_cursors()
-            return True, errors
+                # The native CUR/ANI files are scaled by Windows.  Writing
+                # only the cursor paths leaves the pointer at its old size.
+                winreg.SetValueEx(
+                    key, CURSOR_BASE_SIZE, 0, winreg.REG_DWORD, int(size)
+                )
         except OSError as exc:
             return False, [tr("err_win_registry", error=exc)]
 
+        try:
+            self._refresh_cursors(size)
+        except (OSError, AttributeError) as exc:
+            return False, [tr("err_win_cursor_refresh", error=exc)]
+        return True, errors
+
     def reset_to_default(self, size: int = 24) -> tuple[bool, list[str]]:
-        """Remove the cursor values and the saved scheme written by ``apply_theme``."""
+        """Remove only the cursor scheme written by ``apply_theme``.
+
+        ``CursorBaseSize`` is a user preference, not part of the saved scheme.
+        In particular, do not delete it here or replace it with the app's
+        default size: reset must not silently change the pointer magnification.
+        The ``size`` argument remains in the shared backend signature for the
+        other platforms.
+        """
         if winreg is None:
             return False, ["Windows Registry is unavailable on this platform"]
         errors: list[str] = []
@@ -187,7 +212,11 @@ class WindowsBackend(PlatformBackend):
             with winreg.OpenKey(
                 winreg.HKEY_CURRENT_USER, CURSOR_REGISTRY_KEY, 0, winreg.KEY_SET_VALUE
             ) as key:
-                for value_name in (*CANONICAL_TO_WIN.values(), "", "Scheme Source"):
+                for value_name in (
+                    *CANONICAL_TO_WIN.values(),
+                    "",
+                    "Scheme Source",
+                ):
                     try:
                         winreg.DeleteValue(key, value_name)
                     except FileNotFoundError:
@@ -210,25 +239,46 @@ class WindowsBackend(PlatformBackend):
             pass
         except OSError as exc:
             errors.append(tr("err_win_registry", error=exc))
-        self._refresh_cursors()
+        try:
+            # Reload the scheme without changing CursorBaseSize.  The size was
+            # applied by apply_theme's SPI_SETCURSORSIZE call; resetting the
+            # scheme must not reset the user's magnification as a side effect.
+            self._refresh_cursors()
+        except (OSError, AttributeError) as exc:
+            errors.append(tr("err_win_cursor_refresh", error=exc))
         return not errors, errors
 
-    def _refresh_cursors(self) -> None:
-        """Call SystemParametersInfo to refresh system cursors."""
-        try:
-            user32 = ctypes.windll.user32
-            user32.SystemParametersInfoW.argtypes = [
-                ctypes.wintypes.UINT, ctypes.wintypes.UINT,
-                ctypes.wintypes.LPVOID, ctypes.wintypes.UINT,
-            ]
-            user32.SystemParametersInfoW.restype = ctypes.wintypes.BOOL
+    def _refresh_cursors(self, size: int | None = None) -> None:
+        """Reload cursor files and, when requested, apply their pixel size.
+
+        ``SPI_SETCURSORS`` only reloads the scheme.  Windows keeps the pointer
+        magnification in its session cache, so ``SPI_SETCURSORSIZE`` must also
+        be called with the pixel value in ``pvParam``.  Failures are deliberately
+        returned to the caller: silently ignoring them made a registry write
+        look successful while the visible pointer never changed.
+        """
+        user32 = ctypes.windll.user32
+        user32.SystemParametersInfoW.argtypes = [
+            ctypes.wintypes.UINT,
+            ctypes.wintypes.UINT,
+            ctypes.wintypes.LPVOID,
+            ctypes.wintypes.UINT,
+        ]
+        user32.SystemParametersInfoW.restype = ctypes.wintypes.BOOL
+        flags = SPIF_UPDATEINIFILE | SPIF_SENDCHANGE
+        if size is not None:
             if not user32.SystemParametersInfoW(
-                SPI_SETCURSORS, 0, None, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE
+                SPI_SETCURSORSIZE, 0, ctypes.c_void_p(int(size)), flags
             ):
-                raise ctypes.WinError(ctypes.get_last_error())
-        except (OSError, AttributeError):
-            # Registry values are still persisted; the next login will reload.
-            pass
+                raise OSError(
+                    ctypes.get_last_error(),
+                    "SystemParametersInfoW(SPI_SETCURSORSIZE) failed",
+                )
+        if not user32.SystemParametersInfoW(SPI_SETCURSORS, 0, None, flags):
+            raise OSError(
+                ctypes.get_last_error(),
+                "SystemParametersInfoW(SPI_SETCURSORS) failed",
+            )
 
     # -----------------------------------------------------------------------
     # Session & Environment Info
@@ -510,12 +560,105 @@ $shortcut.Save()
         return None
 
     # -----------------------------------------------------------------------
-    # Global Mouse Click Listener (Raw Input / Hook)
+    # Global Mouse Click Listener (Win32 button-state polling)
     # -----------------------------------------------------------------------
 
     def can_listen_global_mouse_clicks(self) -> tuple[bool, str]:
-        """Report capability honestly; shuffle presses are not global mouse hooks."""
-        return False, "global-mouse-hook-not-implemented"
+        """Global button-state polling is available through Win32."""
+        return True, "windows"
 
 
-__all__ = ["WindowsBackend", "WIN_CURSOR_MAP", "CANONICAL_TO_WIN"]
+class GlobalMouseClickListener:
+    """Poll global mouse buttons without turning shuffle requests into clicks.
+
+    The polling loop is deliberately independent of Qt and of the shuffle
+    commands.  A rising button edge is one click; a button already held when
+    listening starts is ignored until it is released and pressed again.
+    """
+
+    _BUTTON_VKS = (0x01, 0x02, 0x04, 0x05, 0x06)  # left/right/middle/X1/X2
+
+    def __init__(self, on_click) -> None:
+        self._on_click = on_click
+        self._stop_event: threading.Event | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> bool:
+        if self._thread is not None and self._thread.is_alive():
+            return True
+        from .factory import get_backend
+
+        ok, _ = get_backend().can_listen_global_mouse_clicks()
+        if not ok:
+            return False
+        self._stop_event = threading.Event()
+        # Each listener owns its event; an old thread must not stop a new one.
+        self._thread = threading.Thread(target=self._run, args=(self._stop_event,), daemon=True)
+        self._thread.start()
+        return True
+
+    def stop(self) -> None:
+        if self._stop_event is not None:
+            self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=0.5)
+        self._thread = None
+        self._stop_event = None
+
+    @classmethod
+    def _button_mask(cls, user32) -> int:
+        mask = 0
+        for bit, vk in enumerate(cls._BUTTON_VKS):
+            if user32.GetAsyncKeyState(vk) & 0x8000:
+                mask |= 1 << bit
+        return mask
+
+    @staticmethod
+    def _own_app_click(user32, kernel32) -> bool:
+        """Whether the pointer is over a window owned by this process."""
+        point = _POINT()
+        if not user32.GetCursorPos(ctypes.byref(point)):
+            return False
+        hwnd = user32.WindowFromPoint(point)
+        if not hwnd:
+            return False
+        process_id = ctypes.c_uint32()
+        if not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id)):
+            return False
+        return process_id.value == kernel32.GetCurrentProcessId()
+
+    @staticmethod
+    def _win32():
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        user32.GetAsyncKeyState.restype = ctypes.c_short
+        user32.GetCursorPos.argtypes = [ctypes.POINTER(_POINT)]
+        user32.GetCursorPos.restype = ctypes.c_int
+        user32.WindowFromPoint.argtypes = [_POINT]
+        user32.WindowFromPoint.restype = ctypes.c_void_p
+        user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        user32.GetWindowThreadProcessId.restype = ctypes.c_uint32
+        kernel32.GetCurrentProcessId.argtypes = []
+        kernel32.GetCurrentProcessId.restype = ctypes.c_uint32
+        return user32, kernel32
+
+    def _run(self, stop_event: threading.Event) -> None:
+        try:
+            user32, kernel32 = self._win32()
+        except (AttributeError, OSError):
+            return
+        previous = self._button_mask(user32)
+        while not stop_event.is_set():
+            current = self._button_mask(user32)
+            if current & ~previous and not self._own_app_click(user32, kernel32):
+                try:
+                    self._on_click()
+                except Exception:
+                    # A UI callback must not kill the global listener thread.
+                    pass
+            previous = current
+            stop_event.wait(0.025)
+
+
+__all__ = ["WindowsBackend", "GlobalMouseClickListener", "WIN_CURSOR_MAP", "CANONICAL_TO_WIN"]

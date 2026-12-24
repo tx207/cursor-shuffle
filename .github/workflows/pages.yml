@@ -3,7 +3,10 @@ name: Website
 on:
   push:
     branches: [main]
-    paths: ['site/**', '.github/workflows/pages.yml']
+    paths:
+      - 'site/**'
+      - 'data/icons/hicolor/scalable/apps/io.github.tx207.cursor-shuffle.svg'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
 
 permissions:

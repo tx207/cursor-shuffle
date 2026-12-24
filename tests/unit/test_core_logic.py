@@ -239,19 +239,31 @@ class SettingsAndShuffleTests(unittest.TestCase):
         plan = plan_shuffle(themes, settings, trigger="timer")
         self.assertEqual(plan["reason"], "empty_pool")
 
-    def test_manual_click_count_and_automatic_cooldown_are_distinct(self) -> None:
+    def test_global_click_count_and_automatic_cooldown_are_distinct(self) -> None:
         themes = [{"id": "A", "user": True}, {"id": "B", "user": True}]
         settings = default_settings()
         settings.update(
             random_pool_mode="all", shuffle_triggers=["timer", "clicks"],
             clicks_per_shuffle=2, last_random_at=1000.0,
         )
-        counted = plan_shuffle(themes, settings, trigger="manual", now=1001.0)
+        counted = plan_shuffle(themes, settings, trigger="click", now=1001.0)
         self.assertEqual(counted["reason"], "counted")
         automatic = plan_shuffle(themes, settings, trigger="timer", now=1001.0)
         self.assertEqual(automatic["reason"], "cooldown")
         forced = plan_shuffle(themes, settings, trigger="force", now=1001.0)
         self.assertTrue(forced["triggered"])
+
+    def test_manual_and_cli_style_requests_never_increment_click_counter(self) -> None:
+        themes = [{"id": "A", "user": True}, {"id": "B", "user": True}]
+        for trigger in ("manual", "force"):
+            settings = default_settings()
+            settings.update(
+                random_pool_mode="all", shuffle_triggers=["clicks"],
+                clicks_per_shuffle=5, shuffle_click_counter=4,
+            )
+            plan = plan_shuffle(themes, settings, trigger=trigger)
+            self.assertTrue(plan["triggered"], trigger)
+            self.assertEqual(plan["click_counter"], 0, trigger)
 
     def test_a_clock_that_was_wrong_does_not_stop_automatic_shuffles(self) -> None:
         settings = default_settings()

@@ -193,14 +193,13 @@ class MixedPackTests(unittest.TestCase):
 
 
 class SetModeTests(unittest.TestCase):
-    def test_set_triggers_filters_the_removed_startup_trigger(self) -> None:
+    def test_set_triggers_rejects_an_unknown_trigger(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(randomizer, "CONFIG_DIR", Path(tmp)), \
                 patch.object(randomizer, "WIN_CONFIG_DIR", Path(tmp)), \
                 patch("cursor_shuffle.app.send_ipc_command", return_value=(False, "")):
             with redirect_stdout(StringIO()):
-                # "startup" no longer exists, so the CLI rejects the list.
-                self.assertEqual(run_headless_cli(["--set-triggers", "timer,startup"]), 2)
+                self.assertEqual(run_headless_cli(["--set-triggers", "timer,unknown"]), 2)
             self.assertEqual(
                 randomizer.load_settings_file()["shuffle_triggers"], ["timer", "per_role"]
             )
@@ -238,6 +237,26 @@ class TrayAgentTests(unittest.TestCase):
         code, output, ipc = self._cli(["--shuffle-force", "--trigger", "idle"], window_open=True)
         self.assertEqual((code, output), (0, "SKIPPED:window-open"))
         self.assertEqual([c.args for c in ipc.call_args_list], [("STATUS",)])
+
+    def test_random_cli_does_not_advance_the_global_click_counter(self) -> None:
+        settings = randomizer.default_settings()
+        settings.update(
+            random_pool_mode="all", shuffle_triggers=["clicks"],
+            clicks_per_shuffle=5, shuffle_click_counter=4,
+        )
+        themes = [{"id": name, "name": name, "path": name, "user": True} for name in ("A", "B")]
+        with (
+            patch("cursor_shuffle.app.send_ipc_command", return_value=(False, "")),
+            patch("cursor_shuffle.app.load_settings_file", return_value=settings),
+            patch("cursor_shuffle.app.save_settings_file"),
+            patch("cursor_shuffle.app._apply_from_cli", return_value=True),
+            patch("cursor_shuffle.cursors.xcursor.scan_themes", return_value=themes),
+            redirect_stdout(StringIO()) as output,
+        ):
+            code = run_headless_cli(["--random"])
+        self.assertEqual(code, 0)
+        self.assertTrue(output.getvalue().startswith("APPLIED:"))
+        self.assertEqual(settings["shuffle_click_counter"], 0)
 
     def test_quit_also_stops_the_agent(self) -> None:
         with patch("cursor_shuffle.app.agent.stop", return_value={"next": 0, "clicks": 0}) as stop, patch(

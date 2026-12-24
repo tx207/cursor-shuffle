@@ -78,6 +78,14 @@ class TranslationParityTests(unittest.TestCase):
                     f"{language}: Automation hint no longer points to the Mixed pack",
                 )
 
+    def test_click_counter_copy_never_refers_to_manual_presses(self) -> None:
+        for key in ("clicks_needed", "conflict_too_frequent", "conflict_clicks_one", "how_works_modes"):
+            with self.subTest(key=key):
+                self.assertIn("global", self.dicts["en"][key].lower())
+                self.assertIn("click chuột toàn cục", self.dicts["vi"][key])
+        self.assertIn("tray", self.dicts["en"]["trig_clicks_hint"].lower())
+        self.assertIn("khay", self.dicts["vi"]["trig_clicks_hint"])
+
     def test_every_key_used_in_source_exists(self) -> None:
         used: dict[str, set[str]] = {}
         for path in sorted((ROOT / "cursor_shuffle").rglob("*.py")):

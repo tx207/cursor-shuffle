@@ -19,6 +19,16 @@ HERE = Path(__file__).resolve().parent
 DIST = HERE / "dist"
 BASE_URL = "https://tx207.github.io/cursor-shuffle/"
 VERSION_FILE = HERE.parent / "cursor_shuffle" / "__init__.py"
+# Keep one source icon for both the application packages and the website.
+APP_ICON = (
+    HERE.parent
+    / "data"
+    / "icons"
+    / "hicolor"
+    / "scalable"
+    / "apps"
+    / "io.github.tx207.cursor-shuffle.svg"
+)
 ROLES = ["default", "help", "progress", "wait", "crosshair", "text", "pencil", "not-allowed",
          "size_ver", "size_hor", "size_fdiag", "size_bdiag", "fleur", "up-arrow", "pointer"]
 # Floating cursors in the hero: role, width, left, top, stacking, float delay.
@@ -93,6 +103,11 @@ def digest(*files: Path) -> str:
     return hashlib.sha256(b"".join(f.read_bytes() for f in files)).hexdigest()[:10]
 
 
+def asset_path(name: str) -> Path:
+    """Resolve an asset, including the app icon stored with the packages."""
+    return APP_ICON if name == "icon.svg" else HERE / "assets" / name
+
+
 def stamp(page: str) -> str:
     """Add a content hash to asset links, so new HTML never meets cached old files.
 
@@ -100,7 +115,7 @@ def stamp(page: str) -> str:
     """
     return re.sub(
         r'((?:src|href)="(?:\.\./)?assets/)((?!fonts/)[^"?]+)"',
-        lambda m: f'{m[1]}{m[2]}?v={digest(HERE / "assets" / m[2])}"', page)
+        lambda m: f'{m[1]}{m[2]}?v={digest(asset_path(m[2]))}"', page)
 
 
 def render(template: str, c: dict) -> str:
@@ -122,6 +137,7 @@ def main() -> None:
         raise SystemExit(f"Untranslated keys: {EN.keys() ^ VI.keys()}")
     shutil.rmtree(DIST, ignore_errors=True)
     shutil.copytree(HERE / "assets", DIST / "assets")
+    shutil.copy2(APP_ICON, DIST / "assets" / "icon.svg")
     template = (HERE / "template.html").read_text(encoding="utf-8")
     for content in (EN, VI):
         folder = DIST if content["lang"] == "en" else DIST / content["lang"]

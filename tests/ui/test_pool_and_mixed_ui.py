@@ -30,8 +30,7 @@ from cursor_shuffle.core.randomizer import CANONICAL_ROLES, default_settings, mi
 from cursor_shuffle.cursors.cursor_customization import custom_theme_id
 from cursor_engines.windows_pack import WindowsImportResult
 from cursor_shuffle.cursors.xcursor import load_theme_info
-from cursor_shuffle.platforms.linux import GlobalMouseClickListener
-from cursor_shuffle.ui import MainWindow
+from cursor_shuffle.ui import GlobalMouseClickListener, MainWindow
 from cursor_shuffle.ui.components.library_list import ROLE_ACTIVE, ROLE_ID
 from cursor_shuffle.ui.main_window import AUTOMATION_SETTINGS, SAVE_DEBOUNCE_MS
 from cursor_shuffle.ui.views.sidebar import PAGE_AUTOMATION, PAGE_SETTINGS
@@ -337,7 +336,7 @@ class LanguageTests(_WindowTestCase):
 
 
 class MouseClickTests(_WindowTestCase):
-    def test_clicks_on_the_app_itself_do_not_count_twice(self) -> None:
+    def test_only_global_clicks_outside_the_app_advance_the_counter(self) -> None:
         window = self.window
         window.trigger_checks["clicks"].setChecked(True)
         window.show()
@@ -347,7 +346,24 @@ class MouseClickTests(_WindowTestCase):
         shuffle.assert_not_called()
         with patch(UI + "main_window.QCursor.pos", return_value=window.mapToGlobal(QPoint(-5000, -5000))):
             window._on_global_mouse_click()
-        shuffle.assert_called_once_with(trigger="manual")
+        shuffle.assert_called_once_with(trigger="click")
+
+    def test_manual_shuffle_does_not_advance_the_global_click_counter(self) -> None:
+        self.settings.update(shuffle_triggers=["clicks"], clicks_per_shuffle=3,
+                             shuffle_click_counter=2)
+        self.assertTrue(self.window.randomize(trigger="manual"))
+        self.assertEqual(self.settings["shuffle_click_counter"], 0)
+
+    def test_real_click_still_counts_with_an_empty_pool_but_manual_does_not(self) -> None:
+        window = self.window
+        window.trigger_checks["clicks"].setChecked(True)
+        self.settings.update(shuffle_triggers=["clicks"], clicks_per_shuffle=3,
+                             shuffle_click_counter=1)
+        window.themes = []
+        self.assertFalse(window.randomize(trigger="click"))
+        self.assertEqual(self.settings["shuffle_click_counter"], 2)
+        self.assertFalse(window.randomize(trigger="manual"))
+        self.assertEqual(self.settings["shuffle_click_counter"], 2)
 
     def test_listener_threads_end_on_their_own_signal(self) -> None:
         listener = GlobalMouseClickListener(Mock())
@@ -580,6 +596,18 @@ class ActivePackTests(_WindowTestCase):
         self.apply_theme.assert_called_with(self.copy, 40)
         self.assertEqual(self.settings["custom_cursor_base_id"], "A")
 
+    def test_setsize_defers_the_only_cursor_write_to_the_following_action(self) -> None:
+        window = self.window
+        with patch.object(window.preview, "load_theme") as preview:
+            self.assertEqual(self._ipc("SETSIZE:40"), "SIZE:40")
+        preview.assert_not_called()
+        self.assertEqual((window.size.value(), window.settings["size"]), (40, 40))
+
+        self.apply_theme.reset_mock()
+        self.assertEqual(self._ipc("APPLY:B"), "APPLIED:B")
+        self.apply_theme.assert_called_once()
+        self.assertEqual(self.apply_theme.call_args.args[1], 40)
+
     def test_shuffle_tray_and_command_line_keep_changed_cursors(self) -> None:
         self.settings["random_included"] = ["A"]
         self.window.settings["random_included"] = ["A"]
@@ -749,8 +777,8 @@ class PoolAndMixedUiTests(_WindowTestCase):
         self.assertEqual(self._ipc("SETPIN:nonsense=B"), "ERROR:unknown-role")
         self.apply.assert_not_called()
 
-    def test_ipc_set_mode_filters_the_removed_startup_trigger(self) -> None:
-        self._ipc("SETTRIGGERS:timer,startup")
+    def test_ipc_set_mode_rejects_an_unknown_trigger(self) -> None:
+        self._ipc("SETTRIGGERS:timer,unknown")
         self.assertEqual(self._ipc("SETMODE:theme_bag"), "TRIGGERS:timer")
         saved = dict(self.saves[-1])
         migrate_triggers(saved)  # runs on every load

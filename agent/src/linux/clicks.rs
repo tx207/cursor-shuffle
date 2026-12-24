@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::Event;
 
-const BUTTONS: c_uint = 0x100 | 0x200 | 0x400; // Button1..3 masks
+const BUTTONS: c_uint = 0x100 | 0x200 | 0x400 | 0x800 | 0x1000; // Button1..5 masks
 const POLL: Duration = Duration::from_millis(25);
 
 #[link(name = "dl")]
@@ -92,7 +92,10 @@ impl Listener {
                         return;
                     }
                     let root = (x11.root)(display);
-                    let mut was_down = true; // ignore a button held right now
+                    // Prime from the first query: ignore a button already held
+                    // at startup, but do not discard the first fresh press when
+                    // the mouse is initially released.
+                    let mut previous = None;
                     while !stopped.load(Ordering::Relaxed) {
                         let (mut root_out, mut child) = (0, 0);
                         let (mut x, mut y, mut window_x, mut window_y) = (0, 0, 0, 0);
@@ -109,11 +112,15 @@ impl Listener {
                             &mut mask,
                         ) != 0
                         {
-                            let down = mask & BUTTONS != 0;
-                            if down && !was_down && events.send(Event::Click).is_err() {
-                                break;
+                            let down = mask & BUTTONS;
+                            if let Some(was_down) = previous {
+                                if down & !was_down != 0
+                                    && events.send(Event::Click).is_err()
+                                {
+                                    break;
+                                }
                             }
-                            was_down = down;
+                            previous = Some(down);
                         }
                         thread::sleep(POLL);
                     }

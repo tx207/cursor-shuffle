@@ -739,13 +739,15 @@ class MainWindow(QMainWindow):
 
     def _on_global_mouse_click(self) -> None:
         if QApplication.widgetAt(QCursor.pos()) is not None:
-            return  # a click on "Shuffle now" already counts as a shuffle request
+            # App UI clicks, including *Shuffle now*, are not desktop clicks.
+            # In particular they must not also advance the global-click count.
+            return
         if (
             hasattr(self, "trigger_checks")
             and self.trigger_checks.get("clicks")
             and self.trigger_checks["clicks"].isChecked()
         ):
-            self.randomize(trigger="manual")
+            self.randomize(trigger="click")
 
     def _on_triggers_changed(self, _on: bool = False) -> None:
         """Live-preview: enable dependent controls + flag conflicting situations."""
@@ -1103,10 +1105,7 @@ class MainWindow(QMainWindow):
                 elif self._shuffle_failed:
                     reply = "APPLY_ERROR:shuffle"
                 else:
-                    reply = (
-                        f"COUNTED:{int(self.settings.get('shuffle_click_counter', 0) or 0)}"
-                        f"/{int(self.settings.get('clicks_per_shuffle', 5) or 5)}"
-                    )
+                    reply = "NOT_APPLIED"
             elif cmd == "RANDOM_FORCE":
                 triggered = self.randomize(trigger="force")
                 if self._default_mode:
@@ -1119,6 +1118,29 @@ class MainWindow(QMainWindow):
                 exists = any(theme["id"] == tid for theme in dep("scan_themes")(theme_id=tid))
                 applied = exists and self._apply_by_id(tid, show_dialog=False)
                 reply = f"APPLIED:{tid}" if applied else f"APPLY_ERROR:{tid}"
+            elif cmd.startswith("SETSIZE:"):
+                # Used by ``--size`` together with an apply/random action.
+                # Change only the setting here; the following action is the
+                # sole cursor-writing job.
+                raw_sz = cmd.split(":", 1)[1].strip()
+                if raw_sz.isdecimal():
+                    clamped = max(16, min(64, int(raw_sz)))
+                    # This is a settings-only hand-off.  In particular, do not
+                    # emit valueChanged: its preview handler must not run while
+                    # the following APPLY/RANDOM command is about to write the
+                    # cursor with this new size.
+                    was_blocked = self.size.blockSignals(True)
+                    try:
+                        self.size.setValue(clamped)
+                    finally:
+                        self.size.blockSignals(was_blocked)
+                    self._sync_preset_buttons(clamped)
+                    if hasattr(self.views.library, "size_value_pill"):
+                        self.views.library.size_value_pill.setText(f"{clamped} px")
+                    self.settings["size"] = clamped
+                    self.save_settings()
+                    self._update_status_indicator()
+                    reply = f"SIZE:{clamped}"
             elif cmd.startswith("SIZE:"):
                 raw_sz = cmd.split(":", 1)[1].strip()
                 if raw_sz.isdecimal():
@@ -3737,12 +3759,14 @@ class MainWindow(QMainWindow):
     ) -> bool:
         """Fire THE shuffle mechanism for one trigger situation.
 
-        ``trigger`` is one of TRIGGER_IDS or ``"manual"`` (Shuffle button /
-        tray / hotkey / ``--random``). When omitted it derives from
-        ``manual_trigger`` for back-compat. Manual presses feed the clicks
-        counter when that trigger is enabled; automatic triggers respect
-        the cooldown enforced inside :func:`plan_shuffle`. Extra positional
-        args (Qt ``clicked`` checked-state) are accepted and ignored.
+        ``trigger`` is one of TRIGGER_IDS, ``"click"`` (a real global mouse
+        event), or ``"manual"`` (Shuffle button / tray / hotkey / ``--random``).
+        When omitted it derives from ``manual_trigger`` for back-compat.
+        Only ``"click"`` feeds the clicks counter; manual and forced requests
+        rotate immediately without counting. Timer/schedule/idle respect the
+        cooldown enforced inside :func:`plan_shuffle`; click/manual/force bypass it.
+        Extra positional args
+        (Qt ``clicked`` checked-state) are accepted and ignored.
         Returns True when a rotation actually happened.
         """
         self._shuffle_failed = False
@@ -3767,7 +3791,7 @@ class MainWindow(QMainWindow):
                 self._pulse_button(feedback_btn, "info")
                 self.show_toast(self.tr_key("toast_default_mode_active"), kind="info")
             return False
-        if not self.themes:
+        if not self.themes and trigger != "click":
             if is_manual:
                 self._pulse_button(feedback_btn, "info")
                 self.show_toast(self.tr_key("shuffle_pool_empty"), kind="info")
@@ -3781,26 +3805,19 @@ class MainWindow(QMainWindow):
         if not plan["pool_size"] or plan["reason"] == "empty_pool":
             self.save_settings()
             self._update_status_indicator()
+            if trigger == "click":
+                self._on_triggers_changed()
             if is_manual:
                 self._pulse_button(feedback_btn, "info")
                 self.show_toast(self.tr_key("shuffle_pool_empty"), kind="info")
             return False
 
         if not plan["triggered"]:
-            # clicks situation: press counted, not yet time to rotate.
+            # A global mouse event was counted, but the threshold is not met.
+            # Manual requests never take this path when the pool is usable.
             self.save_settings()
             self._update_status_indicator()
             self._on_triggers_changed()
-            if plan["reason"] == "counted" and is_manual:
-                self._pulse_button(feedback_btn, "info")
-                self.show_toast(
-                    self.tr_key(
-                        "toast_shuffle_counted",
-                        n=plan["click_counter"],
-                        total=plan["clicks_needed"],
-                    ),
-                    kind="info",
-                )
             return False
 
         self.settings["last_random_at"] = time.time()
@@ -3829,7 +3846,7 @@ class MainWindow(QMainWindow):
             choice_name = choice.get("name", choice["id"])
 
         remaining = len(plan["shuffle_bag"])
-        if trigger in ("timer", "force") or (
+        if trigger in ("timer", "force", "click") or (
             is_manual and self.settings.get("reset_timer_on_manual", True)
         ):
             self._arm_timer()

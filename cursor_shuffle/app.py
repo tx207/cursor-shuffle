@@ -17,7 +17,7 @@ from . import APP_ID, APP_NAME, APP_VERSION
 from .core import agent
 from .core.host_env import restore_host_environment
 from .core.i18n import tr
-from .core.ipc import IPC_SERVER_NAME, send_ipc_command
+from .core.ipc import IPC_SERVER_NAME, send_ipc_command as _send_ipc_command
 from .core.randomizer import (
     LEGACY_MODE_TO_TRIGGERS,
     TRIGGER_IDS,
@@ -57,7 +57,7 @@ _USAGE = f"""{APP_NAME} {APP_VERSION}
 Usage: cursor-shuffle [options]
 
 Shuffle / apply
-  --random              Rotate using the configured triggers
+  --random              Rotate now; manual requests never count as mouse clicks
   --shuffle-force       Rotate immediately, ignoring triggers and cooldown
   --trigger <id>        With --shuffle-force: an automatic change by the tray
                         agent (cooldown applies; skipped while the window is open)
@@ -100,6 +100,27 @@ def get_backend():
     from .platforms.factory import get_backend as _platform_backend
 
     return _platform_backend()
+
+
+def send_ipc_command(
+    command: str,
+    timeout_ms: int = 350,
+    *,
+    server_name: str | None = None,
+) -> tuple[bool, str]:
+    """Send IPC without letting an agent child apply a cursor twice.
+
+    A Rust agent starts the same CLI for its cursor jobs.  If a Python window
+    is still alive during a hand-over, forwarding those jobs to that window
+    would create two owners and two settings writes.  Such children must run
+    their cursor operation locally instead.
+    """
+    cursor_command = command == "DEFAULT" or command.startswith(
+        ("RANDOM", "APPLY:", "SIZE:")
+    )
+    if cursor_command and os.environ.get("CURSOR_SHUFFLE_FROM_AGENT") == "1":
+        return False, ""
+    return _send_ipc_command(command, timeout_ms, server_name=server_name)
 
 
 def unknown_arguments(args: list[str]) -> list[str]:
@@ -232,8 +253,8 @@ def _apply_from_cli(theme_id: str, size: int) -> bool:
 def run_headless_cli(args: list[str]) -> int:
     """Handle CLI flags without showing the window.
 
-    Flags: ``--version/-v``, ``--status``, ``--random`` (respecting the
-    clicks trigger), ``--shuffle-force``, ``--apply <id>``, ``--size <px>``,
+    Flags: ``--version/-v``, ``--status``, ``--random`` (a manual request that
+    does not advance the global-click counter), ``--shuffle-force``, ``--apply <id>``, ``--size <px>``,
     ``--list-triggers``, ``--set-triggers <id,id,...>``,
     ``--set-mode <legacy-mode-id>`` (compat shim), ``--default``, ``--quit``
     (gracefully close the running GUI), ``--background`` (GUI only).
@@ -425,18 +446,40 @@ def run_headless_cli(args: list[str]) -> int:
             print("Missing integer size (16-64) after --size", file=sys.stderr)
             return 2
         size_val = max(16, min(64, int(args[idx + 1])))
-        # A theme that is applied next takes the size along.
+        # A theme that is applied next takes the size along.  Do not send a
+        # separate SIZE job to an open window: it would reapply the old theme
+        # before the requested apply/random job.
         theme_follows = any(flag in args for flag in ("--random", "--shuffle-force", "--apply"))
-
-        sent, resp = send_ipc_command(f"SIZE:{size_val}")
-        if sent and not theme_follows:
-            return _print_reply(resp)
-        if not sent:
-            settings = load_settings_file()
-            tid = settings.get("active_theme", "")
-            if tid and not theme_follows and not settings.get("default_mode", False):
-                if not _apply_from_cli(tid, size_val):
+        agent_child = os.environ.get("CURSOR_SHUFFLE_FROM_AGENT") == "1"
+        size_sent = False
+        if theme_follows and not agent_child:
+            # SETSIZE changes only the window's setting.  The following
+            # APPLY/RANDOM command then performs the single cursor write.
+            sent, resp = send_ipc_command(f"SETSIZE:{size_val}")
+            if sent:
+                if resp != f"SIZE:{size_val}":
+                    if not resp or resp.startswith(
+                        ("APPLY_ERROR", "DEFAULT_ERROR", "ERROR", "NOT_APPLIED")
+                    ):
+                        return _print_reply(resp)
+                    print(f"ERROR:unexpected-size-reply:{resp}", file=sys.stderr)
                     return 1
+                size_sent = True
+        elif not theme_follows and not agent_child:
+            sent, resp = send_ipc_command(f"SIZE:{size_val}")
+            if sent:
+                return _print_reply(resp)
+
+        if not size_sent:
+            # With no window (or for an agent's own child), the CLI owns the
+            # settings write.  Keep the existing size-only semantics: without
+            # an active theme it only saves the preference for the next apply.
+            settings = load_settings_file()
+            if not theme_follows:
+                tid = settings.get("active_theme", "")
+                if tid and not settings.get("default_mode", False):
+                    if not _apply_from_cli(tid, size_val):
+                        return 1
             settings["size"] = size_val
             save_settings_file(settings)
             if not theme_follows:
@@ -447,8 +490,13 @@ def run_headless_cli(args: list[str]) -> int:
     if "--random" in args or force:
         automatic = args[args.index("--trigger") + 1] if "--trigger" in args else ""
         if automatic:
-            # The window runs its own schedule.
-            if send_ipc_command("STATUS")[0]:
+            # An agent's own automatic job must not be skipped because a
+            # window is finishing its hand-over.  Only a user invocation may
+            # defer to the window's schedule.
+            if (
+                os.environ.get("CURSOR_SHUFFLE_FROM_AGENT") != "1"
+                and send_ipc_command("STATUS")[0]
+            ):
                 print("SKIPPED:window-open")
                 return 0
         else:
@@ -475,8 +523,8 @@ def run_headless_cli(args: list[str]) -> int:
         if not plan["triggered"] or not plan.get("choice"):
             settings["shuffle_click_counter"] = plan["click_counter"]
             save_settings_file(settings)
-            print(f"COUNTED:{plan['click_counter']}/{plan['clicks_needed']}")
-            return 0
+            print("NOT_APPLIED", file=sys.stderr)
+            return 1
         choice = plan["choice"]
         size = int(settings.get("size", 24))
         assignments = plan.get("role_assignments") or {}
@@ -574,6 +622,16 @@ def _start_agent_instead_of_a_window() -> bool:
     return agent.start() or agent.is_running()
 
 
+def _stop_agent_for_window() -> dict[str, int] | None:
+    """Stop the tray agent before Python takes ownership of the desktop."""
+    resumed = agent.stop()
+    if agent.is_running():
+        # Opening the window anyway would leave two timers, hotkey listeners
+        # and cursor writers active.  Fail closed instead of cutting a job short.
+        raise RuntimeError(tr("err_agent_stop"))
+    return resumed
+
+
 def main() -> None:
     args = sys.argv[1:]
     cli_code = run_headless_cli(args)
@@ -622,7 +680,13 @@ def main() -> None:
 
     # The window takes the tray and the schedule over from the agent. Do this
     # before settings are read, as the agent may still be applying a change.
-    resumed = agent.stop()
+    # Keep the original hand-over point, but fail closed: creating MainWindow
+    # while the agent is still alive would leave two cursor writers and timers.
+    try:
+        resumed = _stop_agent_for_window()
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)
 
     try:
         from .core.randomizer import load_settings_file, sanitize_appearance

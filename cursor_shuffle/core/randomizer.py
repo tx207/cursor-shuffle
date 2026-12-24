@@ -233,6 +233,8 @@ def migrate_triggers(cfg: dict) -> None:
         cfg["triggers_migrated"] = True
     cfg["shuffle_triggers"] = [t for t in TRIGGER_IDS if t in set(triggers)]
     cfg["random_enabled"] = "timer" in cfg["shuffle_triggers"]
+    # Migration hygiene only: purge retired startup settings without ever
+    # interpreting them as a trigger. There is no startup shuffle situation.
     cfg.pop("random_on_start", None)
     cfg.pop("startup_delay_seconds", None)
 
@@ -691,22 +693,30 @@ def plan_shuffle(
     }
     if not pool:
         result["reason"] = "empty_pool"
-        if trigger == "manual" and "clicks" in triggers:
+        if trigger == "click" and "clicks" in triggers:
             counter = result["click_counter"] + 1
             result["click_counter"] = 0 if counter >= result["clicks_needed"] else counter
         return result
 
-    if trigger == "manual" and "clicks" in triggers:
+    # Only a real global mouse event feeds the clicks trigger.  In
+    # particular, a Shuffle button, hotkey, tray item or CLI invocation is a
+    # manual/forced request and must never advance this counter.
+    if trigger == "click" and "clicks" in triggers:
         counter = result["click_counter"] + 1
         if counter < result["clicks_needed"]:
             result["click_counter"] = counter
             result["reason"] = "counted"
             return result
         result["click_counter"] = 0
+    elif trigger == "click":
+        result["reason"] = "clicks_disabled"
+        return result
     elif trigger in ("manual", "force"):
         result["click_counter"] = 0
 
-    if trigger not in ("manual", "force"):
+    # Click-driven rotations retain the old click-trigger behaviour of
+    # bypassing the automatic cooldown; timer/schedule/idle still respect it.
+    if trigger not in ("manual", "force", "click"):
         cooldown = get_auto_cooldown(settings)
         try:
             last = float(settings.get("last_random_at", 0.0) or 0.0)

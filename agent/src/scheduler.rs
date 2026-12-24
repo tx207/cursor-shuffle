@@ -234,6 +234,8 @@ impl Scheduler {
         }
     }
 
+    /// The sole input to the global-click counter: the platform mouse listener.
+    /// Manual shuffle requests use [`Scheduler::manual`] instead.
     pub fn click(&mut self) -> Option<Trigger> {
         if !self.clicks_wanted() {
             return None;
@@ -246,14 +248,11 @@ impl Scheduler {
         Some(Trigger::Click)
     }
 
-    /// "Shuffle Now". With the clicks trigger a press only counts, as the
-    /// window's button does.
+    /// "Shuffle Now" from the tray, a hotkey or the CLI. These are manual
+    /// requests, not mouse events: they never advance the global-click count.
     pub fn manual(&mut self) -> Option<Trigger> {
         if self.running.is_some() || !self.active() {
             return None;
-        }
-        if self.settings.clicks {
-            return self.click().map(|_| Trigger::Manual);
         }
         Some(Trigger::Manual)
     }
@@ -438,13 +437,14 @@ mod tests {
     }
 
     #[test]
-    fn menu_presses_count_towards_the_clicks_trigger() {
+    fn menu_presses_do_not_count_towards_the_clicks_trigger() {
         let mut settings = base();
         settings.clicks = true;
         settings.clicks_per_shuffle = 2;
         let mut s = Scheduler::new(settings, T);
-        assert_eq!(s.manual(), None);
         assert_eq!(s.manual(), Some(Trigger::Manual));
+        assert_eq!(s.manual(), Some(Trigger::Manual));
+        assert_eq!(s.click_count(), 0);
     }
 
     #[test]
@@ -480,7 +480,7 @@ mod tests {
         settings.clicks_per_shuffle = 3;
         let mut s = Scheduler::new(settings.clone(), T);
         assert_eq!(s.click(), None);
-        // The window counted a manual press meanwhile.
+        // The window counted a global mouse event meanwhile.
         settings.click_counter = 1;
         s.reload(settings.clone(), T + 1.0);
         assert_eq!(s.click_count(), 2);

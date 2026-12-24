@@ -46,6 +46,8 @@ mod platform;
 mod runner;
 mod scheduler;
 mod settings;
+#[cfg(windows)]
+mod windows_clicks;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

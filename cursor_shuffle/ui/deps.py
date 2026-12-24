@@ -17,7 +17,6 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from cursor_shuffle.core.archive_safe import export_theme_zip, extract_themes_safely, validate_internal_symlinks
 from ..platforms.linux import (
-    GlobalMouseClickListener,
     appimage_launcher_entry,
     apply_theme,
     build_cli_command,
@@ -41,6 +40,10 @@ from ..platforms.linux import (
     supports_global_shortcut,
     unregister_gnome_custom_shortcut,
 )
+if _sys.platform == "win32":
+    from ..platforms.windows import GlobalMouseClickListener
+else:
+    from ..platforms.linux import GlobalMouseClickListener
 from ..cursors.cursor_customization import (
     cleanup_stale_mixed_cursor_themes,
     create_preview_cursor_theme,

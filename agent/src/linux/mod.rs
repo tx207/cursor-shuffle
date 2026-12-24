@@ -296,7 +296,9 @@ impl Desktop {
     /// keybindings run the app's CLI), so there is nothing to register here.
     pub fn sync_hotkeys(&mut self, _bindings: &[crate::hotkeys::HotkeyBinding]) {}
 
-    /// Global clicks can only be seen on X11.
+    /// Global clicks can only be seen on X11.  XWayland is not a substitute:
+    /// X11 clients are isolated from native Wayland clients, so enabling the
+    /// listener merely because `DISPLAY` exists would miss desktop input.
     pub fn listen_for_clicks(&mut self, wanted: bool) {
         if !wanted {
             self.clicks = None;

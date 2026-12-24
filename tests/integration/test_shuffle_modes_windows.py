@@ -168,19 +168,26 @@ class TestShuffleTriggers(unittest.TestCase):
             plan = plan_shuffle(_pool(), cfg, trigger="manual", rng=random.Random(seed))
             self.assertNotEqual(plan["choice"]["id"], "t0")
 
-    def test_clicks_trigger_counts_presses_until_threshold(self):
+    def test_clicks_trigger_counts_global_mouse_events_until_threshold(self):
         cfg = _settings(shuffle_triggers=["clicks"], clicks_per_shuffle=3)
         rng = random.Random(1)
         for expected in (1, 2):
-            plan = plan_shuffle(_pool(), cfg, trigger="manual", rng=rng)
+            plan = plan_shuffle(_pool(), cfg, trigger="click", rng=rng)
             self.assertFalse(plan["triggered"])
             self.assertEqual(plan["reason"], "counted")
             self.assertEqual(plan["click_counter"], expected)
             cfg["shuffle_click_counter"] = plan["click_counter"]
-        plan = plan_shuffle(_pool(), cfg, trigger="manual", rng=rng)
+        plan = plan_shuffle(_pool(), cfg, trigger="click", rng=rng)
         self.assertTrue(plan["triggered"])
         self.assertEqual(plan["click_counter"], 0)
         self.assertIsNotNone(plan["choice"])
+
+    def test_manual_shuffle_does_not_count_towards_global_clicks(self):
+        cfg = _settings(shuffle_triggers=["clicks"], clicks_per_shuffle=3,
+                       shuffle_click_counter=2)
+        plan = plan_shuffle(_pool(), cfg, trigger="manual", rng=random.Random(1))
+        self.assertTrue(plan["triggered"])
+        self.assertEqual(plan["click_counter"], 0)
 
     def test_manual_fires_immediately_when_clicks_trigger_off(self):
         cfg = _settings(shuffle_click_counter=4, clicks_per_shuffle=5)
@@ -246,12 +253,12 @@ class TestShuffleTriggers(unittest.TestCase):
         self.assertEqual(plan["role_assignments"]["pointer"], "outside")
         self.assertIn(plan["choice"]["id"], ("t0", "t1"))
 
-    def test_empty_pool_never_triggers_but_still_counts(self):
+    def test_empty_pool_never_triggers_but_global_click_still_counts(self):
         cfg = _settings(
             shuffle_triggers=["clicks"], clicks_per_shuffle=3,
             random_pool_mode="selected", random_included=[],
         )
-        plan = plan_shuffle(_pool(), cfg, trigger="manual")
+        plan = plan_shuffle(_pool(), cfg, trigger="click")
         self.assertFalse(plan["triggered"])
         self.assertEqual(plan["reason"], "empty_pool")
         self.assertEqual(plan["pool_size"], 0)

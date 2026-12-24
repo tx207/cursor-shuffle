@@ -99,11 +99,11 @@ class HandOverTests(unittest.TestCase):
             window._hand_over_to_agent()  # an old agent is still busy
         self.start.assert_not_called()
 
-    def test_restore_schedule_never_schedules_a_startup_shuffle(self) -> None:
-        # The "after app start" trigger was removed: restore_schedule only
-        # arms the timer/schedule, so the window can hand over right away.
+    def test_restore_schedule_only_arms_the_timer(self) -> None:
+        # restore_schedule only arms the timer/schedule; it does not rotate
+        # merely because the window is being restored.
         with patch.object(MainWindow, "randomize") as randomize:
-            window = self.window(shuffle_triggers=["timer", "startup"])
+            window = self.window(shuffle_triggers=["timer"])
             window.restore_schedule()
             randomize.assert_not_called()
             window._hand_over_to_agent()

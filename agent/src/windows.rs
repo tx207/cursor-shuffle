@@ -333,6 +333,9 @@ pub fn local_time() -> LocalTime {
 pub fn prepare_change(command: &mut Command) {
     command.creation_flags(CREATE_NO_WINDOW);
     command.env("PYINSTALLER_RESET_ENVIRONMENT", "1");
+    // Match Linux: a cursor job started by the agent must not be forwarded
+    // back to a Python window during hand-over and applied a second time.
+    command.env("CURSOR_SHUFFLE_FROM_AGENT", "1");
 }
 
 pub fn detach(command: &mut Command) {
@@ -893,6 +896,8 @@ pub struct Desktop {
     view: Option<View>,
     tray: Option<TrayThread>,
     hotkeys: Hotkeys,
+    clicks: Option<crate::windows_clicks::Listener>,
+    clicks_failed: bool,
 }
 
 impl Desktop {
@@ -906,6 +911,8 @@ impl Desktop {
             view: None,
             tray: None,
             hotkeys: Arc::new(Mutex::new(Vec::new())),
+            clicks: None,
+            clicks_failed: false,
         }
     }
 
@@ -989,8 +996,16 @@ impl Desktop {
         }
     }
 
-    /// The clicks trigger is not offered on Windows.
-    pub fn listen_for_clicks(&mut self, _wanted: bool) {}
+    /// Start or stop the global mouse-button listener with the clicks trigger.
+    pub fn listen_for_clicks(&mut self, wanted: bool) {
+        if !wanted {
+            self.clicks = None;
+            self.clicks_failed = false;
+        } else if self.clicks.is_none() && !self.clicks_failed {
+            self.clicks = crate::windows_clicks::Listener::start(self.events.clone());
+            self.clicks_failed = self.clicks.is_none();
+        }
+    }
 
     /// The global and per-pack hotkeys, for the tray thread to register.
     /// Without a tray thread there is nowhere to put them yet; the next
@@ -1058,6 +1073,7 @@ impl Desktop {
 impl Drop for Desktop {
     /// Remove the icon before the process ends.
     fn drop(&mut self) {
+        self.clicks = None;
         if let Some(tray) = self.tray.take() {
             // SAFETY: posting to a window of this process.
             unsafe { PostMessageW(tray.hwnd as Handle, WM_STOP, 0, 0) };

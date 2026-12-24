@@ -78,7 +78,7 @@ The packs in the demo are pixel-art cursors by **部落長 _BLZ_**. Cursor Shuff
 
 ## 🎯 What is Cursor Shuffle?
 
-**Cursor Shuffle is a free, open-source mouse-cursor manager and randomizer for Windows and Linux.** Instead of setting one static cursor theme and leaving it forever, it lets you **collect cursor packs, preview them live, mix cursors from different packs, and rotate them automatically** — by timer, by clicks, on startup, on a schedule, or when you go idle.
+**Cursor Shuffle is a free, open-source mouse-cursor manager and randomizer for Windows and Linux.** Instead of setting one static cursor theme and leaving it forever, it lets you **collect cursor packs, preview them live, mix cursors from different packs, and rotate them automatically** — by timer, by global mouse clicks, on a schedule, or when you go idle.
 
 It is built for people who love custom cursors (especially pixel-art / anime cursor packs) but don't want to open system settings every time they want a change.
 
@@ -87,7 +87,7 @@ It is built for people who love custom cursors (especially pixel-art / anime cur
 | If you… | Cursor Shuffle helps you… |
 |---|---|
 | ❤️ Love pixel-art / anime cursor packs (e.g. BLZ) | Download a pack once, import it, and keep it in a library you can shuffle through |
-| 🔀 Want your cursor to change on its own | Rotate themes or individual cursor roles automatically with 6 triggers + a no-repeat Shuffle Bag |
+| 🔀 Want your cursor to change on its own | Rotate themes or individual cursor roles automatically with 5 triggers + a no-repeat Shuffle Bag |
 | 🪟 Use Windows `.cur` / `.ani` packs | Import ZIPs, folders, or single files natively — no conversion needed |
 | 🐧 Use Linux (X11 or Wayland) | Import Xcursor themes natively, and convert `.cur` / `.ani` packs to Xcursor with the built-in converter |
 | 🛠️ Want control, not just randomness | Pin any of 15 cursor roles, mix roles across packs, preview at the real hotspot, and restore the OS default anytime |
@@ -108,7 +108,7 @@ It is built for people who love custom cursors (especially pixel-art / anime cur
 | **Cross-platform import** | Import Xcursor themes on Linux and `.cur`/`.ani` packs (ZIP, folder, or single file) natively on Windows or using built-in conversion on Linux |
 | **Mix & match across packs** | Combine roles from different installed themes — e.g., pointer from Pack A, text beam from Pack B, wait cursor from Pack C |
 | **Pin any of 15 cursor roles** | Lock your preferred pointer, wait, link, or resize cursor so shuffling never overrides it |
-| **Smart automatic rotation** | 6 configurable triggers + a **Shuffle Bag** that rotates without repeats |
+| **Smart automatic rotation** | 5 configurable triggers + a **Shuffle Bag** that rotates without repeats |
 | **System Default** | Restore the OS cursor and temporarily pause shuffle/hotkey triggers without changing the theme library |
 | **Live animated previews** | Click a cursor tile to try it in the app and on the whole desktop at native hotspot; click again (or press Esc) to restore your previous cursor |
 | **Folders & drag-and-drop organizing** | Drag packs *and* preview cursors into collapsible folders; alias names (`left_ptr`, `arrow`, hash files…) show as one cursor instead of flooding the preview; collapse the preview to a strip of the main cursors to give the room to pack management |
@@ -141,14 +141,13 @@ Automation separates **when** a switch happens from **what** changes:
 
 | Trigger | CLI ID | Behavior | Tuning |
 |---|---|---|---|
-| **Time interval** | `timer` | Rotates every *N* minutes | Interval (min), reset on manual shuffle |
-| **After *N* clicks** | `clicks` | Rotates after *N* shuffle requests (button, hotkey, CLI); on X11 every mouse click outside the app counts too | Clicks per rotation (`1–100`) |
-| **On startup** | `startup` | Rotates once after launch | Delay (`0–60 s`) |
+| **Time interval** | `timer` | Rotates after the configured interval | Interval (seconds), reset on manual shuffle |
+| **After *N* global mouse clicks** | `clicks` | Rotates after *N* mouse clicks outside the app; Shuffle buttons, hotkeys, tray actions and CLI requests never count | Clicks per rotation (`1–100`) |
 | **Scheduled times** | `schedule` | Rotates at specific clock times | `HH:MM` list (e.g. `08:00,18:00`) |
 | **Per cursor function** | `per_role` | Mixes individual roles across enabled packs | Eligible share (`10–100%`), avoid previous source |
 | **When idle** | `idle` | Rotates once after *N* minutes of inactivity (on Linux: GNOME, or X11 with `xprintidle`) | Idle threshold (`1–480 min`) |
 
-> **Wayland and Windows note:** Wayland blocks global mouse-click monitoring and the app has none for Windows, so there `clicks` counts only *shuffle requests* (button, hotkey, or CLI).
+> **Global-click support:** Windows uses Win32, and Linux uses X11. Native Wayland—including sessions that only expose XWayland—does not give ordinary clients a global input stream, so the `clicks` trigger is disabled there. A Flatpak running in an X11 session can use the listener when its sandbox grants X11 socket access. Manual shuffle requests (button, hotkey, tray or CLI) never count as mouse clicks on any platform. macOS and BSD do not currently have a Cursor Shuffle backend, so click detection is not advertised for them.
 
 ### Live Previews, Backups & Localization
 - **Async live previews** with animation playback, hotspot overlay, and LRU caching. Linux alias names that point at the same image/role (`left_ptr`, `arrow`, `X_cursor`, hash-named files…) are grouped into a single tile (aliases are listed in its tooltip and remapped together), and cursors can be **dragged into collapsible folders** — right-click a tile for “Move to folder” if you prefer the menu. The preview header's collapse toggle shrinks the panel to a one-row strip of the main cursors, leaving the space to the pack library.
@@ -238,7 +237,7 @@ The role and alias definitions live in `cursor_engines/windows_pack.py`.
 | Capability | Linux | Windows |
 |---|---|---|
 | **Desktop integration** | See [Linux desktops](#linux-desktops) | Registry (`HKCU\Control Panel\Cursors`) + Win32 integration |
-| **Display server** | X11 & Wayland (global mouse clicks count for the `clicks` trigger on X11 only) | Native desktop |
+| **Display server / global clicks** | X11: available; Wayland (including XWayland-only sessions): unavailable | Global mouse clicks through Win32 |
 | **Pack formats** | Xcursor natively; `.cur`/`.ani` converted with the built-in converter | `.cur`/`.ani` natively (no conversion needed) |
 | **Packaging** | AppImage (`zstd`, FUSE 3 runtime) · Source (`./run.sh`) · Flatpak-aware paths | NSIS installer (per-user) · Portable ZIP (no admin) · Source |
 | **Global hotkey** | GNOME, Budgie, Pantheon (enable in Settings tab) + in-app `Ctrl+Alt+R` | In-app `Ctrl+Alt+R` only |
@@ -268,7 +267,7 @@ Cursor Shuffle is **single-instance**: launching it again focuses the existing w
 |---|---|
 | Shuffle now | *Shuffle now* button · `Ctrl+Alt+R` · Tray · `cursor-shuffle --random` |
 | Force shuffle (ignore counter) | `cursor-shuffle --shuffle-force` |
-| Set active triggers | `cursor-shuffle --set-triggers timer,clicks` *(IDs: `timer`, `clicks`, `startup`, `schedule`, `per_role`, `idle`)* |
+| Set active triggers | `cursor-shuffle --set-triggers timer,clicks` *(IDs: `timer`, `clicks`, `schedule`, `per_role`, `idle`)* |
 | Apply a specific theme | `cursor-shuffle --apply <theme-id>` |
 | Restore the OS default cursor | *System Default* button/tray · `cursor-shuffle --default` |
 | Set cursor size | `cursor-shuffle --size 32` *(also together with `--apply`, `--random` or `--shuffle-force`)* |
@@ -346,8 +345,8 @@ On Windows the installer asks first and restores the Windows Default cursor sche
 **Can I restore a backup ZIP across Windows and Linux?**
 No. Backups preserve each OS's stored format and do not convert between `.cur`/`.ani` and Xcursor. To reuse a Windows pack on Linux, import the original `.cur`/`.ani` pack directly.
 
-**Why doesn't "After *N* clicks" count regular mouse clicks on Wayland?**
-Wayland blocks global click monitoring, so there the trigger tracks only *shuffle requests* (button, hotkey, CLI). On X11 mouse clicks outside the app count as well.
+**Does "After *N* global mouse clicks" work on Wayland?**
+Not with the standard desktop-session APIs. Wayland isolates clients from one another's input, and XWayland only provides an X11 view of input; it is not a global-input substitute for native Wayland applications. The trigger is therefore disabled rather than counting manual shuffle requests or incomplete click streams. A Flatpak in an X11 session can use click detection when the X11 socket is accessible. On Windows and X11, mouse clicks outside the app count; Shuffle buttons, hotkeys, tray actions and CLI commands never do.
 
 ### Troubleshooting
 

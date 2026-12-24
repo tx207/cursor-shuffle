@@ -1065,16 +1065,30 @@ class LinuxBackend(PlatformBackend):
 
     # --- Global Mouse Click Listener (X11 only) ---
     def can_listen_global_mouse_clicks(self) -> tuple[bool, str]:
-        if IS_FLATPAK:
-            return False, "flatpak"
-        if self._is_wayland_session():
+        """Return whether this session exposes a usable X11 input connection.
+
+        XWayland is not a workaround for native Wayland: X11 clients are
+        isolated from Wayland clients, so its input stream is not a global
+        desktop input stream.  Keep the trigger disabled on Wayland.  A
+        Flatpak running in an X11 session can use the same listener when its
+        sandbox grants access to the X11 socket.
+        """
+        wayland = self._is_wayland_session()
+        if wayland:
             return False, "wayland"
         if not os.environ.get("DISPLAY"):
             return False, "unavailable"
         try:
             import ctypes
-            ctypes.CDLL("libX11.so.6")
-        except OSError:
+            x11 = ctypes.CDLL("libX11.so.6")
+            x11.XOpenDisplay.restype = ctypes.c_void_p
+            x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+            x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+            display = x11.XOpenDisplay(None)
+            if not display:
+                return False, "unavailable"
+            x11.XCloseDisplay(display)
+        except (OSError, AttributeError):
             return False, "unavailable"
         return True, "x11"
 
@@ -1425,7 +1439,7 @@ def unregister_gnome_custom_shortcut() -> tuple[bool, str]:
 class GlobalMouseClickListener:
     """Polls X11 pointer button mask via libX11 to detect global mouse clicks."""
 
-    _BUTTON_MASK = 0x100 | 0x200 | 0x400  # Button1Mask | Button2Mask | Button3Mask
+    _BUTTON_MASK = 0x100 | 0x200 | 0x400 | 0x800 | 0x1000  # Buttons 1–5
 
     def __init__(self, on_click) -> None:
         self._on_click = on_click
@@ -1487,7 +1501,10 @@ class GlobalMouseClickListener:
         child_ret = ctypes.c_ulong()
         rx, ry, wx, wy = ctypes.c_int(), ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
         mask = ctypes.c_uint()
-        prev_pressed = 0
+        # The first successful query establishes the baseline.  This ignores a
+        # button already held at startup without losing the first fresh press
+        # when the mouse is initially released.
+        prev_pressed: int | None = None
 
         try:
             while not stop_event.is_set():
@@ -1503,9 +1520,18 @@ class GlobalMouseClickListener:
                     ctypes.byref(mask),
                 ):
                     pressed = mask.value & self._BUTTON_MASK
-                    if pressed and not prev_pressed:
-                        self._on_click()
-                    prev_pressed = pressed
+                    if prev_pressed is None:
+                        prev_pressed = pressed
+                    else:
+                        # A second button can be pressed while another is held;
+                        # compare masks rather than just "some button is down".
+                        if pressed & ~prev_pressed:
+                            try:
+                                self._on_click()
+                            except Exception:
+                                # A UI callback must not kill the global listener.
+                                pass
+                        prev_pressed = pressed
                 stop_event.wait(0.025)
         finally:
             x11.XCloseDisplay(display)

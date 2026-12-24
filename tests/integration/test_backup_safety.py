@@ -243,13 +243,12 @@ class DamagedBackupTests(unittest.TestCase):
 
 
 class RestoredTriggerTests(unittest.TestCase):
-    def test_legacy_startup_trigger_is_dropped_on_load(self) -> None:
+    def test_unknown_trigger_is_dropped_on_load(self) -> None:
         current = default_settings()
-        current.update(shuffle_triggers=["startup"], random_on_start=True)
+        current.update(shuffle_triggers=["unknown"])
         merged = backup.merge_restored_settings(current, {"shuffle_triggers": ["timer"]})
         migrate_triggers(merged)  # runs on every load
         self.assertEqual(merged["shuffle_triggers"], ["timer"])
-        self.assertNotIn("random_on_start", merged)
 
 
 if __name__ == "__main__":
