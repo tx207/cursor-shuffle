@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from ... import APP_NAME
+from ...core.randomizer import sanitize_appearance
 from ..theme import tokens
 from ..theme.icons import icon as svg_icon
 from ..theme.icons import pixmap as svg_pixmap
@@ -102,6 +103,55 @@ class SidebarView(QFrame):
         layout.addWidget(self._navigation)
         layout.addStretch(1)
 
+        pal = tokens.palette()
+        self.appearance_selector = QFrame()
+        self.appearance_selector.setObjectName("segmentedControl")
+        appearance_row = QHBoxLayout(self.appearance_selector)
+        appearance_row.setContentsMargins(3, 3, 3, 3)
+        appearance_row.setSpacing(2)
+        window._appearance_group = QButtonGroup(self.appearance_selector)
+        window._appearance_group.setExclusive(True)
+        window.appearance_buttons = {}
+        current_appearance = sanitize_appearance(
+            settings.get("appearance", "dark") if isinstance(settings, dict) else "dark"
+        )
+        for idx, (value, icon_name) in enumerate(
+            (
+                ("dark", "moon"),
+                ("light", "sun"),
+                ("corporate", "briefcase"),
+                ("retro", "book"),
+                ("system", "monitor"),
+            )
+        ):
+            name_key, hint_key = f"appearance_{value}", f"appearance_{value}_hint"
+            btn = QPushButton()
+            btn.setObjectName("segBtn")
+            btn.setCheckable(True)
+            btn.setFixedSize(30, 30)
+            btn.setChecked(value == current_appearance)
+            btn.setIcon(
+                svg_icon(
+                    icon_name,
+                    pal.accent_fg if value == current_appearance else pal.text_secondary,
+                    16,
+                )
+            )
+            btn.setIconSize(QSize(16, 16))
+            btn.setProperty("_iconName", icon_name)
+            btn.setProperty("_appearanceValue", value)
+            btn.setToolTip(window.tr_key(hint_key))
+            window._bind_translation(btn, hint_key, setter="setToolTip")
+            btn.setAccessibleName(window.tr_key(name_key))
+            window._bind_translation(btn, name_key, setter="setAccessibleName")
+            btn.clicked.connect(
+                lambda _checked=False, mode=value: window._on_appearance_selected(mode)
+            )
+            window._appearance_group.addButton(btn, idx)
+            window.appearance_buttons[value] = btn
+            appearance_row.addWidget(btn)
+        layout.addWidget(self.appearance_selector, 0, Qt.AlignmentFlag.AlignHCenter)
+
         self._divider = QFrame()
         self._divider.setObjectName("sidebarDivider")
         self._divider.setFixedHeight(1)
@@ -167,6 +217,7 @@ class SidebarView(QFrame):
         self._brand_layout.setContentsMargins(0 if compact else 4, 0, 0 if compact else 4, 0)
         self._brand_layout.setSpacing(0 if compact else 9)
         self._brand_title.setVisible(not compact)
+        self.appearance_selector.setVisible(not compact)
         self.layout().setAlignment(
             self.toggle_button, Qt.AlignmentFlag.AlignHCenter if compact else Qt.AlignmentFlag.AlignRight
         )
@@ -190,6 +241,14 @@ class SidebarView(QFrame):
         icon_name = "sidebar-expand" if self._compact else "sidebar-collapse"
         self.toggle_button.setIcon(svg_icon(icon_name, pal.accent_fg, 16))
 
+    def _refresh_appearance_buttons(self) -> None:
+        """Recolour sidebar appearance glyphs; accent tint marks the active mode."""
+        pal = tokens.palette()
+        for btn in getattr(self._window, "appearance_buttons", {}).values():
+            icon_name = str(btn.property("_iconName") or "sun")
+            color = pal.accent_fg if btn.isChecked() else pal.text_secondary
+            btn.setIcon(svg_icon(icon_name, color, 16))
+
     def refresh_icons(self) -> None:
         pal = tokens.palette()
         self._brand_icon.setPixmap(svg_pixmap("cursor", pal.accent, 22))
@@ -197,6 +256,7 @@ class SidebarView(QFrame):
             icon_name = str(button.property("_iconName") or "dot")
             color = pal.accent_fg if button.isChecked() else pal.text_secondary
             button.setIcon(svg_icon(icon_name, color, 18))
+        self._refresh_appearance_buttons()
         self.retranslate_ui()
 
 

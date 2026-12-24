@@ -53,7 +53,6 @@ class LibraryView:
         self._window = window
         self.page = page
         self._layout = layout
-        self._preview_collapsed = bool(window.settings.get("preview_collapsed", False))
         self._sidebar_compact = False
         self._build_sidebar()
         self._build_workspace()
@@ -317,16 +316,12 @@ class LibraryView:
         window.preview = CursorPreviewWidget(
             window.i18n,
             inherit_enabled=bool(window.settings.get("preview_inherit_parent", True)),
-            collapsed=bool(window.settings.get("preview_collapsed", False)),
         )
         window.preview.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Ignored)
         window.preview.setMinimumHeight(280)
         window.preview.inherit_toggle.toggled.connect(window._on_preview_inherit_saved)
         window.preview.previewCursorActivated.connect(window._on_preview_cursor_activated)
         window.preview.previewCursorReleased.connect(window._on_preview_cursor_released)
-        window.preview.mappingChanged.connect(window._on_cursor_mapping_changed)
-        window.preview.restoreRequested.connect(window._on_restore_cursor_mappings)
-        window.preview.collapsedChanged.connect(window._on_preview_collapsed_changed)
         right.addWidget(window.preview, 1)
         self._preview_layout_index = right.count() - 1
 
@@ -443,18 +438,8 @@ class LibraryView:
         self._sidebar_compact = bool(compact)
         self._apply_sidebar_width()
 
-    def set_preview_collapsed(self, collapsed: bool) -> None:
-        """Give the pack sidebar its widest form while the preview is shrunk."""
-        self._preview_collapsed = bool(collapsed)
-        self._apply_sidebar_width()
-
     def _apply_sidebar_width(self) -> None:
-        if self._preview_collapsed:
-            width = SIDEBAR_MAX_WIDTH
-        elif self._sidebar_compact:
-            width = SIDEBAR_COMPACT_WIDTH
-        else:
-            width = SIDEBAR_DEFAULT_WIDTH
+        width = SIDEBAR_COMPACT_WIDTH if self._sidebar_compact else SIDEBAR_DEFAULT_WIDTH
         if self.sidebar.width() != width:
             self.sidebar.setFixedWidth(width)
 

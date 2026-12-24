@@ -57,7 +57,7 @@ MAX_BACKUP_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
 PORTABLE_SETTINGS_KEYS = {
     "size", "interval_seconds", "random_pool_mode", "random_included",
     "reset_timer_on_manual", "hotkey", "gnome_shortcut", "close_behavior",
-    "preview_inherit_parent", "preview_collapsed", "instant_size_apply",
+    "preview_inherit_parent", "instant_size_apply",
     "language", "appearance", "shuffle_triggers", "clicks_per_shuffle",
     "schedule_times", "idle_minutes", "per_role_random_percent",
     "per_role_avoid_last", "auto_cooldown_seconds", "pinned_roles",

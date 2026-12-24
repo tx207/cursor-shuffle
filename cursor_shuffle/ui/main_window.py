@@ -318,6 +318,7 @@ class MainWindow(QMainWindow):
         self._thumb_pool.setMaxThreadCount(2)
         self._thumb_cancel_event = threading.Event()
         self._thumb_theme_paths: tuple[tuple[str, int, int], ...] = ()
+        self._thumb_active_keys: tuple[tuple[str, int, int], ...] = ()
 
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
@@ -337,9 +338,6 @@ class MainWindow(QMainWindow):
         self.countdown_ticker.start()
 
         self.build_ui()
-        library_view = getattr(getattr(self, "views", None), "library", None)
-        if library_view is not None:
-            library_view.set_preview_collapsed(bool(self.settings.get("preview_collapsed", False)))
         # A crash or force-quit during a desktop preview would otherwise leave
         # the throwaway theme applied; clean that up before anything else.
         self._cleanup_interrupted_desktop_preview()
@@ -412,13 +410,13 @@ class MainWindow(QMainWindow):
         mode = dep("sanitize_appearance")(
             self.settings.get("appearance", "dark") if mode is None else mode
         )
-        for value, btn in getattr(self, "header_appearance_buttons", {}).items():
+        for value, btn in getattr(self, "appearance_buttons", {}).items():
             was_blocked = btn.blockSignals(True)
             btn.setChecked(value == mode)
             btn.blockSignals(was_blocked)
-        header = getattr(getattr(self, "views", None), "header", None)
-        if header is not None:
-            header.refresh_icons()
+        sidebar = getattr(getattr(self, "views", None), "sidebar", None)
+        if sidebar is not None:
+            sidebar.refresh_icons()
 
     def _apply_appearance(self, mode: str, *, save: bool = False) -> str:
         """Resolve dark/light/corporate/retro/system, restyle and repaint widgets."""
@@ -899,6 +897,7 @@ class MainWindow(QMainWindow):
         self._thumb_pool.clear()
         self._thumb_cancel_event = threading.Event()
         self._thumb_theme_paths = ()
+        self._thumb_active_keys = ()
 
     @staticmethod
     def _thumbnail_request_key(theme: dict) -> tuple[str, int, int]:
@@ -923,8 +922,15 @@ class MainWindow(QMainWindow):
         if hasattr(self, "list"):
             for row in range(self.list.count()):
                 item = self.list.item(row)
+                raw_path = str(item.data(ROLE_PATH) or "")
+                if not raw_path:
+                    continue
                 if item.isHidden():
-                    hidden_paths.add(str(item.data(ROLE_PATH) or ""))
+                    hidden_paths.add(str(Path(raw_path)))
+                elif item.icon().isNull():
+                    icon = get_thumbnail_if_cached(Path(raw_path), 26)
+                    if icon is not None and not icon.isNull():
+                        item.setIcon(icon)
         # Get the currently relevant artwork into the cache before spending
         # worker time on the rest of the library.  In particular, the active
         # pack and the row whose preview is on screen should not wait behind
@@ -944,17 +950,24 @@ class MainWindow(QMainWindow):
                 1 if theme.get("id") == active_id else 2
             )
         )
-        requested_items: list[tuple[str, int, int]] = []
-        for theme in visible_themes[:48]:
-            requested_items.append(self._thumbnail_request_key(theme))
+        requested_items = [self._thumbnail_request_key(theme) for theme in visible_themes]
         requested = tuple(requested_items)
-        if requested == self._thumb_theme_paths:
+        # Budget only uncached thumbnails so already-cached packs never starve
+        # newly expanded folders or packs further down the library.
+        to_prime = tuple(
+            item for item in requested_items
+            if get_thumbnail_if_cached(Path(item[0]), 26) is None
+        )[:48]
+        if not to_prime:
+            self._thumb_theme_paths = requested
+            self._thumb_active_keys = ()
+            return
+        if requested == self._thumb_theme_paths and to_prime == self._thumb_active_keys:
             return
         self._cancel_thumbnail_priming()
         self._thumb_theme_paths = requested
-        for theme_path, _mtime_ns, _count in requested:
-            if get_thumbnail_if_cached(Path(theme_path), 26) is not None:
-                continue
+        self._thumb_active_keys = to_prime
+        for theme_path, _mtime_ns, _count in to_prime:
             self._thumb_pool.start(
                 _ThumbnailPrimeTask(
                     self._thumb_signals,
@@ -967,13 +980,14 @@ class MainWindow(QMainWindow):
     def _on_thumbnail_primed(self, theme_path: str) -> None:
         if not hasattr(self, "list") or not self.isVisible():
             return
-        for i in range(self.list.count()):
-            item = self.list.item(i)
-            if str(item.data(ROLE_PATH) or "") == theme_path:
-                icon = get_thumbnail_if_cached(Path(theme_path), 26)
-                if icon is not None and not icon.isNull():
+        normalized = str(Path(theme_path))
+        icon = get_thumbnail_if_cached(Path(theme_path), 26)
+        if icon is not None and not icon.isNull():
+            for i in range(self.list.count()):
+                item = self.list.item(i)
+                raw_path = str(item.data(ROLE_PATH) or "")
+                if raw_path and str(Path(raw_path)) == normalized:
                     item.setIcon(icon)
-                break
         self.list.viewport().update()
 
     def _select_theme_by_id(self, theme_id: str) -> bool:
@@ -1804,40 +1818,6 @@ class MainWindow(QMainWindow):
                     timeout_ms=9000,
                 ),
             )
-
-    def _on_cursor_mapping_changed(self, target: str, source: str) -> None:
-        theme = self.selected()
-        if theme is None:
-            return
-        all_mappings = self.settings.setdefault("cursor_mappings", {})
-        if not isinstance(all_mappings, dict):
-            all_mappings = {}
-            self.settings["cursor_mappings"] = all_mappings
-        mappings = all_mappings.setdefault(theme["id"], {})
-        if not isinstance(mappings, dict):
-            mappings = {}
-            all_mappings[theme["id"]] = mappings
-        if target == source:
-            mappings.pop(target, None)
-        else:
-            mappings[target] = source
-        if not mappings:
-            all_mappings.pop(theme["id"], None)
-        self.save_settings()
-        self.statusBar().showMessage(self.tr_key("preview_mapping_pending"), 4000)
-
-    def _on_restore_cursor_mappings(self) -> None:
-        theme = self.selected()
-        if theme is None:
-            return
-        all_mappings = self.settings.get("cursor_mappings", {})
-        if isinstance(all_mappings, dict):
-            all_mappings.pop(theme["id"], None)
-        self.save_settings()
-        if self._default_mode:
-            self.show_toast(self.tr_key("toast_default_mode_active"), kind="info")
-            return
-        self._apply_by_id(theme["id"], show_dialog=False)
 
     def _on_instant_size_toggled(self, checked: bool) -> None:
         self.settings["instant_size_apply"] = checked
@@ -2898,6 +2878,7 @@ class MainWindow(QMainWindow):
                 finally:
                     self.list.blockSignals(blocked)
         self.list.viewport().update()
+        self._prime_thumbnails_async(self.themes)
 
     def _on_pack_context(self, theme_id: str, pos) -> None:
         theme = next((t for t in self.themes if t["id"] == theme_id), None)
@@ -2920,13 +2901,6 @@ class MainWindow(QMainWindow):
                 lambda: self._prompt_pack_hotkey(theme_id),
             )
         menu.exec(pos)
-
-    def _on_preview_collapsed_changed(self, collapsed: bool) -> None:
-        self.settings["preview_collapsed"] = bool(collapsed)
-        self.save_settings()
-        library_view = getattr(getattr(self, "views", None), "library", None)
-        if library_view is not None:
-            library_view.set_preview_collapsed(bool(collapsed))
 
     def _fill_library_item(self, item, t: dict, included_set: set) -> None:
         is_mixed = is_mixed_theme(t)
@@ -3089,16 +3063,23 @@ class MainWindow(QMainWindow):
                 matched.add(str(item.data(ROLE_ID)))
             rows.append((item, ok))
         shown = self._pack_folders().visible(matched if filter_active else None)
+        revealed = False
         for item, ok in rows:
+            was_hidden = item.isHidden()
             if item.data(ROLE_NODE_ID):  # a row of the folder tree
-                item.setHidden(str(item.data(ROLE_NODE_ID)) not in shown)
+                should_hide = str(item.data(ROLE_NODE_ID)) not in shown
             else:  # Mixed and other rows outside the tree
-                item.setHidden(filter_active and not ok)
+                should_hide = filter_active and not ok
+            item.setHidden(should_hide)
+            if was_hidden and not should_hide:
+                revealed = True
         for i in range(self.list.count()):
             item = self.list.item(i)
             if item.data(ROLE_FOLDER):
                 item.setHidden(str(item.data(ROLE_NODE_ID) or "") not in shown)
         self._update_status_indicator()
+        if revealed and not self._populating_list:
+            self._prime_thumbnails_async(self.themes)
 
     def selected(self) -> dict | None:
         item = self.list.currentItem()

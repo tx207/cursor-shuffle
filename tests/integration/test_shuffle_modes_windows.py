@@ -871,9 +871,7 @@ class TestMixedThemeAndCursorFix(unittest.TestCase):
             preview = CursorPreviewWidget(Translator("en"), inherit_enabled=False)
             try:
                 preview.load_theme(result.theme_path, preferred_size=16, blocking=True)
-                preview._on_mode_clicked(0)  # "Essential"
                 tiles = dict(zip(preview._tile_cursor_names, (label.text() for _, label in preview._tiles)))
-                # The essential view used to be empty: file names carry a suffix.
                 self.assertEqual(len(tiles), len(CANONICAL_ROLES) + 1)
                 self.assertEqual(preview._tile_cursor_names[0], "default.cur")
                 for name, friendly in (

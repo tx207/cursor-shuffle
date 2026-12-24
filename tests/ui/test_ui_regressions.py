@@ -164,23 +164,23 @@ class UiRegressionTests(unittest.TestCase):
             try:
                 self.assertEqual(tokens.active_mode(), "dark")
                 self.assertEqual(self.app.styleSheet(), DARK_STYLESHEET)
-                # The header icon group mirrors the active mode.
-                self.assertTrue(window.header_appearance_buttons["dark"].isChecked())
+                # The sidebar icon group mirrors the active mode.
+                self.assertTrue(window.appearance_buttons["dark"].isChecked())
                 self.assertEqual(
-                    set(window.header_appearance_buttons),
+                    set(window.appearance_buttons),
                     {"dark", "light", "corporate", "retro", "system"},
                 )
 
                 with patch.object(window, "show_toast") as toast:
                     QTest.mouseClick(
-                        window.header_appearance_buttons["light"], Qt.MouseButton.LeftButton
+                        window.appearance_buttons["light"], Qt.MouseButton.LeftButton
                     )
                 self.app.processEvents()
                 self.assertEqual(window.settings["appearance"], "light")
                 self.assertEqual(tokens.active_mode(), "light")
                 self.assertEqual(self.app.styleSheet(), LIGHT_STYLESHEET)
-                self.assertTrue(window.header_appearance_buttons["light"].isChecked())
-                self.assertFalse(window.header_appearance_buttons["dark"].isChecked())
+                self.assertTrue(window.appearance_buttons["light"].isChecked())
+                self.assertFalse(window.appearance_buttons["dark"].isChecked())
                 save_file.assert_called()
                 self.assertIn("appearance", toast.call_args.args[0].lower())
 
@@ -208,36 +208,36 @@ class UiRegressionTests(unittest.TestCase):
                 # Corporate Clean applies its own sheet and spec palette.
                 with patch.object(window, "show_toast"):
                     QTest.mouseClick(
-                        window.header_appearance_buttons["corporate"], Qt.MouseButton.LeftButton
+                        window.appearance_buttons["corporate"], Qt.MouseButton.LeftButton
                     )
                 self.app.processEvents()
                 self.assertEqual(window.settings["appearance"], "corporate")
                 self.assertEqual(tokens.active_mode(), "corporate")
                 self.assertEqual(self.app.styleSheet(), CORPORATE_STYLESHEET)
-                self.assertTrue(window.header_appearance_buttons["corporate"].isChecked())
-                self.assertFalse(window.header_appearance_buttons["light"].isChecked())
+                self.assertTrue(window.appearance_buttons["corporate"].isChecked())
+                self.assertFalse(window.appearance_buttons["light"].isChecked())
 
                 with patch.object(window, "show_toast"):
                     QTest.mouseClick(
-                        window.header_appearance_buttons["retro"], Qt.MouseButton.LeftButton
+                        window.appearance_buttons["retro"], Qt.MouseButton.LeftButton
                     )
                 self.app.processEvents()
                 self.assertEqual(window.settings["appearance"], "retro")
                 self.assertEqual(self.app.styleSheet(), RETRO_STYLESHEET)
                 self.assertEqual(tokens.active_mode(), "retro")
-                self.assertTrue(window.header_appearance_buttons["retro"].isChecked())
+                self.assertTrue(window.appearance_buttons["retro"].isChecked())
                 with patch.object(window, "show_toast"):
                     QTest.mouseClick(
-                        window.header_appearance_buttons["dark"], Qt.MouseButton.LeftButton
+                        window.appearance_buttons["dark"], Qt.MouseButton.LeftButton
                     )
                 self.app.processEvents()
                 self.assertEqual(window.settings["appearance"], "dark")
                 self.assertEqual(self.app.styleSheet(), DARK_STYLESHEET)
                 self.assertEqual(tokens.active_mode(), "dark")
-                self.assertTrue(window.header_appearance_buttons["dark"].isChecked())
+                self.assertTrue(window.appearance_buttons["dark"].isChecked())
                 with patch.object(window, "show_toast"):
                     QTest.mouseClick(
-                        window.header_appearance_buttons["light"], Qt.MouseButton.LeftButton
+                        window.appearance_buttons["light"], Qt.MouseButton.LeftButton
                     )
                 self.app.processEvents()
                 self.assertEqual(window.settings["appearance"], "light")
@@ -267,19 +267,19 @@ class UiRegressionTests(unittest.TestCase):
             window = MainWindow(start_hidden=True)
             try:
                 window.lang_combo.setCurrentIndex(window.lang_combo.findData("vi"))
-                self.assertEqual(window.header_appearance_buttons["dark"].accessibleName(), "Tối")
-                self.assertEqual(window.header_appearance_buttons["light"].accessibleName(), "Sáng")
-                self.assertEqual(window.header_appearance_buttons["corporate"].accessibleName(), "Doanh nghiệp")
-                self.assertEqual(window.header_appearance_buttons["retro"].accessibleName(), "Cổ điển")
-                self.assertEqual(window.header_appearance_buttons["system"].accessibleName(), "Theo hệ thống")
-                self.assertIn("giao diện", window.header_appearance_buttons["light"].toolTip().lower())
+                self.assertEqual(window.appearance_buttons["dark"].accessibleName(), "Tối")
+                self.assertEqual(window.appearance_buttons["light"].accessibleName(), "Sáng")
+                self.assertEqual(window.appearance_buttons["corporate"].accessibleName(), "Doanh nghiệp")
+                self.assertEqual(window.appearance_buttons["retro"].accessibleName(), "Cổ điển")
+                self.assertEqual(window.appearance_buttons["system"].accessibleName(), "Theo hệ thống")
+                self.assertIn("giao diện", window.appearance_buttons["light"].toolTip().lower())
 
                 # A restored backup setting switches the live appearance too.
                 window.settings["appearance"] = "light"
                 window._apply_restored_settings_to_ui()
                 self.assertEqual(tokens.active_mode(), "light")
                 self.assertEqual(self.app.styleSheet(), LIGHT_STYLESHEET)
-                self.assertTrue(window.header_appearance_buttons["light"].isChecked())
+                self.assertTrue(window.appearance_buttons["light"].isChecked())
             finally:
                 self.app.setStyleSheet(DARK_STYLESHEET)
                 with patch.object(window, "show_toast"):
@@ -521,9 +521,9 @@ class UiRegressionTests(unittest.TestCase):
             self.assertEqual(title.text(), title.text().upper())
             self.assertNotEqual(title.text(), window.tr_key("grp_shuffle"))
             self.assertEqual(title.font().letterSpacing(), 2.0)
-            # The header icon group reflects the saved mode at startup.
-            self.assertTrue(window.header_appearance_buttons["retro"].isChecked())
-            self.assertFalse(window.header_appearance_buttons["dark"].isChecked())
+            # The sidebar icon group reflects the saved mode at startup.
+            self.assertTrue(window.appearance_buttons["retro"].isChecked())
+            self.assertFalse(window.appearance_buttons["dark"].isChecked())
         finally:
             self._close_appearance_window(window)
 
@@ -582,6 +582,7 @@ class UiRegressionTests(unittest.TestCase):
             self.app.processEvents()
             self.assertEqual(sidebar.width(), NAV_SIDEBAR_COMPACT_WIDTH)
             self.assertTrue(sidebar._brand_title.isHidden())
+            self.assertTrue(sidebar.appearance_selector.isHidden())
             self.assertTrue(buttons[PAGE_SETTINGS].property("compact"))
             self.assertEqual(buttons[PAGE_SETTINGS].accessibleName(), "Settings")
             self.assertEqual(window.views.library.sidebar.width(), 300)
@@ -592,6 +593,7 @@ class UiRegressionTests(unittest.TestCase):
             self.app.processEvents()
             self.assertEqual(sidebar.width(), NAV_SIDEBAR_WIDTH)
             self.assertFalse(sidebar._brand_title.isHidden())
+            self.assertFalse(sidebar.appearance_selector.isHidden())
             self.assertFalse(buttons[PAGE_SETTINGS].property("compact"))
             self.assertEqual(window.views.library.sidebar.width(), 372)
         finally:
@@ -805,7 +807,7 @@ class UiRegressionTests(unittest.TestCase):
                     window.view_tab_buttons[PAGE_LIBRARY].click()
                     with patch.object(window, "show_toast"):
                         window._on_appearance_selected(mode)
-                    self.assertTrue(window.header_appearance_buttons[mode].isChecked())
+                    self.assertTrue(window.appearance_buttons[mode].isChecked())
                     palette = tokens.palette()
                     expected = QColor(palette.accent_fg)
                     image = window.view_tab_buttons[PAGE_LIBRARY].icon().pixmap(QSize(18, 18)).toImage()
@@ -848,22 +850,35 @@ class UiRegressionTests(unittest.TestCase):
         finally:
             self._close_appearance_window(window)
 
-    def test_header_holds_the_theme_switch_and_the_default_settings_button(self) -> None:
-        from cursor_shuffle.ui.views.sidebar import PAGE_AUTOMATION, PAGE_LIBRARY, PAGE_SETTINGS
+    def test_sidebar_holds_the_theme_switch_and_header_holds_default_settings_button(self) -> None:
+        from cursor_shuffle.ui.views.sidebar import PAGE_ABOUT, PAGE_AUTOMATION, PAGE_LIBRARY, PAGE_SETTINGS
 
         window = self._make_appearance_window()
         try:
             header = window.views.header
+            sidebar = window.views.sidebar
             window.settings["active_theme"] = window.current_id = "a-very-long-theme-name-" * 6
             window._update_status_indicator()
             window.show()
+            window.resize(1220, 820)
+            self.app.processEvents()
+            # Appearance selector sits in the sidebar directly above the divider and About.
+            self.assertTrue(sidebar.isAncestorOf(sidebar.appearance_selector))
+            self.assertLess(
+                sidebar.appearance_selector.geometry().bottom(),
+                sidebar._divider.geometry().top() + 2,
+            )
+            self.assertLess(
+                sidebar._divider.geometry().bottom(),
+                window.view_tab_buttons[PAGE_ABOUT].geometry().top() + 2,
+            )
             window.resize(900, 620)
             for page in (PAGE_AUTOMATION, PAGE_SETTINGS):
                 window._on_view_switched(page)
                 self.app.processEvents()
                 self.assertEqual(window.width(), 900)
                 row = [
-                    header.appearance_selector, header.title_lbl, header.active_badge,
+                    header.title_lbl, header.active_badge,
                     window.header_random_btn, header.default_settings_btn,
                 ]
                 for left, right in zip(row, row[1:]):
@@ -1554,46 +1569,6 @@ class UiRegressionTests(unittest.TestCase):
                 preview.set_compact_density(False)
                 self.assertEqual(preview.minimumHeight(), 280)
                 self.assertIsNotNone(preview._preview_grid.itemAtPosition(0, 5))
-            finally:
-                preview.close()
-                preview.deleteLater()
-
-    def test_preview_collapsed_strip_shows_only_main_cursors(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            theme = Path(tmp) / "Demo"
-            (theme / "cursors").mkdir(parents=True)
-            (theme / "index.theme").write_text("[Icon Theme]\nName=Demo\n", encoding="utf-8")
-            for name in (
-                "default", "left_ptr", "hand2", "text", "wait", "help",
-                "crosshair", "not-allowed", "fleur", "pencil", "watch",
-            ):
-                (theme / "cursors" / name).write_bytes(b"not a real cursor")
-
-            preview = CursorPreviewWidget(Translator("en"), inherit_enabled=False)
-            emitted: list[bool] = []
-            preview.collapsedChanged.connect(emitted.append)
-            try:
-                preview.load_theme(theme, preferred_size=16, blocking=True)
-                total = len(preview._tiles)
-                self.assertGreater(total, 8)
-
-                preview.set_collapsed(True)
-                self.assertTrue(preview.is_collapsed())
-                self.assertEqual(emitted, [True])
-                self.assertTrue(preview._preview_scroll.isHidden())
-                self.assertFalse(preview._strip_widget.isHidden())
-                self.assertLessEqual(preview.maximumHeight(), 210)
-                visible_in_strip = [
-                    name for name, tile in zip(preview._tile_cursor_names, preview._tile_widgets)
-                    if not tile.isHidden()
-                ]
-                self.assertLessEqual(len(visible_in_strip), 8)
-                self.assertIn("left_ptr", visible_in_strip)  # the main cursor
-
-                preview.set_collapsed(False)
-                self.assertEqual(emitted, [True, False])
-                self.assertFalse(preview._preview_scroll.isHidden())
-                self.assertGreater(preview.maximumHeight(), 210)
             finally:
                 preview.close()
                 preview.deleteLater()

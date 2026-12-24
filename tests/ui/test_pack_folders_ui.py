@@ -153,3 +153,49 @@ class PackFolderTests(_WindowTestCase):
         self.assertTrue(scroll.called)
         header = scroll.call_args.args[0]
         self.assertEqual(header.data(ROLE_NODE_ID), DEFAULT_FOLDER_ID)
+
+    def test_expanding_or_searching_a_collapsed_folder_primes_thumbnails(self) -> None:
+        folder = self._create_folder("Anime")
+        self.window._on_pack_dropped("A", "into", folder)
+        self.window._on_folder_toggled(folder)  # collapsed
+
+        # Opening the folder must prime newly visible packs.
+        with patch.object(self.window, "_prime_thumbnails_async") as prime:
+            self.window._on_folder_toggled(folder)
+        prime.assert_called_with(self.window.themes)
+
+        # Collapse again, then reveal via search: thumbnails must prime too.
+        self.window._on_folder_toggled(folder)
+        with patch.object(self.window, "_prime_thumbnails_async") as prime:
+            self.window.filter_themes("a")
+        prime.assert_called_with(self.window.themes)
+
+    def test_prime_thumbnails_loads_uncached_folder_packs_and_skips_cached_budget(self) -> None:
+        folder = self._create_folder("Anime")
+        self.window._on_pack_dropped("A", "into", folder)
+        self.window.show()
+        self.app.processEvents()
+
+        theme_a = next(t for t in self.window.themes if t["id"] == "A")
+        path_a = theme_a["path"]
+
+        from PySide6.QtGui import QIcon, QPixmap
+
+        pixmap = QPixmap(1, 1)
+        pixmap.fill()
+        cached_icon = QIcon(pixmap)
+
+        def fake_cached(path, _size=24):
+            # Only A is uncached; all other packs already have cached icons.
+            return None if str(path) == str(path_a) else cached_icon
+
+        started: list[str] = []
+        with (
+            patch("cursor_shuffle.ui.main_window.get_thumbnail_if_cached", side_effect=fake_cached),
+            patch.object(self.window._thumb_pool, "start", side_effect=lambda task: started.append(str(task._theme_path))),
+        ):
+            self.window._thumb_theme_paths = ()
+            self.window._thumb_active_keys = ()
+            self.window._prime_thumbnails_async(self.window.themes)
+
+        self.assertEqual(started, [str(path_a)])
