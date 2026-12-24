@@ -32,7 +32,7 @@ jobs:
         run: |
           set -o pipefail
           python -m compileall -q main.py cursor_shuffle cursor_engines tests
-          python -m pytest tests/ -q --timeout=120 -l --tb=short --cov=cursor_shuffle --cov-report=term-missing 2>&1 | tee pytest.log
+          python -m pytest tests/ -q -rf --timeout=120 -l --tb=short --cov=cursor_shuffle --cov-report=term-missing 2>&1 | tee pytest.log
       # Job logs are not always reachable from outside GitHub; a PR comment
       # keeps the failure text where the contributor can actually read it.
       - name: Report failures on the pull request
@@ -65,7 +65,7 @@ jobs:
       - name: Run Windows test suite
         env:
           QT_QPA_PLATFORM: offscreen
-        run: python -m pytest tests/ -q --timeout=120 -l --tb=short 2>&1 | Tee-Object -FilePath pytest.log
+        run: python -m pytest tests/ -q -rf --timeout=120 -l --tb=short 2>&1 | Tee-Object -FilePath pytest.log
       # Annotations are readable from the Checks page and the API, also for
       # pushes and manual runs where there is no pull request to comment on.
       - name: Annotate test failures
@@ -108,9 +108,51 @@ jobs:
         shell: bash
         working-directory: agent
         run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo test --locked
+          set -o pipefail
+          cargo fmt --check 2>&1 | tee agent.log
+          cargo clippy --locked --all-targets -- -D warnings 2>&1 | tee -a agent.log
+          cargo test --locked 2>&1 | tee -a agent.log
+      # Re-run each check on its own so one failure does not hide the rest;
+      # the combined output seeds the annotation and the PR comment below.
+      - name: Annotate agent failures
+        if: failure()
+        continue-on-error: true
+        shell: bash
+        working-directory: agent
+        run: |
+          {
+            echo "== cargo fmt --check =="
+            cargo fmt --check || true
+            echo "== cargo clippy --locked --all-targets =="
+            cargo clippy --locked --all-targets -- -D warnings || true
+            echo "== cargo test --locked =="
+            cargo test --locked || true
+          } > agent-full.log 2>&1
+          text=$(tail -120 agent-full.log)
+          text=${text//%/%25}
+          text=${text//$'\r'/%0D}
+          text=${text//$'\n'/%0A}
+          if [ "${#text}" -gt 60000 ]; then text=${text: -60000}; fi
+          echo "::error title=Agent failures (${{ matrix.os }})::$text"
+      - name: Report failures on the pull request
+        if: failure() && github.event_name == 'pull_request'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          log=agent/agent-full.log
+          [ -s "$log" ] || log=agent/agent.log
+          if [ -s "$log" ]; then
+            {
+              echo "Agent failures (${{ matrix.os }}):"
+              echo '```text'
+              tail -250 "$log"
+              echo '```'
+            } > report.md
+            gh pr comment "$PR_NUMBER" --body-file report.md || true
+          fi
 
   metadata:
     runs-on: ubuntu-24.04

@@ -159,7 +159,6 @@ from .components.library_list import (
     ROLE_USER,
     ROLE_VIRTUAL,
 )
-from .theme.icons import icon as svg_icon
 from .state import UiState, apply_window_state
 from .views.about import AboutView
 from .views.auto import AutoView
@@ -3869,7 +3868,6 @@ class MainWindow(QMainWindow):
             self._set_default_mode(True)
             self._tick_countdown()
             return
-        triggers = sanitize_triggers(self.settings.get("shuffle_triggers"))
         if resumed is not None:
             # The agent has seen to this minute's scheduled change.
             from datetime import datetime

@@ -6,8 +6,6 @@ import json
 import tempfile
 from pathlib import Path
 
-import pytest
-
 from cursor_shuffle.core.app_cursor import (
     mapping_for_app,
     normalize_app_id,
