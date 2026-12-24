@@ -1,4 +1,4 @@
-"""Emulate Corporate shadows, hover/press geometry and the focus ring in Qt.
+"""Emulate Cute shadows, hover/press geometry and the focus ring in Qt.
 
 Qt stylesheets cannot express these effects. Geometry changes must not override
 layouts that reclaim a widget, and widgets with an existing graphics effect
@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
 from . import tokens
 
 # Shadow values: offset_y, blur_radius, alpha.
-_SHADOW_RGB = (15, 23, 42)
+_SHADOW_RGB = (91, 47, 75)
 _SHADOW_REST = (1.0, 4.0, 18)
 _SHADOW_HOVER = (4.0, 12.0, 30)
 _PRESSED_PROGRESS = 0.35
@@ -83,12 +83,12 @@ def _kind_for(widget: object) -> str | None:
 
 
 def _ring_radius(widget: QWidget) -> int:
-    """Corporate corner radius of a ring target, mirroring the stylesheet."""
+    """Cute corner radius of a ring target, mirroring the stylesheet."""
     if widget.objectName() == "infoBtn":
         return 15
-    if widget.objectName() == "viewTabBtn":
-        return 9
-    return 8
+    if widget.objectName() in {"viewTabBtn", "sidebarToggle"}:
+        return 14
+    return 12
 
 
 @dataclass
@@ -118,8 +118,8 @@ class _FocusRing(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.radius = 8
-        self.gap_color = QColor("#f8fafc")
-        self.ring_color = QColor("#3b82f6")
+        self.gap_color = QColor("#fff7fb")
+        self.ring_color = QColor("#b04f78")
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt override name
         super().paintEvent(event)
@@ -183,7 +183,7 @@ class ElevationController(QObject):
         return ring
 
     def _is_active(self) -> bool:
-        return tokens.active_mode() == "corporate"
+        return tokens.active_mode() == "cute"
 
     # --- Attachment ----------------------------------------------------------
     def sync(self, root: QWidget | None = None) -> None:

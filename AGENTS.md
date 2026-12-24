@@ -106,7 +106,7 @@ The interface is a package so screens stay independently readable:
   the `dot` glyph for unknown names).
 - `theme/stylesheet.py` — one generated QSS per appearance (`build_stylesheet(mode)`,
   `apply_stylesheet(app, mode)`).
-- `theme/elevation.py` — Corporate-only emulation of what QSS cannot express:
+- `theme/elevation.py` — Cute-only emulation of what QSS cannot express:
   animated `QGraphicsDropShadowEffect` shadows, hover-lift/active-scale
   geometry shifts (guarded so layouts always win), and an offset focus-ring
   overlay. Synced from `stylesheet.apply_*` on every appearance change;

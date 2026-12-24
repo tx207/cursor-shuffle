@@ -626,15 +626,15 @@ class DesktopPreviewThemeTests(unittest.TestCase):
 
 
 class AppearanceTests(unittest.TestCase):
-    """The dark/light/corporate/system appearance preference is validated."""
+    """The dark/light/cute/system appearance preference is validated."""
 
     def test_defaults_to_dark_and_sanitizes(self) -> None:
         from cursor_shuffle.core.randomizer import sanitize_appearance
 
         self.assertEqual(default_settings()["appearance"], "dark")
         self.assertEqual(sanitize_appearance("light"), "light")
-        self.assertEqual(sanitize_appearance("corporate"), "corporate")
-        self.assertEqual(sanitize_appearance("CORPORATE"), "corporate")
+        self.assertEqual(sanitize_appearance("cute"), "cute")
+        self.assertEqual(sanitize_appearance("CUTE"), "cute")
         self.assertEqual(sanitize_appearance("retro"), "retro")
         self.assertEqual(sanitize_appearance("RETRO"), "retro")
         self.assertEqual(sanitize_appearance("SYSTEM"), "system")
@@ -648,8 +648,8 @@ class AppearanceTests(unittest.TestCase):
             path = Path(tmp) / "settings.json"
             path.write_text(json.dumps({"appearance": "light"}), encoding="utf-8")
             self.assertEqual(load_settings_file(path)["appearance"], "light")
-            path.write_text(json.dumps({"appearance": "corporate"}), encoding="utf-8")
-            self.assertEqual(load_settings_file(path)["appearance"], "corporate")
+            path.write_text(json.dumps({"appearance": "cute"}), encoding="utf-8")
+            self.assertEqual(load_settings_file(path)["appearance"], "cute")
             path.write_text(json.dumps({"appearance": "bogus"}), encoding="utf-8")
             self.assertEqual(load_settings_file(path)["appearance"], "dark")
 
@@ -678,9 +678,9 @@ class AppearanceTests(unittest.TestCase):
         self.assertIn("appearance", PORTABLE_SETTINGS_KEYS)
         portable = sanitize_settings_for_backup({"appearance": "light", "size": 32})
         self.assertEqual(portable["appearance"], "light")
-        portable = sanitize_settings_for_backup({"appearance": "corporate", "size": 32})
-        self.assertEqual(portable["appearance"], "corporate")
+        portable = sanitize_settings_for_backup({"appearance": "cute", "size": 32})
+        self.assertEqual(portable["appearance"], "cute")
         merged = merge_restored_settings({"appearance": "dark"}, {"appearance": "light"})
         self.assertEqual(merged["appearance"], "light")
-        merged = merge_restored_settings({"appearance": "dark"}, {"appearance": "corporate"})
-        self.assertEqual(merged["appearance"], "corporate")
+        merged = merge_restored_settings({"appearance": "dark"}, {"appearance": "cute"})
+        self.assertEqual(merged["appearance"], "cute")

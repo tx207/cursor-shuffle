@@ -140,9 +140,9 @@ dd { color: var(--soft); }
 .pad { padding: clamp(1rem, 5vw, 4.5rem); border-radius: clamp(1.25rem, 3vw, 2.5rem); }
 .frame { display: grid; overflow: hidden; }
 .frame img { grid-area: 1 / 1; opacity: 0; transition: opacity .25s; }
-.looks:not(:has(input[value=dark]:checked, input[value=corporate]:checked, input[value=retro]:checked)) .look-light,
+.looks:not(:has(input[value=dark]:checked, input[value=cute]:checked, input[value=retro]:checked)) .look-light,
 .looks:has(input[value=dark]:checked) .look-dark,
-.looks:has(input[value=corporate]:checked) .look-corporate,
+.looks:has(input[value=cute]:checked) .look-cute,
 .looks:has(input[value=retro]:checked) .look-retro { opacity: 1; }
 
 .compat { padding-bottom: clamp(4.5rem, 9vw, 8.5rem) !important; }

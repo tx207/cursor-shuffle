@@ -895,23 +895,23 @@ QFrame#separator {{
 }}
 """)
 
-    # Corporate overrides; shadows, lift and focus rings are handled by elevation.py.
-    if p.mode == "corporate":
+    # Cute overrides; shadows, lift and focus rings are handled by elevation.py.
+    if p.mode == "cute":
         add("""
 QFrame#card, QFrame#actionBar, QFrame#statePanel, QFrame#toastBar,
 QFrame#previewWell, QFrame#segmentedControl {
-    border-radius: 12px;
+    border-radius: 18px;
 }
 QPushButton, QPushButton#primaryBtn, QPushButton#accentGhostBtn,
 QPushButton#presetBtn, QPushButton#dangerBtn, QPushButton#iconBtn,
 QPushButton#segBtn, QPushButton#toggleChip, QPushButton#animChip, QToolButton, QMenu::item {
-    border-radius: 8px;
+    border-radius: 12px;
 }
 QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit, QToolTip {
-    border-radius: 8px;
+    border-radius: 12px;
 }
 QPushButton#viewTabBtn, QPushButton#sidebarToggle {
-    border-radius: 9px;
+    border-radius: 14px;
 }
 QLabel#tagActive, QLabel#tagMixed, QLabel#tagPool,
 QLabel#tagMissing, QLabel#tagIncomplete, QLabel#tagNeutral,
@@ -991,7 +991,7 @@ QLabel#sectionTitle, QLabel#cardTitle {{
 
 DARK_STYLESHEET = build_stylesheet("dark")
 LIGHT_STYLESHEET = build_stylesheet("light")
-CORPORATE_STYLESHEET = build_stylesheet("corporate")
+CUTE_STYLESHEET = build_stylesheet("cute")
 RETRO_STYLESHEET = build_stylesheet("retro")
 CURSOR_SHUFFLE_STYLESHEET = DARK_STYLESHEET
 
@@ -1027,7 +1027,7 @@ def _set_app_sheet(app, resolved: str) -> None:
 
 
 def _sync_elevation(app) -> None:
-    """Sync Corporate elevation emulation with the just-applied appearance.
+    """Sync Cute elevation emulation with the just-applied appearance.
 
     Imported lazily so this module stays free of QtWidgets imports (the
     headless CLI path relies on that); any failure here must never break
@@ -1053,10 +1053,10 @@ def apply_stylesheet(app, mode: object) -> str:
 
 
 def apply_appearance(app, mode: object) -> str:
-    """Resolve ``dark|light|corporate|retro|system``, select the palette, restyle.
+    """Resolve ``dark|light|cute|retro|system``, select the palette, restyle.
 
     Returns the resolved concrete mode (``dark``, ``light``,
-    ``corporate`` or ``retro``) so callers can record what was applied.
+    ``cute`` or ``retro``) so callers can record what was applied.
     """
     resolved = resolve_appearance(mode)
     set_active_mode(resolved)

@@ -3,7 +3,7 @@
 Single source of truth for palettes, spacing, radii, typography and control
 sizes.  Views must never hard-code colours; they read from :func:`tokens` for
 the active appearance (dark is the default) so the whole interface can switch
-between dark, light, corporate and retro without reloading widgets.
+between dark, light, cute and retro without reloading widgets.
 """
 
 from __future__ import annotations
@@ -38,11 +38,11 @@ SIZE_SLIDER_DEBOUNCE_MS = 60
 
 ACCENT_DARK = "#4F8CFF"
 ACCENT_LIGHT = "#2563EB"
-ACCENT_CORPORATE = "#1e40af"
+ACCENT_CUTE = "#b04f78"
 ACCENT_RETRO = "#8b4513"
 
 # "system" resolves to one of these appearances.
-CONCRETE_APPEARANCES: tuple[str, ...] = ("dark", "light", "corporate", "retro")
+CONCRETE_APPEARANCES: tuple[str, ...] = ("dark", "light", "cute", "retro")
 
 
 @dataclass(frozen=True)
@@ -125,7 +125,7 @@ class Palette:
 
     @property
     def is_light(self) -> bool:
-        """True for the light-ground appearances (light, corporate, retro)."""
+        """True for the light-ground appearances (light, cute, retro)."""
         return self.mode != "dark"
 
 
@@ -267,74 +267,75 @@ LIGHT = Palette(
     scrollbar_thumb_hover="#AEB6C2",
 )
 
-# Slate-600 keeps secondary text legible at small UI sizes; slate-500 is muted.
-CORPORATE = Palette(
-    mode="corporate",
-    accent=ACCENT_CORPORATE,
-    accent_hover="#1e3a8a",
-    accent_pressed="#172554",
-    accent_soft="#eff6ff",
-    accent_border="#bfdbfe",
-    accent_fg="#1e40af",
-    bg_app="#f8fafc",
-    bg_surface="#ffffff",
-    bg_surface_alt="#f1f5f9",
+# Warm blush, raspberry and lavender keep the playful palette soft while
+# the darker text and accent roles preserve readable contrast.
+CUTE = Palette(
+    mode="cute",
+    accent=ACCENT_CUTE,
+    accent_hover="#963d64",
+    accent_pressed="#7f3454",
+    accent_soft="#fde8f1",
+    accent_border="#efb3cc",
+    accent_fg="#8f355c",
+    bg_app="#fff7fb",
+    bg_surface="#fffdfd",
+    bg_surface_alt="#f9eef5",
     bg_elevated="#ffffff",
-    bg_hover="#f1f5f9",
-    bg_pressed="#e2e8f0",
-    bg_selected="#dbeafe",
-    bg_input="#ffffff",
-    bg_well="#f8fafc",
-    bg_statusbar="#f1f5f9",
-    border="#e5e7eb",
-    border_strong="#d1d5db",
-    border_focus="#3b82f6",
-    divider="#e5e7eb",
-    text="#0f172a",
-    text_secondary="#475569",
-    text_muted="#64748b",
-    text_disabled="#94a3b8",
+    bg_hover="#f9eaf2",
+    bg_pressed="#f2dce8",
+    bg_selected="#f3e4fb",
+    bg_input="#fffafd",
+    bg_well="#f8edf5",
+    bg_statusbar="#f5e8f1",
+    border="#ead5e2",
+    border_strong="#d5b4c7",
+    border_focus="#b04f78",
+    divider="#efdde7",
+    text="#3f2937",
+    text_secondary="#6f5264",
+    text_muted="#806274",
+    text_disabled="#b39aa8",
     text_on_accent="#ffffff",
-    success="#10b981",
-    danger="#dc2626",
-    danger_bg="#fef2f2",
-    danger_border="#fecaca",
-    warning="#b45309",
-    warning_bg="#fffbeb",
-    warning_border="#fde68a",
-    info="#1e40af",
-    info_bg="#eff6ff",
-    info_border="#bfdbfe",
-    purple="#c559f0",
-    badge_active_bg="#eff6ff",
-    badge_active_border="#bfdbfe",
-    badge_active_fg="#1e40af",
-    badge_pool_bg="#f1f5f9",
-    badge_pool_border="#e2e8f0",
-    badge_pool_fg="#475569",
-    badge_mixed_bg="#fdf4ff",
-    badge_mixed_border="#f5d0fe",
-    badge_mixed_fg="#a21caf",
-    badge_anim_bg="#fffbeb",
-    badge_anim_border="#fde68a",
-    badge_anim_fg="#92400e",
-    badge_missing_bg="#fef2f2",
-    badge_missing_border="#fecaca",
-    badge_missing_fg="#991b1b",
-    checker_a="#e5e7eb",
-    checker_b="#f1f5f9",
-    checker_border="#cbd5e1",
-    toast_success_bg="#ecfdf5",
-    toast_success_border="#a7f3d0",
-    toast_success_fg="#065f46",
-    toast_error_bg="#fef2f2",
-    toast_error_border="#fecaca",
-    toast_error_fg="#991b1b",
-    toast_info_bg="#eff6ff",
-    toast_info_border="#bfdbfe",
-    toast_info_fg="#1e3a8a",
-    scrollbar_thumb="#cbd5e1",
-    scrollbar_thumb_hover="#94a3b8",
+    success="#2f7d5b",
+    danger="#b43f56",
+    danger_bg="#fff0f3",
+    danger_border="#efbec9",
+    warning="#8a5a16",
+    warning_bg="#fff6df",
+    warning_border="#e9cf98",
+    info="#6b5bb5",
+    info_bg="#f0edff",
+    info_border="#cbc2ee",
+    purple="#8b5fbf",
+    badge_active_bg="#fde8f1",
+    badge_active_border="#efb3cc",
+    badge_active_fg="#8f355c",
+    badge_pool_bg="#f5edf3",
+    badge_pool_border="#dfcbd8",
+    badge_pool_fg="#6f5264",
+    badge_mixed_bg="#f0edff",
+    badge_mixed_border="#cbc2ee",
+    badge_mixed_fg="#5b4b91",
+    badge_anim_bg="#fff6df",
+    badge_anim_border="#e9cf98",
+    badge_anim_fg="#7a4f12",
+    badge_missing_bg="#fff0f3",
+    badge_missing_border="#efbec9",
+    badge_missing_fg="#8f2f45",
+    checker_a="#f4e8f0",
+    checker_b="#eadce8",
+    checker_border="#d5b4c7",
+    toast_success_bg="#eaf7f0",
+    toast_success_border="#b9dfcc",
+    toast_success_fg="#205c43",
+    toast_error_bg="#fff0f3",
+    toast_error_border="#efbec9",
+    toast_error_fg="#8f2f45",
+    toast_info_bg="#f0edff",
+    toast_info_border="#cbc2ee",
+    toast_info_fg="#4f417f",
+    scrollbar_thumb="#d5b4c7",
+    scrollbar_thumb_hover="#b98da7",
 )
 
 # Pre-blended sepia borders: older QSS does not reliably blend alpha borders.
@@ -410,7 +411,7 @@ RETRO = Palette(
 PALETTES: dict[str, Palette] = {
     "dark": DARK,
     "light": LIGHT,
-    "corporate": CORPORATE,
+    "cute": CUTE,
     "retro": RETRO,
 }
 _ACTIVE_MODE = "dark"
@@ -445,9 +446,9 @@ def tokens(mode: object = None) -> Palette:
 
 
 def resolve_appearance(mode: object) -> str:
-    """Resolve ``system|dark|light|corporate|retro`` to a concrete appearance.
+    """Resolve ``system|dark|light|cute|retro`` to a concrete appearance.
 
-    Explicit concrete modes (including ``corporate``/``retro``) resolve to themselves.
+    Explicit concrete modes (including ``cute``/``retro``) resolve to themselves.
     The system preference is read from Qt's colour scheme when available and
     falls back to dark, the app's primary design.
     """

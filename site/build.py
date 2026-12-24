@@ -34,7 +34,7 @@ ROLES = ["default", "help", "progress", "wait", "crosshair", "text", "pencil", "
 # Floating cursors in the hero: role, width, left, top, stacking, float delay.
 HERO = [("not-allowed", 35, 64, 1, 1, -2), ("fleur", 27, 35, -7, 1, -4), ("default", 78, 9, 9, 3, 0),
         ("pencil", 34, 71, 38, 2, -5), ("wait", 37, 3, 60, 4, -3), ("pointer", 43, 49, 58, 4, -1)]
-LOOKS = ["light", "dark", "corporate", "retro"]
+LOOKS = ["light", "dark", "cute", "retro"]
 
 
 def fragments(c: dict, root: str) -> dict[str, str]:

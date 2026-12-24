@@ -49,7 +49,7 @@ EN = {
     "foot_blz": "Independent project, not affiliated with BLZ or any other cursor artist. The cursors on this page were drawn for it and are not included in the app.",
     "source": "Source code", "issues": "Report a problem",
     "roles": ["Arrow", "Help", "Working", "Busy", "Precision", "Text", "Handwriting", "Unavailable", "Resize vertical", "Resize horizontal", "Resize diagonal 1", "Resize diagonal 2", "Move", "Up arrow", "Link"],
-    "looks": ["Light", "Dark", "Corporate", "Retro"],
+    "looks": ["Light", "Dark", "Cute", "Retro"],
     "triggers": [
         ("Timer", "Every configured number of seconds."),
         ("Global mouse clicks", "After 1 to 100 mouse clicks outside the app. Shuffle buttons, hotkeys, tray actions and command-line calls never count. Available on Windows and X11. Native Wayland, including XWayland-only sessions, does not expose a global input stream; Flatpak in X11 needs socket access."),
@@ -130,7 +130,7 @@ VI = {
     "foot_blz": "Dự án độc lập, không liên kết với BLZ hay họa sĩ con trỏ nào khác. Các con trỏ trên trang này được vẽ riêng cho trang và không đi kèm ứng dụng.",
     "source": "Mã nguồn", "issues": "Báo lỗi",
     "roles": ["Mũi tên", "Trợ giúp", "Đang xử lý", "Bận", "Chính xác", "Văn bản", "Viết tay", "Không cho phép", "Kéo dọc", "Kéo ngang", "Kéo chéo 1", "Kéo chéo 2", "Di chuyển", "Mũi tên lên", "Liên kết"],
-    "looks": ["Sáng", "Tối", "Công sở", "Hoài cổ"],
+    "looks": ["Sáng", "Tối", "Dễ thương", "Hoài cổ"],
     "triggers": [
         ("Chu kỳ", "Cứ sau số giây bạn đặt."),
         ("Click chuột toàn cục", "Sau 1 đến 100 lần click chuột ở bất cứ đâu ngoài ứng dụng. Nút Xáo, phím tắt, hành động trên khay và lệnh dòng lệnh không được đếm. Khả dụng trên Windows và X11. Wayland-native, kể cả phiên chỉ có XWayland, không cung cấp luồng input toàn cục; Flatpak trên X11 cần quyền truy cập socket."),

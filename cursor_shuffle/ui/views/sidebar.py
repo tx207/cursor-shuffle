@@ -119,7 +119,7 @@ class SidebarView(QFrame):
             (
                 ("dark", "moon"),
                 ("light", "sun"),
-                ("corporate", "briefcase"),
+                ("cute", "heart"),
                 ("retro", "book"),
                 ("system", "monitor"),
             )

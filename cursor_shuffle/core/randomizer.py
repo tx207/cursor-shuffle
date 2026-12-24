@@ -459,11 +459,11 @@ def save_settings_file(settings: dict, config_file: Path | None = None) -> None:
 # Sanitization helpers
 # ---------------------------------------------------------------------------
 
-APPEARANCE_MODES: tuple[str, ...] = ("dark", "light", "corporate", "retro", "system")
+APPEARANCE_MODES: tuple[str, ...] = ("dark", "light", "cute", "retro", "system")
 
 
 def sanitize_appearance(mode: object) -> str:
-    """Normalize the persisted ``appearance`` setting to dark/light/corporate/retro/system."""
+    """Normalize the persisted ``appearance`` setting to dark/light/cute/retro/system."""
     value = str(mode or "").strip().lower()
     return value if value in APPEARANCE_MODES else "dark"
 

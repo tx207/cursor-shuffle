@@ -2,10 +2,10 @@
 
 The GUI is split into small modules:
 
-* :mod:`.tokens` — palette/design tokens, dark, light & corporate appearances
+* :mod:`.tokens` — palette/design tokens, dark, light & cute appearances
 * :mod:`.icons` — inline SVG icon set rendered to pixmaps/icons
 * :mod:`.stylesheet` — generated QSS for the whole interface
-* :mod:`.elevation` — Corporate box-shadow / hover-lift / offset focus-ring emulation
+* :mod:`.elevation` — Cute box-shadow / hover-lift / offset focus-ring emulation
 * :mod:`.widgets` — shared widgets and button feedback
 * :mod:`.library_list` — theme list widget and item delegate
 * :mod:`.preview` — cursor preview panel
@@ -99,7 +99,7 @@ from .components.preview import (  # noqa: F401 - patched by tests / used by dia
 )
 from .theme.elevation import ElevationController, elevation_controller, sync_elevation  # noqa: F401
 from .theme.stylesheet import (  # noqa: F401
-    CORPORATE_STYLESHEET,
+    CUTE_STYLESHEET,
     CURSOR_SHUFFLE_STYLESHEET,
     DARK_STYLESHEET,
     LIGHT_STYLESHEET,
@@ -123,7 +123,7 @@ __all__ = [
     "BLZ_DOWNLOAD_LINKS", "BLZ_KOFI_LINK_KEYS", "BLZ_KOFI_SHOP_URL", "BLZ_OFFICIAL_LINK_KEYS",
     "BLZ_VSTHEMES_LINK_KEYS", "BlzGuideDialog", "ButtonFeedbackController",
     "CURSOR_FRIENDLY_NAMES", "CURSOR_FRIENDLY_TRANSLATION_KEYS", "CURSOR_SHUFFLE_STYLESHEET", "CheckerboardCanvas",
-    "CORPORATE_STYLESHEET", "CursorPreviewWidget", "DARK_STYLESHEET", "GlobalMouseClickListener",
+    "CUTE_STYLESHEET", "CursorPreviewWidget", "DARK_STYLESHEET", "GlobalMouseClickListener",
     "IPC_SERVER_NAME", "LIGHT_STYLESHEET", "MainWindow", "MissingCursorImportDialog", "RETRO_STYLESHEET",
     "QFileDialog", "QMessageBox", "SettingsComboBox", "SettingsSpinBox",
     "ThemeItemDelegate", "ThemeLibraryList", "USER_THEMES", "VS_THEMES_VIVIAN_URL",

@@ -108,10 +108,8 @@ _ICONS: dict[str, str] = {
         '<rect x="3" y="4" width="18" height="12" rx="2"/>'
         '<path d="M8 20h8"/><path d="M12 16v4"/>'
     ),
-    "briefcase": (
-        '<rect x="3" y="7" width="18" height="13" rx="2"/>'
-        '<path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/>'
-        '<path d="M3 13h18"/>'
+    "heart": (
+        '<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8z"/>'
     ),
     "book": (
         '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/>'

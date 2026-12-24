@@ -69,7 +69,7 @@ class SettingsSpinBox(QSpinBox):
 
         painter = QPainter(self)
         # Dark appearance keeps the historical slate colour (tests sample the
-        # painted pixel); light appearances (light, corporate) use a darker
+        # painted pixel); light appearances (light, cute, retro) use a darker
         # glyph for contrast on their pale grounds.
         pal = tokens.palette()
         if pal.is_light:

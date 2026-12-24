@@ -378,7 +378,7 @@ class MainWindow(QMainWindow):
                 self._startup_work_due = max(self._startup_work_due, time.monotonic() + 3.5)
                 QTimer.singleShot(2500, self, lambda: self.check_for_updates(manual=False))
 
-    # --- Appearance (dark / light / corporate / follow system) ----------------
+    # --- Appearance (dark / light / cute / follow system) ----------------
     def _connect_style_hints(self) -> None:
         """React to live OS colour-scheme changes while ``appearance`` is system."""
         app = QApplication.instance()
@@ -419,7 +419,7 @@ class MainWindow(QMainWindow):
             sidebar.refresh_icons()
 
     def _apply_appearance(self, mode: str, *, save: bool = False) -> str:
-        """Resolve dark/light/corporate/retro/system, restyle and repaint widgets."""
+        """Resolve dark/light/cute/retro/system, restyle and repaint widgets."""
         requested = dep("sanitize_appearance")(mode)
         previous = getattr(self, "_appearance_mode", None)
         app = QApplication.instance()

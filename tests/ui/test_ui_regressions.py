@@ -144,7 +144,7 @@ class UiRegressionTests(unittest.TestCase):
     def test_appearance_switch_applies_light_and_persists(self) -> None:
         """The header group switches the sheet, icons and setting live."""
         from cursor_shuffle.ui import (
-            CORPORATE_STYLESHEET,
+            CUTE_STYLESHEET,
             DARK_STYLESHEET,
             LIGHT_STYLESHEET,
             RETRO_STYLESHEET,
@@ -168,7 +168,7 @@ class UiRegressionTests(unittest.TestCase):
                 self.assertTrue(window.appearance_buttons["dark"].isChecked())
                 self.assertEqual(
                     set(window.appearance_buttons),
-                    {"dark", "light", "corporate", "retro", "system"},
+                    {"dark", "light", "cute", "retro", "system"},
                 )
 
                 with patch.object(window, "show_toast") as toast:
@@ -205,16 +205,16 @@ class UiRegressionTests(unittest.TestCase):
                 animation.setCurrentTime(animation.duration())
                 self.assertIsNone(window._appearance_snapshot)
 
-                # Corporate Clean applies its own sheet and spec palette.
+                # Cute & Playful applies its own sheet and spec palette.
                 with patch.object(window, "show_toast"):
                     QTest.mouseClick(
-                        window.appearance_buttons["corporate"], Qt.MouseButton.LeftButton
+                        window.appearance_buttons["cute"], Qt.MouseButton.LeftButton
                     )
                 self.app.processEvents()
-                self.assertEqual(window.settings["appearance"], "corporate")
-                self.assertEqual(tokens.active_mode(), "corporate")
-                self.assertEqual(self.app.styleSheet(), CORPORATE_STYLESHEET)
-                self.assertTrue(window.appearance_buttons["corporate"].isChecked())
+                self.assertEqual(window.settings["appearance"], "cute")
+                self.assertEqual(tokens.active_mode(), "cute")
+                self.assertEqual(self.app.styleSheet(), CUTE_STYLESHEET)
+                self.assertTrue(window.appearance_buttons["cute"].isChecked())
                 self.assertFalse(window.appearance_buttons["light"].isChecked())
 
                 with patch.object(window, "show_toast"):
@@ -269,7 +269,7 @@ class UiRegressionTests(unittest.TestCase):
                 window.lang_combo.setCurrentIndex(window.lang_combo.findData("vi"))
                 self.assertEqual(window.appearance_buttons["dark"].accessibleName(), "Tối")
                 self.assertEqual(window.appearance_buttons["light"].accessibleName(), "Sáng")
-                self.assertEqual(window.appearance_buttons["corporate"].accessibleName(), "Doanh nghiệp")
+                self.assertEqual(window.appearance_buttons["cute"].accessibleName(), "Dễ thương")
                 self.assertEqual(window.appearance_buttons["retro"].accessibleName(), "Cổ điển")
                 self.assertEqual(window.appearance_buttons["system"].accessibleName(), "Theo hệ thống")
                 self.assertIn("giao diện", window.appearance_buttons["light"].toolTip().lower())
@@ -288,51 +288,52 @@ class UiRegressionTests(unittest.TestCase):
                 window.close()
                 window.deleteLater()
 
-    def test_corporate_appearance_matches_clean_spec(self) -> None:
-        """Corporate Clean palette carries the spec anchors and radii."""
+    def test_cute_appearance_matches_playful_spec(self) -> None:
+        """Cute & Playful palette carries its anchors and playful radii."""
         from cursor_shuffle.ui import (
-            CORPORATE_STYLESHEET,
+            CUTE_STYLESHEET,
             DARK_STYLESHEET,
             LIGHT_STYLESHEET,
             build_stylesheet,
         )
         from cursor_shuffle.ui.theme import tokens
 
-        pal = tokens.palette("corporate")
-        self.assertEqual(pal.mode, "corporate")
+        pal = tokens.palette("cute")
+        self.assertEqual(pal.mode, "cute")
         self.assertTrue(pal.is_light)
-        self.assertEqual(pal.accent, "#1e40af")        # Corporate Blue
-        self.assertEqual(pal.bg_app, "#f8fafc")        # Slate Mist canvas
-        self.assertEqual(pal.bg_surface, "#ffffff")   # White Card
-        self.assertEqual(pal.border, "#e5e7eb")       # spec card border
-        self.assertEqual(pal.border_strong, "#d1d5db")  # spec input border
-        self.assertEqual(pal.border_focus, "#3b82f6")  # Action Blue focus
-        self.assertEqual(pal.text, "#0f172a")
-        self.assertEqual(pal.text_muted, "#64748b")    # spec Slate
-        self.assertEqual(pal.success, "#10b981")       # Confirm Green
-        self.assertEqual(pal.purple, "#c559f0")        # Hint Violet
-        self.assertEqual(tokens.normalize_mode("corporate"), "corporate")
-        self.assertEqual(tokens.resolve_appearance("corporate"), "corporate")
+        self.assertEqual(pal.accent, "#b04f78")       # Raspberry Pink
+        self.assertEqual(pal.bg_app, "#fff7fb")       # Blush canvas
+        self.assertEqual(pal.bg_surface, "#fffdfd")   # Soft white card
+        self.assertEqual(pal.border, "#ead5e2")
+        self.assertEqual(pal.border_strong, "#d5b4c7")
+        self.assertEqual(pal.border_focus, "#b04f78") # Raspberry focus
+        self.assertEqual(pal.text, "#3f2937")
+        self.assertEqual(pal.text_muted, "#806274")
+        self.assertEqual(pal.success, "#2f7d5b")      # Mint green
+        self.assertEqual(pal.purple, "#8b5fbf")       # Lavender
+        self.assertEqual(tokens.normalize_mode("cute"), "cute")
+        self.assertEqual(tokens.resolve_appearance("cute"), "cute")
         self.assertIn(tokens.resolve_appearance("system"), tokens.CONCRETE_APPEARANCES)
 
-        sheet = CORPORATE_STYLESHEET
-        self.assertIn("#1e40af", sheet)
-        self.assertIn("#f8fafc", sheet)
-        # Spec radii: 12px cards, 8px buttons/inputs, pill badges — and the
-        # dark/light sheets must not inherit the corporate overrides.
+        sheet = CUTE_STYLESHEET
+        self.assertIn("#b04f78", sheet)
+        self.assertIn("#fff7fb", sheet)
+        # Playful radii: 18px cards, 12px buttons/inputs, 14px tabs, pill badges.
+        # Dark/light sheets must not inherit the cute overrides.
+        self.assertIn("border-radius: 18px", sheet)
         self.assertIn("border-radius: 12px", sheet)
-        self.assertIn("border-radius: 8px", sheet)
+        self.assertIn("border-radius: 14px", sheet)
         self.assertIn("border-radius: 999px", sheet)
         self.assertNotIn("border-radius: 999px", DARK_STYLESHEET)
         self.assertNotIn("border-radius: 999px", LIGHT_STYLESHEET)
-        self.assertEqual(build_stylesheet("corporate"), sheet)
+        self.assertEqual(build_stylesheet("cute"), sheet)
         self.assertNotEqual(sheet, LIGHT_STYLESHEET)
         tokens.set_active_mode("dark")
 
     def test_retro_appearance_matches_vintage_spec(self) -> None:
         """Retro Vintage palette carries the sepia/cream anchors and radii."""
         from cursor_shuffle.ui import (
-            CORPORATE_STYLESHEET,
+            CUTE_STYLESHEET,
             DARK_STYLESHEET,
             LIGHT_STYLESHEET,
             RETRO_STYLESHEET,
@@ -362,16 +363,16 @@ class UiRegressionTests(unittest.TestCase):
         self.assertIn("#f5e6d3", sheet)
         self.assertIn("#faf0e2", sheet)
         # Spec radii/borders: 4px corners, 2px sepia borders, pill stamps —
-        # and none of the Corporate 12px-card language leaks in.
+        # and none of the Cute 18px-card language leaks in.
         self.assertIn("border-radius: 4px", sheet)
         self.assertIn("border-radius: 999px", sheet)
         self.assertIn("border: 2px solid #8b4513", sheet)
-        self.assertNotIn("border-radius: 12px", sheet)
+        self.assertNotIn("border-radius: 18px", sheet)
         # Serif headings are retro-only.
         self.assertIn("Playfair Display", sheet)
         self.assertNotIn("Playfair Display", LIGHT_STYLESHEET)
         self.assertNotIn("Playfair Display", DARK_STYLESHEET)
-        self.assertNotIn("Playfair Display", CORPORATE_STYLESHEET)
+        self.assertNotIn("Playfair Display", CUTE_STYLESHEET)
         # Letterpress primary: pressed goes transparent with a sepia border.
         # (The retro override is appended last, so take the final rule.)
         pressed = sheet.rsplit("QPushButton#primaryBtn:pressed", 1)[1].split("}", 1)[0]
@@ -382,7 +383,7 @@ class UiRegressionTests(unittest.TestCase):
         tokens.set_active_mode("dark")
 
     def test_retro_appearance_detaches_elevation(self) -> None:
-        """Antique Stillness: retro removes corporate shadow/lift entirely."""
+        """Antique Stillness: retro removes cute shadow/lift entirely."""
         host = QWidget()
         host.resize(420, 320)
         card = QFrame(host)
@@ -394,7 +395,7 @@ class UiRegressionTests(unittest.TestCase):
         host.show()
         self.app.processEvents()
         try:
-            apply_appearance(self.app, "corporate")
+            apply_appearance(self.app, "cute")
             self.app.processEvents()
             self.assertIsNotNone(card.graphicsEffect())
             self.assertIsNotNone(btn.graphicsEffect())
@@ -469,11 +470,11 @@ class UiRegressionTests(unittest.TestCase):
             self.assertTrue(entry.hovered)
 
         with patch.object(window, "show_toast"):
-            window._on_appearance_selected("corporate")
+            window._on_appearance_selected("cute")
             assert_filters_work()
             with patch("cursor_shuffle.ui.theme.stylesheet.apply_appearance", side_effect=RuntimeError):
                 window._on_appearance_selected("dark")
-            tokens.set_active_mode("corporate")  # the sheet is still Corporate
+            tokens.set_active_mode("cute")  # the sheet is still Cute
             assert_filters_work()
 
     def test_retro_typography_uppercases_and_tracks_titles(self) -> None:
@@ -802,7 +803,7 @@ class UiRegressionTests(unittest.TestCase):
 
         window = self._make_appearance_window()
         try:
-            for mode in ("dark", "light", "corporate", "retro"):
+            for mode in ("dark", "light", "cute", "retro"):
                 with self.subTest(mode=mode):
                     window.view_tab_buttons[PAGE_LIBRARY].click()
                     with patch.object(window, "show_toast"):
@@ -896,8 +897,8 @@ class UiRegressionTests(unittest.TestCase):
         finally:
             self._close_appearance_window(window)
 
-    def test_corporate_elevation_shadow_hover_lift_and_press_scale(self) -> None:
-        """Corporate emulates box-shadow, hover lift and the active scale."""
+    def test_cute_elevation_shadow_hover_lift_and_press_scale(self) -> None:
+        """Cute emulates box-shadow, hover lift and the active scale."""
         host = QWidget()
         host.resize(420, 320)
         card = QFrame(host)
@@ -914,7 +915,7 @@ class UiRegressionTests(unittest.TestCase):
             self.assertIsNone(card.graphicsEffect())
             self.assertIsNone(btn.graphicsEffect())
 
-            apply_appearance(self.app, "corporate")
+            apply_appearance(self.app, "cute")
             # Let the attach animation settle, as the hover/leave steps do.
             QTest.qWait(220)
             self.app.processEvents()
@@ -978,7 +979,7 @@ class UiRegressionTests(unittest.TestCase):
             host.close()
             host.deleteLater()
 
-    def test_corporate_focus_ring_offsets_and_detaches(self) -> None:
+    def test_cute_focus_ring_offsets_and_detaches(self) -> None:
         """The focus ring floats 2px off the widget and follows its geometry."""
         host = QWidget()
         host.resize(420, 220)
@@ -994,7 +995,7 @@ class UiRegressionTests(unittest.TestCase):
         host.show()
         self.app.processEvents()
         try:
-            apply_appearance(self.app, "corporate")
+            apply_appearance(self.app, "cute")
             self.app.processEvents()
             self.assertIsInstance(card.graphicsEffect(), QGraphicsDropShadowEffect)
 
@@ -1015,13 +1016,14 @@ class UiRegressionTests(unittest.TestCase):
             self.assertEqual(ring.geometry().width(), edit.geometry().width() + 10)
             self.assertEqual(ring.geometry().height(), edit.geometry().height() + 10)
 
-            # Painted bands: Action Blue at the ring, canvas colour in the gap.
+            # Painted bands: raspberry at the ring, blush canvas in the gap.
             image = ring.grab().toImage()
             ring_px = image.pixelColor(image.width() // 2, 2)
             gap_px = image.pixelColor(image.width() // 2, 4)
-            self.assertLess(abs(ring_px.red() - 0x3B), 40)
-            self.assertGreater(ring_px.blue(), 200)
-            self.assertEqual(gap_px.name(), "#f8fafc")
+            self.assertLess(abs(ring_px.red() - 0xB0), 40)
+            self.assertLess(abs(ring_px.green() - 0x4F), 60)
+            self.assertLess(abs(ring_px.blue() - 0x78), 60)
+            self.assertEqual(gap_px.name(), "#fff7fb")
 
             # Moving the widget (layout) moves the ring with it.
             edit.setMinimumWidth(300)
@@ -1032,7 +1034,7 @@ class UiRegressionTests(unittest.TestCase):
             self.app.processEvents()
             self.assertFalse(ring.isVisible())
 
-            # Switching away from Corporate removes shadow and ring together.
+            # Switching away from Cute removes shadow and ring together.
             apply_appearance(self.app, "dark")
             self.app.processEvents()
             self.assertIsNone(card.graphicsEffect())
