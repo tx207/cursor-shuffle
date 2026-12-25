@@ -21,7 +21,8 @@ const EN: Labels = Labels {
     quit: "Quit",
     update_title: "Cursor Shuffle update available",
     update_body: "Version {version} is available. Click this notification to install it directly.",
-    update_body_appimage: "Version {version} is available. Click this notification to view the update.",
+    update_body_appimage:
+        "Version {version} is available. Click this notification to view the update.",
 };
 
 const VI: Labels = Labels {

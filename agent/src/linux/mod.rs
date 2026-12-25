@@ -252,7 +252,9 @@ impl Desktop {
     /// The update notification: a desktop notification whose click opens
     /// the update prompt (Flatpak never gets here — its checks are off).
     pub fn notify_update(&mut self, title: &str, body: &str) -> bool {
-        self.tray.as_mut().is_some_and(|tray| tray.notify(title, body))
+        self.tray
+            .as_mut()
+            .is_some_and(|tray| tray.notify(title, body))
     }
 
     /// GNOME reports idle time over D-Bus on both session types; `xprintidle`

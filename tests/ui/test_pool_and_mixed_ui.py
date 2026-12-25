@@ -368,12 +368,15 @@ class MouseClickTests(_WindowTestCase):
     def test_listener_threads_end_on_their_own_signal(self) -> None:
         listener = GlobalMouseClickListener(Mock())
         events = []
+        first_started = threading.Event()
 
         def run(_self, stop_event):
             events.append(stop_event)
+            if len(events) == 1:
+                first_started.set()
             while not stop_event.is_set():
                 stop_event.wait(0.01)
-            time.sleep(0.5)  # slower than stop() waits
+            time.sleep(0.5)  # let the old thread outlive stop()'s bounded join
             events.append(stop_event.is_set())
 
         backend = Mock()
@@ -386,13 +389,21 @@ class MouseClickTests(_WindowTestCase):
             start, stop = _LISTENER_START, _LISTENER_STOP
             self.assertTrue(start(listener))
             first = listener._thread
+            self.assertTrue(first_started.wait(1), "the first listener did not start")
+            first_event = events[0]
             stop(listener)
             self.assertTrue(start(listener))
-            self.assertIsNot(events[0], listener._stop_event)
+            self.assertIsNot(first_event, listener._stop_event)
             first.join(2)
             self.assertFalse(first.is_alive())
-            self.assertIs(events[-1], True)
+            # The second thread may append its initial event before or after the
+            # old thread finishes; the old event itself must still be set.
+            self.assertTrue(first_event.is_set())
+            self.assertIn(True, events[1:])
+            second = listener._thread
             stop(listener)
+            second.join(2)
+            self.assertFalse(second.is_alive())
 
 
 class PreferencesTests(_WindowTestCase):

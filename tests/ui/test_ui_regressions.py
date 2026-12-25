@@ -2983,6 +2983,7 @@ class AboutUninstallButtonTests(unittest.TestCase):
             self._close_window(window)
 
     def test_uninstall_button_offered_for_the_appimage_launcher(self) -> None:
+        from cursor_shuffle import ui as ui_module
         from cursor_shuffle.platforms.linux import LinuxBackend
         from cursor_shuffle.ui.views import about as about_module
 
@@ -2992,7 +2993,12 @@ class AboutUninstallButtonTests(unittest.TestCase):
                 entry = Path(tmp) / "applications" / "io.github.tx207.cursor-shuffle.desktop"
                 entry.parent.mkdir(parents=True)
                 entry.write_text("[Desktop Entry]\nType=Application\n", encoding="utf-8")
-                with patch.object(LinuxBackend, "USER_APP_DESKTOP", entry):
+                with (
+                    patch.object(LinuxBackend, "USER_APP_DESKTOP", entry),
+                    # The footer chooses its platform through this indirection;
+                    # simulate Linux explicitly when the suite runs on Windows.
+                    patch.object(ui_module, "sys", SimpleNamespace(platform="linux")),
+                ):
                     window.views.about._build_footer()
                 button = window.uninstall_btn
                 self.assertFalse(button.isHidden())

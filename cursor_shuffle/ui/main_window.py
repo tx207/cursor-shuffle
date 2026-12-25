@@ -2580,6 +2580,9 @@ class MainWindow(QMainWindow):
             return
         self._cancel_background_tasks()
         self._shutdown_preview_workers()
+        # A normal quit also ends the Shop page; hiding to the tray or
+        # minimizing above must keep it alive, but closing must release it.
+        self._shop_shutdown()
         super().closeEvent(event)
 
     # --- Theme Library & Pool Checkboxes --------------------------------------

@@ -95,7 +95,7 @@ impl Listener {
                     // Prime from the first query: ignore a button already held
                     // at startup, but do not discard the first fresh press when
                     // the mouse is initially released.
-                    let mut previous = None;
+                    let mut previous: Option<c_uint> = None;
                     while !stopped.load(Ordering::Relaxed) {
                         let (mut root_out, mut child) = (0, 0);
                         let (mut x, mut y, mut window_x, mut window_y) = (0, 0, 0, 0);
@@ -114,9 +114,7 @@ impl Listener {
                         {
                             let down = mask & BUTTONS;
                             if let Some(was_down) = previous {
-                                if down & !was_down != 0
-                                    && events.send(Event::Click).is_err()
-                                {
+                                if down & !was_down != 0 && events.send(Event::Click).is_err() {
                                     break;
                                 }
                             }

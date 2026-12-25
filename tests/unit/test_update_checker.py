@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -387,7 +388,9 @@ class AppImageUpdateTests(unittest.TestCase):
                 path = download_release_appimage(asset, destination)
             self.assertEqual(path, destination)
             self.assertEqual(destination.read_bytes(), b"hello")
-            self.assertTrue(destination.stat().st_mode & 0o111)
+            # Windows chmod does not expose POSIX executable permission bits.
+            if os.name != "nt":
+                self.assertTrue(destination.stat().st_mode & 0o111)
             # Only the requested file: no .part leftovers.
             self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), [self.NAME])
 
