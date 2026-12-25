@@ -1,4 +1,4 @@
-"""M1 — Shop tab skeleton: at most two tabs, and Tab 2 survives 50 open/close.
+"""M1 — Shop tab skeleton: at most four tabs, and open/close survives 50 cycles.
 
 The whole point of these tests is that they run **without QtWebEngine**, which
 cannot be imported on a headless machine or in the public GitHub build.  The
@@ -36,11 +36,12 @@ from cursor_shuffle.ui.shop import config  # noqa: E402
 from cursor_shuffle.ui.shop.pages import NavigationPolicy  # noqa: E402
 from cursor_shuffle.ui.shop.window import MAX_TABS, TAB_EXTERNAL, TAB_SHOP, ShopWindow  # noqa: E402
 
-os.environ.setdefault("CURSOR_SHUFFLE_SHOP_URL", "https://shop.cursorshuffle.app")
+os.environ.setdefault("CURSOR_SHUFFLE_SHOP_URL", "https://cursor-shuffle-api.tx207xa.workers.dev")
 
 APP: QApplication | None = None
-SHOP_URL = "https://shop.cursorshuffle.app"
-PACK_URL = "https://downloads.example.com/packs/neon-cursor"
+SHOP_URL = "https://cursor-shuffle-api.tx207xa.workers.dev"
+PACK_URL = "https://cursor-shuffle-api.tx207xa.workers.dev/packs/neon-cursor"
+SHOP_HOST = "cursor-shuffle-api.tx207xa.workers.dev"
 
 
 def setUpModule() -> None:
@@ -86,38 +87,49 @@ class TabSkeletonTests(unittest.TestCase):
         self.assertEqual(self.window.tab_count(), 2)
         self.assertTrue(self.window.has_external_tab())
 
-    def test_never_more_than_two_tabs(self) -> None:
+    def test_never_more_than_four_tabs(self) -> None:
+        self.assertEqual(MAX_TABS, 4)
         self.window.open_download_page("neon-cursor", PACK_URL)
         for index in range(25):
-            self.window.open_download_page(f"pack-{index}", f"https://example.com/{index}")
+            self.window.open_download_page(f"pack-{index}", f"https://{SHOP_HOST}/pack/{index}")
             self.assertLessEqual(self.window.tab_count(), MAX_TABS)
-        self.assertEqual(self.window.tab_count(), 2)
+        self.assertEqual(self.window.tab_count(), 4, "the cap is hit, never exceeded")
 
-    def test_third_tab_is_refused_by_the_tab_bar_itself(self) -> None:
+    def test_fifth_tab_is_refused_by_the_tab_bar_itself(self) -> None:
         self.window.open_download_page("neon-cursor", PACK_URL)
-        self.assertEqual(self.window._tabbar.add_tab("third", closable=True), -1)
-        self.assertEqual(self.window._tabbar.count(), 2)
+        self.window.open_download_page("ocean-pack", f"https://{SHOP_HOST}/ocean")
+        self.window.open_download_page("third-pack", f"https://{SHOP_HOST}/third")
+        self.assertEqual(self.window.tab_count(), 4)
+        self.assertEqual(self.window._tabbar.add_tab("fifth", closable=True), -1)
+        self.assertEqual(self.window._tabbar.count(), 4)
 
-    def test_second_pack_reuses_tab_two_instead_of_adding_one(self) -> None:
+    def test_second_pack_opens_a_new_tab(self) -> None:
         self.window.open_download_page("neon-cursor", PACK_URL)
         view = self.window._external_view
         first_profile = self.window._external_profile
-        self.assertTrue(self.window.open_download_page("ocean-pack", "https://example.com/ocean"))
-        self.assertIs(self.window._external_view, view, "Tab 2's view must be reused")
-        self.assertIs(self.window._external_profile, first_profile, "Tab 2's profile must be reused")
-        self.assertIn("https://example.com/ocean", view.loaded)
-        self.assertEqual(self.window.tab_count(), 2)
+        self.assertTrue(self.window.open_download_page("ocean-pack", f"https://{SHOP_HOST}/ocean"))
+        self.assertIsNot(self.window._external_view, view, "each pack gets its own tab now")
+        self.assertIsNot(self.window._external_profile, first_profile)
+        self.assertIn(PACK_URL, view.loaded, "the first tab keeps its page")
+        self.assertIn(f"https://{SHOP_HOST}/ocean", self.window._external_view.loaded)
+        self.assertEqual(self.window.tab_count(), 3)
 
-    def test_reused_tab_two_gets_focus(self) -> None:
+    def test_new_tab_gets_focus(self) -> None:
         self.window._select_tab(TAB_SHOP)
         self.window.open_download_page("neon-cursor", PACK_URL)
         self.assertEqual(self.window._tabbar.current_index(), TAB_EXTERNAL)
         self.window._select_tab(TAB_SHOP)
-        self.window.open_download_page("ocean-pack", "https://example.com/ocean")
-        self.assertEqual(self.window._tabbar.current_index(), TAB_EXTERNAL)
+        self.window.open_download_page("ocean-pack", f"https://{SHOP_HOST}/ocean")
+        self.assertEqual(self.window._tabbar.current_index(), TAB_EXTERNAL + 1)
 
     def test_non_https_url_is_refused_for_tab_two(self) -> None:
-        for url in ("http://example.com/x", "file:///etc/passwd", "javascript:alert(1)", "data:text/html,x"):
+        for url in (
+            "http://example.com/x",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "https://example.com/x",  # off the allowlist
+        ):
             with self.subTest(url=url):
                 self.assertFalse(self.window.open_download_page("neon-cursor", url))
                 self.assertFalse(self.window.has_external_tab())
@@ -170,7 +182,7 @@ class FiftyOpenCloseCyclesTests(unittest.TestCase):
         window = _make_window()
         try:
             for cycle in range(50):
-                opened = window.open_download_page("neon-cursor", f"https://example.com/pack/{cycle}")
+                opened = window.open_download_page("neon-cursor", f"https://cursor-shuffle-api.tx207xa.workers.dev/pack/{cycle}")
                 self.assertTrue(opened, f"cycle {cycle} could not open Tab 2")
                 self.assertEqual(window.tab_count(), 2, f"cycle {cycle}")
                 self.assertTrue(window.has_external_tab())
@@ -190,7 +202,7 @@ class FiftyOpenCloseCyclesTests(unittest.TestCase):
         kit = window._kit
         try:
             for cycle in range(50):
-                window.open_download_page("neon-cursor", f"https://example.com/pack/{cycle}")
+                window.open_download_page("neon-cursor", f"https://cursor-shuffle-api.tx207xa.workers.dev/pack/{cycle}")
                 window.close_external_tab()
                 QApplication.processEvents()
             # One off-the-record profile per cycle, each one torn down again.
@@ -217,9 +229,11 @@ class DownloadConfirmationTests(unittest.TestCase):
     """Closing Tab 2 while a download runs must ask first."""
 
     def test_close_is_refused_when_the_user_says_no(self) -> None:
-        window = _make_window(confirm=lambda title, text: False)
+        window = _make_window(confirm=lambda title, text: False,
+                              confirm_download=lambda **_kw: True)
         try:
             window.open_download_page("neon-cursor", PACK_URL)
+            window._downloads.note_user_gesture()
             window._downloads.register(FakeDownloadRequest(), pack_id="neon-cursor")
             self.assertEqual(window._downloads.active_count(), 1)
             self.assertFalse(window.close_external_tab())
@@ -230,9 +244,11 @@ class DownloadConfirmationTests(unittest.TestCase):
             QApplication.processEvents()
 
     def test_close_cancels_the_download_when_confirmed(self) -> None:
-        window = _make_window(confirm=lambda title, text: True)
+        window = _make_window(confirm=lambda title, text: True,
+                              confirm_download=lambda **_kw: True)
         try:
             window.open_download_page("neon-cursor", PACK_URL)
+            window._downloads.note_user_gesture()
             request = FakeDownloadRequest()
             window._downloads.register(request, pack_id="neon-cursor")
             self.assertTrue(window.close_external_tab())
@@ -496,15 +512,238 @@ class NavigationPolicyWiringTests(unittest.TestCase):
         self.assertTrue(policy.decide_shop(f"{SHOP_URL}/catalog").allowed)
         self.assertFalse(policy.decide_shop("https://evil.example/").allowed)
 
-    def test_open_external_rejects_non_https(self) -> None:
+    def test_open_external_never_reaches_the_system_browser(self) -> None:
+        """Valid links open in-app tabs; everything else is refused in-app."""
         opened: list[str] = []
         window = _make_window(open_external=lambda url: opened.append(url) or True)
         try:
             self.assertFalse(window.open_external("http://example.com"))
             self.assertFalse(window.open_external("file:///etc/passwd"))
             self.assertFalse(window.open_external("javascript:alert(1)"))
-            self.assertTrue(window.open_external("https://x.com/BLZ_pixel"))
-            self.assertEqual(opened, ["https://x.com/BLZ_pixel"])
+            self.assertFalse(window.open_external("https://x.com/BLZ_pixel"),
+                             "off-allowlist hosts must not escape to the desktop browser")
+            self.assertEqual(opened, [], "the system-browser callable must never be used for shop links")
+            self.assertTrue(window.open_external(PACK_URL))
+            self.assertEqual(window.tab_count(), 2)
+            self.assertEqual(opened, [])
+        finally:
+            window.shutdown()
+            window.deleteLater()
+            QApplication.processEvents()
+
+
+class FourTabHardeningTests(unittest.TestCase):
+    """The 4-tab cap, the pinned shop tab, Shop-home and blocked notices."""
+
+    def setUp(self) -> None:
+        self.window = _make_window()
+
+    def tearDown(self) -> None:
+        self.window.shutdown()
+        self.window.deleteLater()
+        QApplication.processEvents()
+
+    def _fill_tabs(self) -> None:
+        for index in range(3):
+            self.assertTrue(
+                self.window.open_download_page(f"pack-{index}", f"https://{SHOP_HOST}/pack/{index}"),
+                f"external tab {index} should open",
+            )
+
+    def test_fifth_tab_is_refused_with_a_notice(self) -> None:
+        self._fill_tabs()
+        self.assertEqual(self.window.tab_count(), 4)
+        self.assertFalse(
+            self.window.open_download_page("one-more", f"https://{SHOP_HOST}/pack/extra")
+        )
+        self.assertEqual(self.window.tab_count(), 4, "no fifth tab may be created")
+        self.assertEqual(self.window._last_block_reason, "max_tabs")
+        self.assertIn("4", self.window.last_notice)
+
+    def test_pinned_shop_tab_cannot_be_closed_by_any_path(self) -> None:
+        self._fill_tabs()
+        shop_view = self.window._shop_view
+        # Direct API, tab-bar signal, and the Ctrl+W shortcut all refuse.
+        self.assertFalse(self.window.close_tab(TAB_SHOP))
+        self.window._tabbar.closeRequested.emit(TAB_SHOP)
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+
+        self.window.keyPressEvent(
+            QKeyEvent(QEvent.Type.KeyPress, int(Qt.Key.Key_W), Qt.KeyboardModifier.ControlModifier)
+        )
+        self.assertEqual(self.window.tab_count(), 4)
+        self.assertIs(self.window._shop_view, shop_view)
+        self.assertFalse(shop_view.deleted, "the pinned tab's view must survive every close attempt")
+        self.assertEqual(self.window._last_block_reason, "pinned_tab")
+        self.assertTrue(self.window.last_notice, "refusing the pinned tab must explain itself")
+
+    def test_ctrl_w_closes_an_external_tab(self) -> None:
+        self._fill_tabs()
+        self.window._select_tab(2)
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+
+        self.window.keyPressEvent(
+            QKeyEvent(QEvent.Type.KeyPress, int(Qt.Key.Key_W), Qt.KeyboardModifier.ControlModifier)
+        )
+        self.assertEqual(self.window.tab_count(), 3)
+
+    def test_closing_a_tab_frees_its_view_and_profile_in_order(self) -> None:
+        reset_teardown_log()
+        self.window.open_download_page("neon-cursor", PACK_URL)
+        view = self.window._external_view
+        profile = self.window._external_profile
+        self.assertTrue(self.window.close_tab(1))
+        self.assertTrue(view.deleted)
+        self.assertTrue(profile.deleted)
+        log = list(TEARDOWN_LOG)
+        view_at = next(i for i, e in enumerate(log) if e.startswith("view#"))
+        profile_at = next(i for i, e in enumerate(log) if e.startswith("profile:"))
+        self.assertLess(view_at, profile_at, f"view must die before profile: {log}")
+        self.assertEqual(self.window.tab_count(), 1)
+
+    def test_go_home_focuses_the_pinned_tab_without_duplicating_it(self) -> None:
+        self._fill_tabs()
+        before = list(self.window._shop_view.loaded)
+        self.assertTrue(self.window.go_home())
+        self.assertEqual(self.window.tab_count(), 4, "Shop home must not create a tab")
+        self.assertEqual(self.window._tabbar.current_index(), TAB_SHOP)
+        self.assertGreater(len(self.window._shop_view.loaded), len(before))
+        self.assertEqual(self.window._shop_view.loaded[-1], SHOP_URL)
+
+    def test_home_button_and_origin_label(self) -> None:
+        bar = self.window._control_bar
+        self.assertTrue(bar.home_button.text(), "the Shop home button must be labelled")
+        self.window.open_new_tab(f"https://assets.{SHOP_HOST}/pack")
+        self.assertEqual(bar.origin_label.text(), f"https://assets.{SHOP_HOST}")
+        bar.home_button.click()
+        self.assertEqual(self.window._tabbar.current_index(), TAB_SHOP)
+        self.assertEqual(bar.origin_label.text(), SHOP_URL)
+
+    def test_blocked_navigation_notice_names_host_and_reason(self) -> None:
+        self.window._on_navigation_blocked("https://evil.example/pack", "blocked_scheme")
+        self.assertIn("evil.example", self.window.last_notice)
+        self.assertIn("https", self.window.last_notice.lower())
+
+    def test_popup_without_gesture_opens_no_tab(self) -> None:
+        self.assertFalse(
+            self.window.open_new_tab(f"https://{SHOP_HOST}/pack", user_initiated=False)
+        )
+        self.assertEqual(self.window.tab_count(), 1)
+        self.assertEqual(self.window._last_block_reason, "popup_without_gesture")
+        # Gesture-less popups are dropped silently (no notice spam).
+        self.assertEqual(self.window.last_notice, "")
+
+    def test_shop_origin_link_reuses_the_pinned_tab(self) -> None:
+        self.assertTrue(self.window.open_new_tab(f"{SHOP_URL}/packs/neon-cursor"))
+        self.assertEqual(self.window.tab_count(), 1, "a shop-origin link must not duplicate the pinned tab")
+        self.assertEqual(self.window._tabbar.current_index(), TAB_SHOP)
+        self.assertIn(f"{SHOP_URL}/packs/neon-cursor", self.window._shop_view.loaded)
+
+
+class RoleAsymmetryTests(unittest.TestCase):
+    """Layer 1: only the shop tab spawns tabs; download tabs stay in scope."""
+
+    CDN_HOST = f"cdn.{SHOP_HOST}"
+    CDN_PAGE = f"https://cdn.{SHOP_HOST}/packs/neon-cursor"
+
+    def setUp(self) -> None:
+        self.window = _make_window(confirm_download=lambda **_kw: True)
+
+    def tearDown(self) -> None:
+        self.window.shutdown()
+        self.window.deleteLater()
+        QApplication.processEvents()
+
+    def _open_download_tab(self):
+        self.assertTrue(self.window.open_new_tab(self.CDN_PAGE))
+        self.assertEqual(self.window.tab_count(), 2)
+        return self.window._external_view
+
+    def test_tabs_carry_fixed_roles_and_scopes(self) -> None:
+        self.assertEqual(self.window._tabs[0].role, "shop")
+        view = self._open_download_tab()
+        record = self.window._tabs[1]
+        self.assertEqual(record.role, "download")
+        self.assertEqual(record.initial_host, self.CDN_HOST)
+        page = view.page()
+        self.assertEqual(page.hooks["role"], "download")
+        self.assertEqual(page.hooks["initial_host"], self.CDN_HOST)
+
+    def test_only_the_shop_tab_opens_new_tabs_from_pages(self) -> None:
+        # From the shop tab's page hook, a clicked valid link opens a tab…
+        self.assertTrue(self.window._open_tab_from_page(
+            f"https://{SHOP_HOST}/packs/ocean", user_initiated=True,
+            source_record=self.window._tabs[0],
+        ))
+        # …shop-origin, so it loaded in the pinned tab instead of duplicating.
+        self.assertEqual(self.window.tab_count(), 1)
+        # From a download tab, the same hook must NOT create a tab.
+        self._open_download_tab()
+        view = self.window._external_view
+        before = list(view.loaded)
+        self.window._open_tab_from_page(
+            f"https://{self.CDN_HOST}/other", user_initiated=True,
+            source_record=self.window._tabs[1],
+        )
+        self.assertEqual(self.window.tab_count(), 2, "download tabs never spawn tabs")
+        self.assertIn(f"https://{self.CDN_HOST}/other", view.loaded,
+                      "an in-scope link loads in place on the same tab")
+        self.assertNotEqual(list(view.loaded), before)
+
+    def test_download_tab_shop_link_focuses_the_pinned_tab(self) -> None:
+        view = self._open_download_tab()
+        hooks = view.page().hooks
+        self.assertTrue(hooks["on_focus_shop"](f"{SHOP_URL}/packs/ocean-pack"))
+        self.assertEqual(self.window._tabbar.current_index(), TAB_SHOP)
+        self.assertIn(f"{SHOP_URL}/packs/ocean-pack", self.window._shop_view.loaded)
+        self.assertEqual(self.window.tab_count(), 2, "focusing home creates no tab")
+
+    def test_download_tab_blocked_link_keeps_page_and_explains(self) -> None:
+        view = self._open_download_tab()
+        hooks = view.page().hooks
+        before = list(view.loaded)
+        self.assertFalse(hooks["on_open_new_tab"]("https://evil.example/banner", True))
+        self.assertEqual(list(view.loaded), before, "a blocked link must not navigate away")
+        self.assertEqual(self.window.tab_count(), 2)
+        self.assertIn("evil.example", self.window.last_notice)
+        self.assertEqual(self.window._last_block_reason, "outside_download_context")
+
+    def test_gestureless_popup_in_download_tab_is_dropped_silently(self) -> None:
+        view = self._open_download_tab()
+        hooks = view.page().hooks
+        before = list(view.loaded)
+        self.assertFalse(hooks["on_open_new_tab"](f"https://{self.CDN_HOST}/pop", False))
+        self.assertEqual(list(view.loaded), before)
+        self.assertEqual(self.window.tab_count(), 2)
+        self.assertEqual(self.window.last_notice, "", "no notice for gesture-less popups")
+
+    def test_opening_a_tab_notes_a_user_gesture(self) -> None:
+        self.assertFalse(self.window._downloads._gesture_fresh())
+        self._open_download_tab()
+        self.assertTrue(self.window._downloads._gesture_fresh(),
+                        "the click that opened the tab must arm the download gate")
+
+    def test_download_flow_through_profile_needs_confirmation(self) -> None:
+        # Accepted confirmation -> download starts.
+        self.window.open_download_page("neon-cursor", PACK_URL)
+        request = FakeDownloadRequest(filename="pack.zip")
+        self.window._external_profile.trigger_download(request)
+        self.assertTrue(request.accepted)
+        self.assertEqual(self.window._downloads.active_count(), 1)
+        self.window.shutdown()
+        QApplication.processEvents()
+
+        # Declined confirmation -> cancelled before accept(), with a notice.
+        window = _make_window(confirm_download=lambda **_kw: False)
+        try:
+            window.open_download_page("neon-cursor", PACK_URL)
+            declined = FakeDownloadRequest(filename="pack.zip")
+            window._external_profile.trigger_download(declined)
+            self.assertFalse(declined.accepted)
+            self.assertTrue(declined.cancelled)
+            self.assertEqual(window._downloads.active_count(), 0)
         finally:
             window.shutdown()
             window.deleteLater()

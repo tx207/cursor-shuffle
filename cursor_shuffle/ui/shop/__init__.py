@@ -1,4 +1,4 @@
-"""The Shop tab — a self-contained 2-tab browser for the Steam build.
+"""The Shop tab — a self-contained in-app browser (pinned shop tab + up to 3 external tabs) for the Steam build.
 
 Layout of this subpackage (mirrors the build spec):
 
@@ -9,9 +9,9 @@ Layout of this subpackage (mirrors the build spec):
 ``downloads.py``  ``DownloadManager`` — the only thing that accepts files
 ``bridge.py``     ``ShopBridge`` — the JS <-> Python contract, Tab 1 only
 ``pages.py``      ``ShopPage``/``ExternalPage`` and their navigation rules
-``profiles.py``   the two isolated ``QWebEngineProfile`` objects
+``profiles.py``   the isolated ``QWebEngineProfile`` objects (one named shop profile, one off-the-record profile per external tab)
 ``webengine.py``  guarded QtWebEngine import, so a missing engine cannot crash
-``window.py``     ``ShopWindow``: ``QTabBar`` + ``QStackedWidget``, max 2 tabs
+``window.py``     ``ShopWindow``: ``QTabBar`` + ``QStackedWidget``, max 4 tabs
 
 Nothing here is imported unless the Shop tab is actually opened, and every
 QtWebEngine symbol is imported behind a guard, so the public GitHub build —

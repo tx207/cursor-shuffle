@@ -119,7 +119,7 @@ class LiveBridgeIsolationTests(unittest.TestCase):
 class LiveNavigationTests(unittest.TestCase):
     def test_http_and_file_are_blocked_in_a_real_page(self) -> None:
         modules = webengine.webengine_modules()
-        policy = NavigationPolicy(shop_origin="https://shop.cursorshuffle.app")
+        policy = NavigationPolicy(shop_origin="https://cursor-shuffle-api.tx207xa.workers.dev")
         shop_page_cls, external_page_cls = __import__(
             "cursor_shuffle.ui.shop.pages", fromlist=["build_page_classes"]
         ).build_page_classes(modules)
@@ -131,7 +131,10 @@ class LiveNavigationTests(unittest.TestCase):
             self.assertFalse(page.acceptNavigationRequest(QUrl("http://example.com"), blocked, True))
             self.assertFalse(page.acceptNavigationRequest(QUrl("file:///etc/passwd"), blocked, True))
             self.assertFalse(page.acceptNavigationRequest(QUrl("javascript:alert(1)"), blocked, True))
-            self.assertTrue(page.acceptNavigationRequest(QUrl("https://example.com"), blocked, True))
+            self.assertFalse(page.acceptNavigationRequest(QUrl("https://example.com"), blocked, True),
+                             "off-allowlist https must be blocked in a real page too")
+            self.assertTrue(page.acceptNavigationRequest(
+                QUrl("https://cursor-shuffle-api.tx207xa.workers.dev/pack"), blocked, True))
         finally:
             page.deleteLater()
             profile.deleteLater()

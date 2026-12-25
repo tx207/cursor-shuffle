@@ -1,13 +1,30 @@
-"""Download management for Tab 2 (the external download page).
+"""Download management for the download tabs (Layer 4).
 
 Every file that arrives here is untrusted and is never executed.
 
 The manager owns the whole life of a download:
 
-* ``register``  — a ``QWebEngineDownloadRequest`` was seen on Tab 2's profile.
-  Only ``https://`` is accepted (``blob:`` only when its page is ``https``);
-  the suggested name is sanitised and the file is written into the app's own
-  staging directory with a ``.part`` suffix before ``accept()`` is called.
+* ``register``  — a ``QWebEngineDownloadRequest`` was seen on a download
+  tab's profile.  Before ``accept()`` is ever called, in order:
+
+  1. the URL must be a download-source ``https`` URL (shop origins,
+     ``DOWNLOAD_HOST_ALLOWLIST``, ``DOWNLOAD_CDN_ALLOWLIST``; ``blob:`` only
+     from such a page);
+  2. the sanitised file name must pass the extension *whitelist*
+     (:func:`security.classify_download_filename`) — dangerous suffixes
+     anywhere in the name (``pack.zip.exe``) refuse it;
+  3. the source host must be inside the tab's download scope: the tab's
+     ``initial_host``, a CDN host, or a shop origin host;
+  4. a user gesture must be fresh (the window calls
+     :meth:`DownloadManager.note_user_gesture` on clicks; drive-by
+     downloads started by page script have none and are refused);
+  5. the user must confirm in a dialog showing the sanitised name, type,
+     size and the real source host — the safe default button is Cancel.
+     The dialog itself is injected as ``confirmer`` so the decision logic
+     stays unit-testable without a display; no confirmer means decline.
+
+  Only then is the file written into the app's own staging directory with a
+  ``.part`` suffix and ``accept()`` called.
 * ``progress`` — ``downloadChanged`` is emitted so the page can update.
 * ``finish``   — the finished ``.part`` is magic-checked, then either handed to
   the importer or, for a format we never import, offered to the user to save
@@ -46,11 +63,18 @@ ERR_TOO_MANY = "too_many_downloads"
 ERR_TOO_LARGE = "too_large"
 ERR_BAD_SCHEME = "blocked_scheme"
 ERR_BAD_NAME = "bad_filename"
+ERR_BLOCKED_TYPE = "blocked_file_type"
 ERR_DISK = "disk_error"
 ERR_CANCELLED = "cancelled"
 ERR_FAILED = "download_failed"
 ERR_UNSUPPORTED = "unsupported_format"
 ERR_MAGIC = "magic_mismatch"
+#: Started without a recent user gesture on the tab (drive-by pattern).
+ERR_NO_GESTURE = "no_user_gesture"
+#: The user pressed Cancel in the confirmation dialog (or none was wired).
+ERR_DECLINED = "declined_by_user"
+#: Source host outside the tab's download scope (initial host / CDN / shop).
+ERR_WRONG_SOURCE = security.URL_REASON_OUTSIDE_CONTEXT
 
 
 @dataclass
@@ -69,6 +93,8 @@ class DownloadRecord:
     #: The engine download object (``QWebEngineDownloadRequest`` or a test fake).
     request: Any = None
     started_at: float = field(default_factory=time.time)
+    #: Real host the file is being transferred from (shown to the user).
+    source_host: str = ""
 
     def to_payload(self) -> dict[str, Any]:
         """The ``downloadChanged`` payload."""
@@ -79,6 +105,7 @@ class DownloadRecord:
             "received": int(self.received),
             "total": int(self.total),
             "error": self.error or None,
+            "sourceHost": self.source_host,
         }
 
     @property
@@ -97,6 +124,11 @@ class DownloadManager(QObject):
     #: Emitted with (downloadId, path) when the format is not importable.
     unsupportedReady = Signal(str, str)
 
+    #: Called as ``confirmer(filename=…, suffix=…, total_bytes=…, source_host=…)``
+    #: before ``accept()``; must return True for the download to start.  ``None``
+    #: (the default) means *decline* — downloads fail closed.
+    confirmer: Callable[..., bool] | None
+
     def __init__(
         self,
         parent: QObject | None = None,
@@ -105,17 +137,60 @@ class DownloadManager(QObject):
         max_concurrent: int = config.MAX_CONCURRENT_DOWNLOADS,
         max_bytes: int = config.MAX_DOWNLOAD_BYTES,
         importer_fn: Callable[[Path], importer.InspectedFile] | None = None,
+        confirmer: Callable[..., bool] | None = None,
+        clock: Callable[[], float] | None = None,
+        gesture_grace_seconds: float = config.DOWNLOAD_GESTURE_GRACE_SECONDS,
     ) -> None:
         super().__init__(parent)
         self._staging_dir = Path(staging_dir) if staging_dir else config.download_staging_dir()
         self._max_concurrent = max(1, int(max_concurrent))
         self._max_bytes = int(max_bytes)
         self._inspect = importer_fn or importer.inspect_download
+        self.confirmer = confirmer
+        self._clock = clock or time.monotonic
+        self._gesture_grace = max(0.0, float(gesture_grace_seconds))
+        self._last_gesture_at = 0.0
         self._downloads: dict[str, DownloadRecord] = {}
         #: File names already claimed by a running download.  Without this two
         #: concurrent downloads of the same name would write the same .part file
         #: and clobber each other, because neither exists on disk yet.
         self._reserved_names: set[str] = set()
+
+    def set_confirmer(self, confirmer: Callable[..., bool] | None) -> None:
+        """Attach/replace the confirmation callback (the window wires its dialog)."""
+        self.confirmer = confirmer
+
+    # -- user-gesture tracking (drive-by guard) ----------------------------
+    def note_user_gesture(self, at: float | None = None) -> None:
+        """Record a user gesture on a Shop tab (click, toolbar, bridge action).
+
+        The window calls this on link clicks, new-window requests with a
+        gesture, bridge entry points and mouse presses over a web view.  A
+        download that starts without one — classic drive-by pattern — is
+        refused in :meth:`register`.
+        """
+        self._last_gesture_at = self._clock() if at is None else float(at)
+
+    def _gesture_fresh(self) -> bool:
+        if not self._last_gesture_at:
+            return False
+        return (self._clock() - self._last_gesture_at) <= self._gesture_grace
+
+    def _confirm(self, *, filename: str, suffix: str, total_bytes: int, source_host: str) -> bool:
+        """Ask the user (via the injected confirmer) whether to download.
+
+        Fail-closed: no confirmer wired, or a confirmer that raises, both
+        mean "do not download".
+        """
+        if self.confirmer is None:
+            return False
+        try:
+            return bool(self.confirmer(
+                filename=filename, suffix=suffix,
+                total_bytes=int(total_bytes or 0), source_host=source_host,
+            ))
+        except Exception:  # pragma: no cover - a broken dialog must not wave files through
+            return False
 
     # -- introspection -----------------------------------------------------
     @property
@@ -145,51 +220,77 @@ class DownloadManager(QObject):
         pack_id: str = "",
         page_url: str = "",
         suggested_name: str = "",
+        initial_host: str = "",
     ) -> DownloadRecord | None:
-        """Accept or refuse a ``downloadRequested`` from Tab 2's profile.
+        """Accept or refuse a ``downloadRequested`` from a download tab.
 
-        Returns the record on success.  On refusal the engine download is
-        cancelled (never left dangling) and ``None`` is returned.
+        Layered gate (see module docstring): source URL → file-name
+        whitelist → tab-scope source check → fresh user gesture → size /
+        concurrency → user confirmation dialog.  Returns the record on
+        success.  On any refusal the engine download is cancelled (never
+        left dangling), a ``failed`` event with the reason is emitted, and
+        ``None`` is returned.
         """
         url = _request_url(request)
         effective_page = page_url or _request_page_url(request)
+        source_host = self._source_host(url, effective_page)
+
+        def refuse(error: str) -> None:
+            _cancel_request(request)
+            self._emit_failed("", pack_id, error, source_host=source_host)
 
         if not security.is_allowed_download_url(url, effective_page):
-            _cancel_request(request)
-            self._emit_failed("", pack_id, ERR_BAD_SCHEME)
+            refuse(ERR_BAD_SCHEME)
+            return None
+
+        # Whitelist gate: the sanitised name's final suffix must be a known
+        # cursor/archive format, and no suffix anywhere may be dangerous —
+        # ``pack.zip.exe`` dies here, before anything is written.  (The
+        # magic-byte check on completion remains the second line, for
+        # hostile bytes hiding behind a harmless-looking name.)
+        raw_name = suggested_name or _request_filename(request)
+        name_ok, _name_reason, safe_name = security.classify_download_filename(raw_name)
+        if not name_ok:
+            refuse(ERR_BLOCKED_TYPE if safe_name else ERR_BAD_NAME)
+            return None
+        suffix = security.suffix_of(safe_name)
+
+        if not self._source_in_scope(source_host, initial_host):
+            refuse(ERR_WRONG_SOURCE)
+            return None
+
+        if not self._gesture_fresh():
+            refuse(ERR_NO_GESTURE)
             return None
 
         if self.active_count() >= self._max_concurrent:
-            _cancel_request(request)
-            self._emit_failed("", pack_id, ERR_TOO_MANY)
+            refuse(ERR_TOO_MANY)
             return None
 
         total = _request_total(request)
         if total and total > self._max_bytes:
-            _cancel_request(request)
-            self._emit_failed("", pack_id, ERR_TOO_LARGE)
+            refuse(ERR_TOO_LARGE)
             return None
 
-        raw_name = suggested_name or _request_filename(request) or "download"
-        # The app names the file itself; an unusable suggested name falls back
-        # to a safe default rather than refusing the download outright.
-        safe_name = security.sanitize_filename(raw_name, default="") or security.sanitize_filename("download")
-        if not safe_name:
-            _cancel_request(request)
-            self._emit_failed("", pack_id, ERR_BAD_NAME)
+        # Mandatory confirmation: sanitised name, type, size (when known)
+        # and the real source host.  The dialog's default button is Cancel;
+        # declining (or having no dialog wired) cancels the request here,
+        # before accept() — nothing has been written yet.
+        if not self._confirm(
+            filename=safe_name, suffix=suffix, total_bytes=total, source_host=source_host
+        ):
+            refuse(ERR_DECLINED)
             return None
 
         try:
             self._staging_dir.mkdir(parents=True, exist_ok=True)
         except OSError:
-            _cancel_request(request)
-            self._emit_failed("", pack_id, ERR_DISK)
+            refuse(ERR_DISK)
             return None
 
         target = security.safe_staging_path(self._staging_dir, safe_name)
         if target is None:
-            _cancel_request(request)
-            self._emit_failed("", pack_id, ERR_BAD_NAME)
+            refuse(ERR_BAD_NAME)
             return None
         target = self._unique_target(target)
 
@@ -202,11 +303,12 @@ class DownloadManager(QObject):
             url=url,
             total=total,
             request=request,
+            source_host=source_host,
         )
         # Written to "<name>.part" while running; renamed only once complete.
         _set_request_path(request, str(record.part_path))
         if not _accept_request(request):
-            self._emit_failed(download_id, record.pack_id, ERR_FAILED)
+            self._emit_failed(download_id, record.pack_id, ERR_FAILED, source_host=source_host)
             return None
 
         self._downloads[download_id] = record
@@ -214,6 +316,31 @@ class DownloadManager(QObject):
         self._watch(record)
         self._emit(record)
         return record
+
+    # -- Layer-4 source helpers ----------------------------------------------
+    @staticmethod
+    def _source_host(url: str, page_url: str) -> str:
+        """The real host a download is coming from (``blob:`` → its page)."""
+        effective = page_url if security.scheme_of(url) == "blob" else url
+        return security.normalize_host(security.host_of(effective))
+
+    @staticmethod
+    def _source_in_scope(source_host: str, initial_host: str) -> bool:
+        """True when ``source_host`` is the tab's initial host (or a true
+        subdomain of it), a configured CDN host, or a shop origin host."""
+        if not source_host:
+            return False
+        initial = security.normalize_host(initial_host)
+        if initial:
+            puny = security.punycode_host(source_host)
+            initial_puny = security.punycode_host(initial)
+            if puny == initial_puny or puny.endswith("." + initial_puny):
+                return True
+        # Shop origin hosts count exact-only (a sibling subdomain is a
+        # different tab scope); CDN hosts match on a dot boundary.
+        if source_host in {security.normalize_host(d) for d in config.SHOP_ORIGIN_DOMAINS}:
+            return True
+        return security.is_allowed_host(source_host, config.DOWNLOAD_CDN_ALLOWLIST)
 
     def _is_taken(self, path: Path) -> bool:
         """True when ``path`` is on disk or already claimed by a running download."""
@@ -420,7 +547,9 @@ class DownloadManager(QObject):
         self._emit(record)
         return record
 
-    def _emit_failed(self, download_id: str, pack_id: str, error: str) -> None:
+    def _emit_failed(
+        self, download_id: str, pack_id: str, error: str, *, source_host: str = ""
+    ) -> None:
         self.downloadChanged.emit({
             "downloadId": download_id,
             "packId": pack_id if security.is_valid_pack_id(pack_id) else "",
@@ -428,6 +557,7 @@ class DownloadManager(QObject):
             "received": 0,
             "total": 0,
             "error": error,
+            "sourceHost": source_host,
         })
 
     def _emit(self, record: DownloadRecord) -> None:
@@ -462,8 +592,14 @@ def _request_filename(request: Any) -> str:
 
 
 def _request_total(request: Any) -> int:
+    value = getattr(request, "totalBytes", 0)
+    if callable(value):  # the real QWebEngineDownloadRequest exposes a method
+        try:
+            value = value()
+        except Exception:  # pragma: no cover - defensive
+            return 0
     try:
-        return int(getattr(request, "totalBytes", 0) or 0)
+        return int(value or 0)
     except (TypeError, ValueError):  # pragma: no cover - defensive
         return 0
 
@@ -518,13 +654,17 @@ def _unlink_quietly(path: Path) -> None:
 __all__ = [
     "ERR_BAD_NAME",
     "ERR_BAD_SCHEME",
+    "ERR_BLOCKED_TYPE",
     "ERR_CANCELLED",
+    "ERR_DECLINED",
     "ERR_DISK",
     "ERR_FAILED",
     "ERR_MAGIC",
+    "ERR_NO_GESTURE",
     "ERR_TOO_LARGE",
     "ERR_TOO_MANY",
     "ERR_UNSUPPORTED",
+    "ERR_WRONG_SOURCE",
     "STATE_CANCELLED",
     "STATE_CHECKING",
     "STATE_DONE",

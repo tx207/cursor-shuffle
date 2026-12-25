@@ -31,9 +31,11 @@ from cursor_shuffle.ui.shop.bridge import (  # noqa: E402
     ERR_BAD_PACK_ID,
     ERR_BAD_PARAM,
     ERR_BAD_URL,
+    ERR_MAX_TABS,
     ERR_NETWORK,
     ERR_NOT_ALLOWED,
     ERR_NOT_INSTALLED,
+    ERR_NOT_SHOP_TAB,
     ERR_NO_TAB2,
     ERR_UNAVAILABLE,
     ERR_UNAUTHORIZED,
@@ -46,7 +48,7 @@ from cursor_shuffle.ui.shop.steam_auth import (  # noqa: E402
     FakeAuthProvider,
 )
 
-ORIGIN = "https://shop.cursorshuffle.app"
+ORIGIN = "https://cursor-shuffle-api.tx207xa.workers.dev"
 APP: QApplication | None = None
 
 
@@ -168,8 +170,8 @@ class OriginGuardTests(BridgeTestCase):
         self.assertErr(self.bridge.downloadPack("neon-cursor"), ERR_NOT_ALLOWED)
 
     def test_a_lookalike_origin_is_refused(self) -> None:
-        for url in ("https://shop.cursorshuffle.app.evil.example/",
-                    "https://shop.cursorshuffle.app@evil.example/"):
+        for url in ("https://cursor-shuffle-api.tx207xa.workers.dev.evil.example/",
+                    "https://cursor-shuffle-api.tx207xa.workers.dev@evil.example/"):
             with self.subTest(url=url):
                 self.host.page_url = url
                 self.assertErr(self.bridge.applyPack("neon-cursor"), ERR_NOT_ALLOWED)
@@ -181,6 +183,44 @@ class OriginGuardTests(BridgeTestCase):
     def test_no_page_url_yet_still_works(self) -> None:
         self.host.page_url = ""
         self.assertOk(self.bridge.applyPack("neon-cursor"))
+
+
+class TabRoleGuardTests(BridgeTestCase):
+    """Navigation/opening slots are pinned-shop-tab privileges (Layer 1).
+
+    The bridge object has no channel on download tabs, but the role check is
+    the explicit second line: anything attributed to a non-shop tab is
+    refused as ``not_shop_tab`` and opens nothing.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.tab_role = "download"
+
+    def test_open_external_is_refused_from_a_download_tab(self) -> None:
+        self.assertErr(self.bridge.openExternal("https://cursor-shuffle-api.tx207xa.workers.dev/packs/x"),
+                       ERR_NOT_SHOP_TAB)
+        self.assertErr(self.bridge.openExternalUrl("https://cursor-shuffle-api.tx207xa.workers.dev/packs/x"),
+                       ERR_NOT_SHOP_TAB)
+        self.assertEqual(self.host.opened_external, [])
+
+    def test_open_download_page_is_refused_from_a_download_tab(self) -> None:
+        self.assertErr(
+            self.bridge.openDownloadPage("neon-cursor", "https://cursor-shuffle-api.tx207xa.workers.dev/pack"),
+            ERR_NOT_SHOP_TAB,
+        )
+        self.assertErr(
+            self.bridge.openDownloadTab("https://cursor-shuffle-api.tx207xa.workers.dev/pack"),
+            ERR_NOT_SHOP_TAB,
+        )
+        self.assertEqual(self.host.opened_pages, [])
+
+    def test_download_pack_is_refused_from_a_download_tab(self) -> None:
+        self.assertErr(self.bridge.downloadPack("neon-cursor"), ERR_NOT_SHOP_TAB)
+
+    def test_shop_tab_role_is_accepted(self) -> None:
+        self.host.tab_role = "shop"
+        self.assertOk(self.bridge.openExternal("https://cursor-shuffle-api.tx207xa.workers.dev/packs/x"))
 
 
 class RequestAuthTests(BridgeTestCase):
@@ -230,13 +270,28 @@ class RequestAuthTests(BridgeTestCase):
 
 
 class OpenExternalTests(BridgeTestCase):
-    def test_opens_a_valid_https_url(self) -> None:
-        self.assertOk(self.bridge.openExternal("https://x.com/BLZ_pixel"))
-        self.assertEqual(self.host.opened_external, ["https://x.com/BLZ_pixel"])
+    """``openExternal`` opens an in-app tab — it never leaves for the browser."""
+
+    def test_opens_a_valid_allowlisted_url_in_app(self) -> None:
+        url = f"{ORIGIN}/packs/neon-cursor"
+        self.assertOk(self.bridge.openExternal(url))
+        self.assertEqual(self.host.opened_external, [url])
 
     def test_english_alias_behaves_the_same(self) -> None:
-        self.assertOk(self.bridge.openExternalUrl("https://ko-fi.com/blz_404"))
-        self.assertIn("https://ko-fi.com/blz_404", self.host.opened_external)
+        url = f"{ORIGIN}/packs/ocean-pack"
+        self.assertOk(self.bridge.openExternalUrl(url))
+        self.assertIn(url, self.host.opened_external)
+
+    def test_off_allowlist_urls_are_refused_not_sent_outside(self) -> None:
+        for url in ("https://x.com/BLZ_pixel", "https://ko-fi.com/blz_404", "https://example.com/x"):
+            with self.subTest(url=url):
+                self.assertErr(self.bridge.openExternal(url), ERR_BAD_URL)
+        self.assertEqual(self.host.opened_external, [])
+
+    def test_tab_cap_is_reported_as_max_tabs(self) -> None:
+        self.host.allow_external = False
+        self.host.block_reason = "max_tabs"
+        self.assertErr(self.bridge.openExternal(f"{ORIGIN}/packs/neon-cursor"), ERR_MAX_TABS)
 
     def test_bad_urls_return_ok_false_and_never_open_anything(self) -> None:
         for url in BAD_URLS:
@@ -253,16 +308,17 @@ class OpenExternalTests(BridgeTestCase):
 
     def test_unavailable_host_reports_unavailable(self) -> None:
         self.host.allow_external = False
-        self.assertErr(self.bridge.openExternal("https://x.com/BLZ_pixel"), ERR_UNAVAILABLE)
+        self.assertErr(self.bridge.openExternal(f"{ORIGIN}/packs/neon-cursor"), ERR_UNAVAILABLE)
 
 
 class OpenDownloadPageTests(BridgeTestCase):
     def test_opens_tab_two(self) -> None:
-        self.assertOk(self.bridge.openDownloadPage("neon-cursor", "https://downloads.example.com/pack"))
-        self.assertEqual(self.host.opened_pages, [("neon-cursor", "https://downloads.example.com/pack", "")])
+        url = f"{ORIGIN}/pack"
+        self.assertOk(self.bridge.openDownloadPage("neon-cursor", url))
+        self.assertEqual(self.host.opened_pages, [("neon-cursor", url, "")])
 
     def test_english_alias_accepts_a_title(self) -> None:
-        self.assertOk(self.bridge.openDownloadTab("https://downloads.example.com/pack", "Neon Cursor"))
+        self.assertOk(self.bridge.openDownloadTab(f"{ORIGIN}/pack", "Neon Cursor"))
         self.assertEqual(self.host.opened_pages[-1][2], "Neon Cursor")
 
     def test_bad_pack_ids_are_refused(self) -> None:
@@ -287,7 +343,7 @@ class OpenDownloadPageTests(BridgeTestCase):
 
     def test_missing_tab_two_is_reported(self) -> None:
         self.host.allow_tab2 = False
-        self.assertErr(self.bridge.openDownloadPage("neon-cursor", "https://example.com/x"), ERR_NO_TAB2)
+        self.assertErr(self.bridge.openDownloadPage("neon-cursor", f"{ORIGIN}/x"), ERR_NO_TAB2)
 
 
 class ApplyAndBagTests(BridgeTestCase):
@@ -366,7 +422,7 @@ class DownloadPackTests(BridgeTestCase):
         def fetcher(pack_id, token):
             calls.append(pack_id)
             self.assertEqual(token, "tok-abc")
-            return {"downloadUrl": "https://cdn.example.com/neon-cursor.zip"}, ""
+            return {"downloadUrl": "https://cursor-shuffle-api.tx207xa.workers.dev/neon-cursor.zip"}, ""
 
         bridge = self._authed_bridge(fetcher)
         try:
@@ -376,13 +432,13 @@ class DownloadPackTests(BridgeTestCase):
                 QApplication.processEvents()
                 time.sleep(0.01)
             self.assertEqual(calls, ["neon-cursor"])
-            self.assertEqual(self.host.opened_pages[-1][1], "https://cdn.example.com/neon-cursor.zip")
+            self.assertEqual(self.host.opened_pages[-1][1], "https://cursor-shuffle-api.tx207xa.workers.dev/neon-cursor.zip")
         finally:
             bridge.shutdown()
 
     def test_http_download_url_from_the_server_is_refused(self) -> None:
         def fetcher(pack_id, token):
-            return {"downloadUrl": "http://cdn.example.com/x.zip"}, ""
+            return {"downloadUrl": "http://cursor-shuffle-api.tx207xa.workers.dev/x.zip"}, ""
 
         received: list[dict] = []
         bridge = self._authed_bridge(fetcher)
@@ -484,8 +540,8 @@ class NeverRaisesTests(BridgeTestCase):
         bridge = ShopBridge(None, auth=self.auth, host=None)
         try:
             self.assertErr(bridge.applyPack("neon-cursor"), ERR_NOT_INSTALLED)
-            self.assertErr(bridge.openExternal("https://x.com/BLZ_pixel"), ERR_UNAVAILABLE)
-            self.assertErr(bridge.openDownloadPage("neon-cursor", "https://example.com/x"), ERR_UNAVAILABLE)
+            self.assertErr(bridge.openExternal(f"{ORIGIN}/packs/neon-cursor"), ERR_UNAVAILABLE)
+            self.assertErr(bridge.openDownloadPage("neon-cursor", f"{ORIGIN}/x"), ERR_UNAVAILABLE)
             state = bridge.getAppState()
             self.assertOk(state)
             self.assertEqual(state["installed"], [])

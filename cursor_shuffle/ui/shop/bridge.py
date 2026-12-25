@@ -54,6 +54,10 @@ ERR_NETWORK = "network_error"
 ERR_UNAUTHORIZED = "unauthorized"
 ERR_SERVER = "server_error"
 ERR_NO_TAB2 = "no_download_tab"
+ERR_MAX_TABS = "max_tabs"
+#: The caller is not the pinned shop tab (role check) — navigation/opening
+#: slots are shop-tab-only privileges, download tabs have no bridge at all.
+ERR_NOT_SHOP_TAB = "not_shop_tab"
 
 
 def _ok(**extra: Any) -> dict[str, Any]:
@@ -155,6 +159,28 @@ class ShopBridge(QObject):
             # bridge is only ever registered on Tab 1 in the first place.
             return True
         return security.is_shop_origin_url(page)
+
+    def _caller_role(self) -> str:
+        """The role of the tab the call is attributed to (``"shop"`` default)."""
+        role_fn = getattr(self._host, "current_tab_role", None)
+        if callable(role_fn):
+            try:
+                role = str(role_fn() or "")
+            except Exception:  # pragma: no cover - defensive
+                return "shop"
+            if role:
+                return role
+        return "shop"
+
+    def _is_shop_tab_caller(self) -> bool:
+        """True only when the call comes from the pinned shop tab.
+
+        The bridge object is only ever registered on the shop tab, so this
+        is defence in depth with a precise error: if a download tab (or any
+        non-shop context) ever reaches a navigation/opening slot, it is
+        refused as ``not_shop_tab`` instead of acting.
+        """
+        return self._caller_role() == "shop"
 
     def _guard_string(self, value: Any, *, max_length: int = config.MAX_JS_PARAM_LENGTH) -> str | None:
         """A bounded ``str`` from JS, or ``None`` if the type/length is wrong."""
@@ -263,9 +289,11 @@ class ShopBridge(QObject):
     # -- slots: navigation -------------------------------------------------
     @Slot(str, str, result="QVariant")
     def openDownloadPage(self, pack_id: Any, url: Any) -> dict[str, Any]:
-        """Open (or re-target) Tab 2 with an external download page."""
+        """Open a download tab with an external download page (shop tab only)."""
         if not self._origin_is_trusted():
             return _err(ERR_NOT_ALLOWED)
+        if not self._is_shop_tab_caller():
+            return _err(ERR_NOT_SHOP_TAB)
         clean_id = self._guard_string(pack_id, max_length=config.MAX_PACK_ID_LENGTH)
         if clean_id is None or not security.is_valid_pack_id(clean_id):
             return _err(ERR_BAD_PACK_ID)
@@ -284,6 +312,8 @@ class ShopBridge(QObject):
         """English-contract alias: ``openDownloadTab(url, title)``."""
         if not self._origin_is_trusted():
             return _err(ERR_NOT_ALLOWED)
+        if not self._is_shop_tab_caller():
+            return _err(ERR_NOT_SHOP_TAB)
         clean_url = self._guard_string(url)
         if clean_url is None or not security.is_allowed_tab2_url(clean_url):
             return _err(ERR_BAD_URL)
@@ -297,14 +327,30 @@ class ShopBridge(QObject):
 
     @Slot(str, result="QVariant")
     def openExternal(self, url: Any) -> dict[str, Any]:
-        """Open an ``https://`` URL in the system browser."""
+        """Open an allowlisted ``https://`` URL in a new in-app tab.
+
+        Links never escape to the system browser: the host opens the URL in a
+        new Shop tab (or refuses it — off-allowlist, or the 4-tab cap).
+
+        Only the pinned shop tab may call this; from any other tab role the
+        call is refused as ``not_shop_tab``.
+        """
         if not self._origin_is_trusted():
             return _err(ERR_NOT_ALLOWED)
+        if not self._is_shop_tab_caller():
+            return _err(ERR_NOT_SHOP_TAB)
         clean_url = self._guard_string(url)
         if clean_url is None or not security.is_allowed_external_url(clean_url):
             return _err(ERR_BAD_URL)
         ok, opened = self._call("open_external", clean_url, default=False)
         if not ok or not opened:
+            reason_fn = getattr(self._host, "last_block_reason", None)
+            if callable(reason_fn):
+                try:
+                    if str(reason_fn() or "") == "max_tabs":
+                        return _err(ERR_MAX_TABS)
+                except Exception:  # pragma: no cover - defensive
+                    pass
             return _err(ERR_UNAVAILABLE)
         return _ok()
 
@@ -360,11 +406,14 @@ class ShopBridge(QObject):
         """Resolve ``itemId`` to a download URL, asynchronously.
 
         Never blocks the UI thread: the API call runs on a worker, and the
-        resolved URL is opened in Tab 2 so the actual transfer goes through
-        Tab 2's ``downloadRequested`` and :class:`~.downloads.DownloadManager`.
+        resolved URL is opened in a download tab so the actual transfer goes
+        through that tab's ``downloadRequested`` and
+        :class:`~.downloads.DownloadManager`.
         """
         if not self._origin_is_trusted():
             return _err(ERR_NOT_ALLOWED)
+        if not self._is_shop_tab_caller():
+            return _err(ERR_NOT_SHOP_TAB)
         clean_id = self._guard_string(item_id, max_length=config.MAX_PACK_ID_LENGTH)
         if clean_id is None or not security.is_valid_pack_id(clean_id):
             return _err(ERR_BAD_PACK_ID)
@@ -456,9 +505,11 @@ __all__ = [
     "ERR_BAD_PARAM",
     "ERR_BAD_URL",
     "ERR_BUSY",
+    "ERR_MAX_TABS",
     "ERR_NETWORK",
     "ERR_NOT_ALLOWED",
     "ERR_NOT_INSTALLED",
+    "ERR_NOT_SHOP_TAB",
     "ERR_NO_TAB2",
     "ERR_SERVER",
     "ERR_UNAVAILABLE",

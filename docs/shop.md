@@ -10,19 +10,21 @@ and `AGENTS.md` only link here.
 
 ---
 
-## 1. Two tabs, and never a third
+## 1. Two asymmetric tab roles, four tabs at most
 
-`ShopWindow` (`cursor_shuffle/ui/shop/window.py`) draws a Chrome-style `QTabBar`
-above a `QStackedWidget` holding **at most two** `QWebEngineView`s.
+`ShopWindow` (`cursor_shuffle/ui/shop/window.py`) draws a Chrome-style `QTabBar`,
+a control bar, and a `QStackedWidget` holding **at most four** `QWebEngineView`s.
 
 ```text
 ┌──────────────────────────────────────────────────────────────┐
-│ [ 🛒 Shop ] [ ⬇ downloads.example.com  × ]      QTabBar      │
+│ [ 🛒 Shop ] [ ⬇ page-a × ] [ ⬇ page-b × ]      QTabBar       │
 ├──────────────────────────────────────────────────────────────┤
-│                                                              │
+│ [🏠 Shop home]  https://cursor-shuffle-api…      control bar │
+│ ⚠ notice line (only when a load/tab request is refused)     │
+├──────────────────────────────────────────────────────────────┤
 │                     QStackedWidget                           │
 │   ┌────────────────────────┐  ┌───────────────────────────┐  │
-│   │ Tab 1 — Shop           │  │ Tab 2 — download page     │  │
+│   │ Shop (pinned)          │  │ External page             │  │
 │   │ QWebEngineView         │  │ [‹][›][⟳] url … ▓▓ [Cancel]│ │
 │   │ named profile          │  │ QWebEngineView            │  │
 │   │ QWebChannel+ShopBridge │  │ off-the-record profile    │  │
@@ -31,25 +33,38 @@ above a `QStackedWidget` holding **at most two** `QWebEngineView`s.
 └──────────────────────────────────────────────────────────────┘
 ```
 
-| | Tab 1 — Shop | Tab 2 — download page |
+| | Pinned shop tab (`role="shop"`) | Download tabs (`role="download"`, up to 3) |
 |---|---|---|
-| Lifetime | fixed, no close button | created on demand, closable, one at most |
-| Profile | named, persistent, 200 MB disk cache | off-the-record, dropped on close |
-| `QWebChannel` / `ShopBridge` | **yes** | **no** |
-| May navigate to | the shop origin only | any `https://` URL |
-| Downloads | refused | allowed, through `DownloadManager` |
+| Lifetime | pinned: no close button, and every close path (tab bar, toolbar, `Ctrl+W`) refuses it | created on demand for user-clicked links / gesture-backed `window.open` / bridge downloads, closable |
+| Profile | named, persistent, 200 MB disk cache | one off-the-record profile **per tab**, dropped on close |
+| `QWebChannel` / `ShopBridge` | **yes — the only tab that has it** | **no** (and bridge calls attributed to a non-shop role are refused as `not_shop_tab`) |
+| May open new tabs | **yes** — the only tab that may; a clicked allowlisted link (incl. `target="_blank"`/`window.open` with a gesture) opens one | **never** — in-scope links load in place, shop-origin links focus the pinned tab, the rest are blocked with a notice |
+| May navigate to | the shop origin only (script/redirect-driven jumps elsewhere are blocked) | its own scope only: the `initial_host` it was opened to (with `DOWNLOAD_PATH_RULES`), CDN hosts, or the exact shop host when scoped to it |
+| Downloads | refused | allowed, through `DownloadManager` (Layer 4) |
 
-**Tab 2 is reused, never duplicated.** Opening another pack while Tab 2 exists
-re-navigates the same view and focuses it; a running download keeps going.
-`MAX_TABS = 2` is enforced in both `ShopTabBar.add_tab()` and
-`ShopWindow.open_download_page()`; there is no code path that creates a third
-tab, and `tests/ui/test_shop_window.py` opens and closes Tab 2 fifty times to
-prove the lifecycle is stable.
+**Links never leave the app for the system browser.** A user-clicked valid
+link opens a new in-app tab and switches to it. `MAX_TABS = 4` (the pinned tab
+plus three download tabs) is enforced in `ShopTabBar.add_tab()`,
+`ShopWindow.open_new_tab()`/`open_download_page()` and the navigation policy;
+at the cap a further request is refused with a short notice ("Maximum of 4
+tabs reached…") — no fifth tab, no popup, no crash. `tests/ui/test_shop_window.py`
+opens and closes download tabs fifty times to prove the lifecycle is stable.
 
-**Tab 2's toolbar** carries Back, Forward, Reload, the current URL (read-only,
-query string stripped), a progress bar, **Cancel download**, and **Close tab**.
-Closing it while a download is running asks for confirmation first and then
-cancels the download.
+**Popup requests without a user gesture are dropped silently** on both roles
+(`isUserInitiated() == False`): no tab, no navigation change, no notice. The
+fallback `createWindow()` interim page (old Qt without `newWindowRequested`)
+is routed by the same policy and `deleteLater()`d immediately — never mounted
+on the tab bar.
+
+**The control bar** carries the **Shop home** button — one click focuses the
+pinned tab and reloads `https://cursor-shuffle-api.tx207xa.workers.dev/` there,
+never creating a duplicate — plus a read-only label showing the **real origin**
+of the active tab, so a look-alike page cannot pass itself off as the shop.
+
+**Each external tab's toolbar** carries Back, Forward, Reload, the current URL
+(read-only, query string stripped), a progress bar, **Cancel download**, and
+**Close tab**. Closing a tab while a download is running asks for confirmation
+first and then cancels the downloads.
 
 **Qt object lifetime.** View and page are always destroyed *before* the profile
 they used, and connections are dropped first. `about:blank` is loaded before
@@ -146,23 +161,31 @@ the test suite; it never fabricates a session.
 
 | Rule | Where |
 |---|---|
-| Main frame refuses `http`, `file`, `data`, `javascript`, `mailto` and unknown schemes | `pages.NavigationPolicy` |
-| Tab 1 navigates only within the shop origin (exact origin match — no prefix tricks, no `user@host` spoofs) | `security.is_shop_origin_url` |
-| Tab 2 accepts `https://` only, plus internal `about:blank` | `security.is_allowed_tab2_url` |
+| One default-deny validator for every main-frame navigation (click, redirect, JS): `https://` on an allowlisted domain only; `http`, `file`, `data`, `javascript`, `mailto`, custom schemes, userinfo spoofs, suffix fakes, raw/private IPs, URL shorteners (incl. money/survey shorteners), non-ASCII homograph hosts, brand-stuffed and typosquat domains, and threat-snapshot hosts are refused with a reason | `security.validate_navigation_url` + `config.DOWNLOAD_HOST_ALLOWLIST`/`SHOP_ORIGIN_DOMAINS` |
+| The pinned shop tab navigates only within the shop origin (exact origin match — no prefix tricks, no `user@host` spoofs); a user-clicked allowlisted link opens a new download tab instead of navigating the shop tab away, and JS/redirect-driven jumps off-origin are blocked | `security.is_shop_origin_url`, `pages.NavigationPolicy.decide_shop` |
+| **Layer 1 — download-tab context scope:** a download tab may only navigate within its `initial_host` (subject to `DOWNLOAD_PATH_RULES`), on `DOWNLOAD_CDN_ALLOWLIST` hosts, or on the exact shop host when scoped to it; a shop-origin link from elsewhere focuses the pinned tab; a third domain is refused as *outside this page's download scope* | `security.validate_download_context_url`, `pages.NavigationPolicy.decide_external` |
+| **Layer 2 — request interceptor:** `Ping` beacons always blocked; third-party `SubFrame`s confined to the allowlists; ad/tracker-domain scripts, plain `http`, userinfo, IP/private/shortener hosts blocked, while ordinary third-party `https` assets (CDN CSS/JS/fonts/images) load; main frames defer to the navigation policy. Matching is an offline suffix-set walk on dot boundaries — no history ever leaves the machine | `profiles.build_interceptor`, `security.evaluate_request_filter` |
+| **Layer 2 — redirect chains & open redirects:** every hop (301/302/307/308, meta refresh) re-runs the tab's full policy and is cut at the first off-scope intermediary; cross-origin hops are budgeted; `?url=`/`?redirect=`/`?goto=`/… parameters (double-decode aware) pointing off-allowlist are refused before navigation | `pages.RedirectTracker.check`, `security.find_open_redirect_target` |
+| **Layer 3 — cosmetic DOM filter (download tabs only):** an `ApplicationWorld` script strips off-scope `<meta refresh>`, removes blocked-ad iframes, hides transparent fullscreen click-hijack overlays and neutralises `beforeunload` scare dialogs. UX only — the security decisions stay in Python | `profiles.build_download_filter_script` / `install_download_filter` |
+| **Layer 3 — phishing heuristics:** brand-stuffed subdomains (`github.com.download-free.xyz`), one-edit typosquats (`githuub.com`), and an optional **offline** threat-domain snapshot (`config.THREAT_SNAPSHOT_PATH`, URLHaus/Hagezi-style text; never fetched) | `security.brand_impersonation_reason`, `security.set_threat_snapshot` |
+| New windows need a user gesture, and only the shop tab may spawn tabs: gesture-backed `target=_blank`/`window.open` from the shop tab opens a download tab; from a download tab it loads in place or focuses home; anything without a gesture is dropped silently — never the system browser. The `createWindow` interim page is `deleteLater()`d immediately | `pages.NavigationPolicy.decide_*_new_window` (`isUserInitiated`), `_BasePage._dispatch`, `JavascriptCanOpenWindows=False` |
 | Dev plaintext `http://127.0.0.1` needs an explicit `CURSOR_SHUFFLE_SHOP_DEV=1` | `config.dev_mode` |
-| `newWindowRequested` never opens a popup or a third tab | `decide_*_new_window`, `createWindow → None` |
-| Every permission request (camera, mic, location, notifications, clipboard) is denied | `_BasePage.featurePermissionRequested` |
+| Every permission request (camera, mic, location, notifications, clipboard, screen capture, pointer lock, forced fullscreen, filesystem) is denied | `_BasePage` permission-denied handlers, `profiles.configure_settings` |
 | A TLS certificate error aborts the load — no bypass | `_BasePage.certificateError` |
 | Local content cannot reach remote URLs; JS cannot open windows or read the clipboard | `profiles.configure_settings` |
-| Tab 2 has no `QWebChannel`, so `window.qt` / `window.shopBridge` are undefined | `profiles.install_bridge_channel` (Tab 1 only) |
-| Tab 2 uses an off-the-record profile, so cookies never cross to Tab 1 | `profiles.create_external_profile` |
+| Download tabs have no `QWebChannel`, so `window.qt` / `window.shopBridge` are undefined there; bridge navigation slots additionally refuse any non-shop tab role as `not_shop_tab` | `profiles.install_bridge_channel` (pinned tab only), `bridge.ShopBridge._is_shop_tab_caller` |
+| The pinned tab and each download tab use separate profiles, so cookies never cross tabs or to the system browser | `profiles.create_shop_profile` / `create_external_profile` |
+| **Layer 4 — download whitelist + confirmation:** only whitelisted suffixes (`.zip .rar .7z .tar .gz .tgz .cur .ani .cspack .theme .inf .png`) may start, dangerous suffixes anywhere in the name (`pack.zip.exe`) refuse it, the source host must be in the tab's scope, a fresh user gesture is required, and a confirmation dialog (name, type, size, real source host; **Cancel is the default button**) must be accepted before `accept()` — no dialog wired means decline | `security.classify_download_filename`, `downloads.DownloadManager.register`, `ShopWindow._confirm_download` |
 | No `--no-sandbox`, no remote-debugging port | asserted in `tests/ui/test_shop_packaging.py` |
 | No token, ticket or query string is ever logged | `security.redact_url_for_log` |
 
 **A downloaded file is untrusted data and is never executed.** The pipeline is:
 
-1. `downloadRequested` on **Tab 2's profile only**; `https://` accepted,
-   `blob:` only when its page is itself `https`.
+1. `downloadRequested` on a **download tab's profile only**; validated
+   `https://` from a download-source host accepted, `blob:` only when its
+   page and inner URL are themselves validated — then the Layer-4 gate
+   (whitelist, scope, gesture, confirmation) decides before anything is
+   written.
 2. The file name is sanitised (no `..`, no absolute paths, no reserved device
    names) and written to the app's own staging directory with a `.part` suffix.
 3. Allowed: `.zip`, `.cur`, `.ani`, `.cspack`. Anything else is never imported.
@@ -189,6 +212,8 @@ the test suite; it never fabricates a session.
 | Files in an archive | 500 |
 | Concurrent downloads | 2 |
 | Tab 1 disk cache | 200 MB |
+| Download-gesture freshness | 10 s (`DOWNLOAD_GESTURE_GRACE_SECONDS`) |
+| Downloadable suffixes | `.zip .rar .7z .tar .gz .tgz .cur .ani .cspack .theme .inf .png` |
 
 `.cspack` is imported only through csengine's checked reader; when the engine in
 use cannot read it, the pack is reported as unsupported.

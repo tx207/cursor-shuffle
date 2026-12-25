@@ -54,6 +54,35 @@ class FakeSignal:
         return len(self._slots)
 
 
+class _FakeScript:
+    """Minimal stand-in for a ``QWebEngineScript`` (name is what tests read)."""
+
+    def __init__(self, name: str = "") -> None:
+        self._name = name
+
+    def name(self) -> str:
+        return self._name
+
+    def setName(self, value: str) -> None:  # noqa: N802 - Qt API
+        self._name = value
+
+
+class _FakeProfileScriptCollection:
+    """Stand-in for ``QWebEngineScriptCollection`` on a profile."""
+
+    def __init__(self, profile: "FakeProfile") -> None:
+        self._profile = profile
+
+    def insert(self, script) -> None:
+        self._profile.installed_scripts.append(script)
+
+    def find(self, name: str):
+        return [s for s in self._profile.installed_scripts if getattr(s, "_name", "") == name or (callable(getattr(s, "name", None)) and s.name() == name)]
+
+    def toList(self):  # noqa: N802 - Qt API
+        return list(self._profile.installed_scripts)
+
+
 class FakeProfile:
     """Stands in for ``QWebEngineProfile``."""
 
@@ -72,6 +101,18 @@ class FakeProfile:
         self.cache_max = None
         self.cookies_policy = None
         self.storage_path = None
+        self.url_interceptor = None
+        self.installed_scripts: list = []
+
+    def scripts(self):
+        return _FakeProfileScriptCollection(self)
+
+    def script_names(self) -> list[str]:
+        names = []
+        for script in self.installed_scripts:
+            raw = getattr(script, "_name", None)
+            names.append(raw if isinstance(raw, str) else str(getattr(script, "name", "")))
+        return names
 
     def settings(self):
         return _FakeSettings(self)
@@ -93,6 +134,9 @@ class FakeProfile:
 
     def setHttpUserAgent(self, value) -> None:
         self.user_agent = value
+
+    def setUrlRequestInterceptor(self, interceptor) -> None:  # noqa: N802 - Qt API
+        self.url_interceptor = interceptor
 
     def trigger_download(self, request: Any) -> None:
         self.downloadRequested.emit(request)
@@ -122,6 +166,17 @@ class FakePage:
         self.scripts: list[str] = []
         self.deleted = False
         self.feature_permissions: list[Any] = []
+        self.hooks: dict[str, Any] = {}
+        self.nav_role = ""
+        self.nav_initial_host = ""
+
+    def set_hooks(self, hooks) -> None:
+        if hooks:
+            self.hooks.update(hooks)
+
+    def set_nav_context(self, role, initial_host) -> None:  # noqa: N802 - mirrors _BasePage
+        self.nav_role = role
+        self.nav_initial_host = initial_host
 
     def setWebChannel(self, channel) -> None:
         self.channel = channel
@@ -159,11 +214,13 @@ class FakeWebView(QWidget):
     titleChanged = Signal(str)
     renderProcessTerminated = Signal("QVariant", int)
 
-    def __init__(self, profile: FakeProfile, parent: Any = None) -> None:
+    def __init__(self, profile: FakeProfile, parent: Any = None, hooks: Any = None) -> None:
         super().__init__(parent if isinstance(parent, QWidget) else None)
         self.profile = profile
         self.parent_widget = parent
         self._page = FakePage(profile)
+        if hooks:
+            self._page.set_hooks(hooks)
         self.loaded: list[str] = []
         self.stopped = 0
         self.back_calls = 0
@@ -241,18 +298,29 @@ class FakeWebEngineKit:
 
     def create_external_profile(self) -> FakeProfile:
         profile = FakeProfile("")  # no name => off-the-record
+        # Mirror RealWebEngineKit: download-tab profiles carry the cosmetic
+        # DOM-filter script (ApplicationWorld); the shop profile never does.
+        try:
+            from cursor_shuffle.ui.shop.profiles import DOWNLOAD_FILTER_SCRIPT_NAME
+
+            profile.scripts().insert(_FakeScript(DOWNLOAD_FILTER_SCRIPT_NAME))
+        except Exception:  # pragma: no cover - fakes stay usable without the shop package
+            pass
         self.external_profiles.append(profile)
         return profile
 
-    def create_shop_view(self, profile, parent) -> FakeWebView:
-        view = FakeWebView(profile, parent)
+    def create_shop_view(self, profile, parent, hooks=None) -> FakeWebView:
+        view = FakeWebView(profile, parent, hooks=hooks)
         self.shop_views.append(view)
         return view
 
-    def create_external_view(self, profile, parent) -> FakeWebView:
-        view = FakeWebView(profile, parent)
+    def create_external_view(self, profile, parent, hooks=None) -> FakeWebView:
+        view = FakeWebView(profile, parent, hooks=hooks)
         self.external_views.append(view)
         return view
+
+    def drain_blocked_events(self):
+        return []
 
 
 class FakeDownloadRequest:
@@ -267,10 +335,10 @@ class FakeDownloadRequest:
 
     def __init__(
         self,
-        url: str = "https://cdn.example/pack.zip",
+        url: str = "https://cursor-shuffle-api.tx207xa.workers.dev/files/pack.zip",
         filename: str = "pack.zip",
         *,
-        page_url: str = "https://downloads.example/pack",
+        page_url: str = "https://cursor-shuffle-api.tx207xa.workers.dev/packs/neon-cursor",
         total: int = 1024,
         state: str = "DownloadRequested",
     ) -> None:
@@ -328,7 +396,8 @@ class FakeHost:
         self.installed: list[str] = ["neon-cursor", "ocean-pack"]
         self.active: str | None = "neon-cursor"
         self.theme = "dark"
-        self.page_url = "https://shop.cursorshuffle.app/"
+        self.page_url = "https://cursor-shuffle-api.tx207xa.workers.dev/"
+        self.block_reason = ""
         self.opened_pages: list[tuple[str, str, str]] = []
         self.opened_external: list[str] = []
         self.applied: list[str] = []
@@ -336,6 +405,8 @@ class FakeHost:
         self.cancelled: list[str] = []
         self.allow_tab2 = True
         self.allow_external = True
+        #: Role the bridge attributes calls to (shop tab by default).
+        self.tab_role = "shop"
 
     def app_state(self) -> dict[str, Any]:
         return {"theme": self.theme}
@@ -355,6 +426,9 @@ class FakeHost:
     def current_page_url(self) -> str:
         return self.page_url
 
+    def current_tab_role(self) -> str:
+        return self.tab_role
+
     def open_download_page(self, pack_id: str, url: str, title: str = "") -> bool:
         if not self.allow_tab2:
             return False
@@ -366,6 +440,9 @@ class FakeHost:
             return False
         self.opened_external.append(url)
         return True
+
+    def last_block_reason(self) -> str:
+        return self.block_reason
 
     def apply_pack(self, pack_id: str) -> bool:
         self.applied.append(pack_id)

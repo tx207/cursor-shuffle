@@ -218,7 +218,7 @@ class DownloadToImportFlowTests(unittest.TestCase):
             confirm=lambda title, text: True,
             auth=FakeAuthProvider(),
             host=self.host,
-            shop_url="https://shop.cursorshuffle.app",
+            shop_url="https://cursor-shuffle-api.tx207xa.workers.dev",
         )
         self.host.attach_shop_window(self.window)
 

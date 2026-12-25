@@ -137,15 +137,19 @@ class WebEngineKit(Protocol):
     """
 
     def create_shop_profile(self) -> Any:
-        """Named, persistent profile for Tab 1 (disk cache capped)."""
+        """Named, persistent profile for the pinned shop tab (cache capped)."""
 
     def create_external_profile(self) -> Any:
-        """Off-the-record profile for Tab 2 — no shared cookies or cache."""
+        """A fresh off-the-record profile for one external tab."""
 
-    def create_shop_view(self, profile: Any, parent: Any) -> Any:
-        """A web view bound to ``profile`` that carries the bridge."""
+    def create_shop_view(self, profile: Any, parent: Any, hooks: Any = None) -> Any:
+        """A web view bound to ``profile`` that carries the bridge.
 
-    def create_external_view(self, profile: Any, parent: Any) -> Any:
+        ``hooks`` are the page callbacks (``on_open_new_tab``,
+        ``on_navigation_blocked``, ``on_load_failed``) supplied by the window.
+        """
+
+    def create_external_view(self, profile: Any, parent: Any, hooks: Any = None) -> Any:
         """A web view bound to ``profile`` that carries **no** bridge."""
 
 

@@ -106,6 +106,20 @@ class ShopHostAdapter(QObject):
         except Exception:  # pragma: no cover - defensive
             return ""
 
+    def current_tab_role(self) -> str:
+        """Role of the window's active tab (``"shop"`` / ``"download"``).
+
+        The bridge uses this to refuse navigation/opening calls that are not
+        attributed to the pinned shop tab.
+        """
+        if self._shop is None:
+            return "shop"
+        try:
+            role = getattr(self._shop, "current_tab_role", None)
+            return str(role() or "shop") if callable(role) else "shop"
+        except Exception:  # pragma: no cover - defensive
+            return "shop"
+
     # -- actions ----------------------------------------------------------
     def open_download_page(self, pack_id: str, url: str, title: str = "") -> bool:
         if self._shop is None:
@@ -116,12 +130,26 @@ class ShopHostAdapter(QObject):
             return False
 
     def open_external(self, url: str) -> bool:
+        """Open ``url`` in a new in-app Shop tab (never the system browser)."""
         if self._shop is None:
             return False
         try:
             return bool(self._shop.open_external(url))
         except Exception:  # pragma: no cover - defensive
             return False
+
+    def last_block_reason(self) -> str:
+        """Why the most recent in-app open was refused (``""`` when unknown).
+
+        Lets the bridge answer ``max_tabs`` instead of a generic failure when
+        the 4-tab cap was hit.
+        """
+        if self._shop is None:
+            return ""
+        try:
+            return str(getattr(self._shop, "_last_block_reason", "") or "")
+        except Exception:  # pragma: no cover - defensive
+            return ""
 
     def apply_pack(self, pack_id: str) -> bool:
         """Apply an installed pack.  Refuses anything that is not installed."""

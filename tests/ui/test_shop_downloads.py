@@ -27,11 +27,16 @@ from shop_fakes import FakeDownloadRequest  # noqa: E402
 
 from cursor_shuffle.ui.shop import config  # noqa: E402
 from cursor_shuffle.ui.shop.downloads import (  # noqa: E402
+    ERR_BAD_NAME,
     ERR_BAD_SCHEME,
+    ERR_BLOCKED_TYPE,
+    ERR_DECLINED,
     ERR_MAGIC,
+    ERR_NO_GESTURE,
     ERR_TOO_LARGE,
     ERR_TOO_MANY,
     ERR_UNSUPPORTED,
+    ERR_WRONG_SOURCE,
     STATE_CANCELLED,
     STATE_CHECKING,
     STATE_DONE,
@@ -51,11 +56,19 @@ def setUpModule() -> None:
     APP = QApplication.instance() or QApplication([])
 
 
+def _accepting_manager(staging: Path, **kwargs) -> DownloadManager:
+    """A manager wired the way the window wires it: confirmation + gestures."""
+    kwargs.setdefault("confirmer", lambda **_kw: True)
+    manager = DownloadManager(staging_dir=staging, **kwargs)
+    manager.note_user_gesture()
+    return manager
+
+
 class DownloadCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="shop-dl-test-"))
         self.staging = self.tmp / "staging"
-        self.manager = DownloadManager(staging_dir=self.staging)
+        self.manager = _accepting_manager(self.staging)
         self.events: list[dict] = []
         self.manager.downloadChanged.connect(self.events.append)
 
@@ -79,7 +92,7 @@ class FilenameSanitisationTests(DownloadCase):
         for raw in ("../../evil.cur", "..\\..\\evil.cur", "/etc/passwd.cur",
                     "C:\\Windows\\evil.cur", "sub/dir/pack.zip"):
             with self.subTest(raw=raw):
-                manager = DownloadManager(staging_dir=self.staging)
+                manager = _accepting_manager(self.staging)
                 request = FakeDownloadRequest(filename=raw)
                 record = manager.register(request, pack_id="neon-cursor")
                 self.assertIsNotNone(record)
@@ -118,10 +131,13 @@ class FilenameSanitisationTests(DownloadCase):
         self.assertTrue(second.target.name.startswith("pack-1"))
 
     def test_unusable_name_is_refused(self) -> None:
+        # Layer 4 whitelist: a name that sanitises to nothing usable (or has
+        # no whitelisted suffix) never starts a download.
         request = FakeDownloadRequest(filename="...")
         record = self.manager.register(request, pack_id="neon-cursor")
-        self.assertIsNotNone(record)  # falls back to a safe default name
-        self.assertTrue(record.filename)
+        self.assertIsNone(record)
+        self.assertTrue(request.cancelled)
+        self.assertEqual(self.events[-1]["error"], ERR_BAD_NAME)
 
 
 class SchemeAndLimitTests(DownloadCase):
@@ -141,13 +157,13 @@ class SchemeAndLimitTests(DownloadCase):
                 self.assertTrue(request.cancelled)
 
     def test_blob_is_allowed_only_from_an_https_page(self) -> None:
-        good = FakeDownloadRequest(url="blob:https://downloads.example/1234",
-                                   page_url="https://downloads.example/pack")
+        good = FakeDownloadRequest(url="blob:https://cursor-shuffle-api.tx207xa.workers.dev/1234",
+                                   page_url="https://cursor-shuffle-api.tx207xa.workers.dev/pack")
         self.assertIsNotNone(self.manager.register(good, pack_id="neon-cursor"))
 
-        manager = DownloadManager(staging_dir=self.tmp / "staging2")
-        bad = FakeDownloadRequest(url="blob:https://downloads.example/1234",
-                                  page_url="http://downloads.example/pack")
+        manager = _accepting_manager(self.tmp / "staging2")
+        bad = FakeDownloadRequest(url="blob:https://cursor-shuffle-api.tx207xa.workers.dev/1234",
+                                  page_url="http://cursor-shuffle-api.tx207xa.workers.dev/pack")
         self.assertIsNone(manager.register(bad, pack_id="neon-cursor"))
         manager.shutdown()
         manager.deleteLater()
@@ -322,13 +338,23 @@ class ErrorStateTests(DownloadCase):
         self.assertTrue(record.target.exists(), "a .7z may be kept for the user, never imported")
         self.assertTrue(unsupported)
 
-    def test_a_file_named_exe_is_hostile_and_deleted(self) -> None:
+    def test_a_file_named_exe_is_refused_before_it_starts(self) -> None:
+        """Drive-by guard: a program file name never even enters staging."""
         request = FakeDownloadRequest(filename="setup.exe")
-        record = self.manager.register(request, pack_id="neon-cursor")
         self.events.clear()
-        request.complete(EXE_BYTES)
-        self.assertEqual(self.events[-1]["error"], ERR_MAGIC)
-        self.assertFalse(record.target.exists(), "a program must never be kept")
+        record = self.manager.register(request, pack_id="neon-cursor")
+        self.assertIsNone(record, "an executable download must be refused at request time")
+        self.assertTrue(request.cancelled)
+        self.assertEqual(self.events[-1]["error"], ERR_BLOCKED_TYPE)
+        self.assertEqual(self.manager.active_count(), 0)
+        self.assertFalse((self.tmp / "setup.exe").exists())
+
+    def test_script_files_are_refused_before_they_start(self) -> None:
+        for filename in ("tool.py", "run.sh", "install.ps1", "pack.scr", "x.lnk", "app.msi", "a.AppImage"):
+            with self.subTest(filename=filename):
+                request = FakeDownloadRequest(filename=filename)
+                self.assertIsNone(self.manager.register(request, pack_id="neon-cursor"))
+                self.assertTrue(request.cancelled)
 
     def test_interrupted_download_is_reported_as_failed(self) -> None:
         request = FakeDownloadRequest(filename="pack.zip")
@@ -347,7 +373,7 @@ class ErrorStateTests(DownloadCase):
         self.assertEqual(self.events[-1]["state"], STATE_FAILED)
 
     def test_size_limit_exceeded_mid_download_cancels(self) -> None:
-        manager = DownloadManager(staging_dir=self.staging, max_bytes=1000)
+        manager = _accepting_manager(self.staging, max_bytes=1000)
         try:
             events: list[dict] = []
             manager.downloadChanged.connect(events.append)
@@ -391,6 +417,137 @@ class SnapshotTests(DownloadCase):
     def test_invalid_pack_id_is_dropped_not_stored(self) -> None:
         record = self.manager.register(FakeDownloadRequest(filename="pack.zip"), pack_id="../evil")
         self.assertEqual(record.pack_id, "")
+
+
+class Layer4GateTests(DownloadCase):
+    """Whitelist suffixes, tab-scope source binding, gesture gate, confirm dialog."""
+
+    WORKER = "cursor-shuffle-api.tx207xa.workers.dev"
+
+    def test_whitelisted_suffixes_may_start(self) -> None:
+        for name in ("pack.zip", "pack.rar", "pack.7z", "pack.tar.gz", "pack.tgz",
+                     "arrow.cur", "spin.ani", "pack.cspack", "theme.theme", "pack.inf", "shot.png"):
+            with self.subTest(name=name):
+                manager = _accepting_manager(self.tmp / ("s-" + name.replace(".", "_")))
+                try:
+                    self.assertIsNotNone(
+                        manager.register(FakeDownloadRequest(filename=name), pack_id="neon-cursor")
+                    )
+                finally:
+                    manager.shutdown()
+                    manager.deleteLater()
+
+    def test_double_extension_attacks_are_refused(self) -> None:
+        for name in ("pack.zip.exe", "cursor.cur.bat", "pack.html.zip", "pack.zip.scr",
+                     "x.tar.gz.msi", "evil.svg", "page.html", "noext", "pack.exe.zip.py"):
+            with self.subTest(name=name):
+                request = FakeDownloadRequest(filename=name)
+                self.assertIsNone(self.manager.register(request, pack_id="neon-cursor"), name)
+                self.assertTrue(request.cancelled)
+                self.assertEqual(self.events[-1]["error"], ERR_BLOCKED_TYPE)
+
+    def test_wrong_source_host_is_refused(self) -> None:
+        # Tab scoped to assets.<shop>; a file coming from files.<shop> is
+        # outside its scope even though both hosts are shop subdomains.
+        request = FakeDownloadRequest(
+            url=f"https://files.{self.WORKER}/pack.zip",
+            page_url=f"https://assets.{self.WORKER}/packs/x",
+        )
+        record = self.manager.register(
+            request, pack_id="neon-cursor", page_url=f"https://assets.{self.WORKER}/packs/x",
+            initial_host=f"assets.{self.WORKER}",
+        )
+        self.assertIsNone(record)
+        self.assertTrue(request.cancelled)
+        self.assertEqual(self.events[-1]["error"], ERR_WRONG_SOURCE)
+        self.assertEqual(self.events[-1]["sourceHost"], f"files.{self.WORKER}")
+
+    def test_initial_host_and_shop_origin_sources_pass(self) -> None:
+        on_initial = FakeDownloadRequest(
+            url=f"https://assets.{self.WORKER}/files/pack.zip",
+            page_url=f"https://assets.{self.WORKER}/packs/x",
+        )
+        self.assertIsNotNone(self.manager.register(
+            on_initial, pack_id="neon-cursor",
+            page_url=f"https://assets.{self.WORKER}/packs/x",
+            initial_host=f"assets.{self.WORKER}",
+        ))
+        on_shop = FakeDownloadRequest(filename="other.zip")
+        self.assertIsNotNone(self.manager.register(
+            on_shop, pack_id="ocean-pack", initial_host=f"assets.{self.WORKER}",
+        ))
+
+    def test_no_recent_gesture_is_refused(self) -> None:
+        manager = DownloadManager(
+            staging_dir=self.tmp / "nogesture", confirmer=lambda **_kw: True
+        )
+        try:
+            events: list[dict] = []
+            manager.downloadChanged.connect(events.append)
+            request = FakeDownloadRequest(filename="pack.zip")
+            self.assertIsNone(manager.register(request, pack_id="neon-cursor"))
+            self.assertTrue(request.cancelled)
+            self.assertEqual(events[-1]["error"], ERR_NO_GESTURE)
+            # A fresh gesture (the user actually clicked) lets it through.
+            manager.note_user_gesture()
+            self.assertIsNotNone(
+                manager.register(FakeDownloadRequest(filename="pack.zip"), pack_id="neon-cursor")
+            )
+        finally:
+            manager.shutdown()
+            manager.deleteLater()
+
+    def test_stale_gesture_expires(self) -> None:
+        clock = [1000.0]
+        manager = DownloadManager(
+            staging_dir=self.tmp / "stale", confirmer=lambda **_kw: True,
+            clock=lambda: clock[0],
+        )
+        try:
+            manager.note_user_gesture()  # at t=1000
+            clock[0] = 1000.0 + config.DOWNLOAD_GESTURE_GRACE_SECONDS + 1
+            request = FakeDownloadRequest(filename="pack.zip")
+            self.assertIsNone(manager.register(request, pack_id="neon-cursor"))
+            self.assertTrue(request.cancelled)
+        finally:
+            manager.shutdown()
+            manager.deleteLater()
+
+    def test_declined_confirmation_cancels_before_accept(self) -> None:
+        seen: list[dict] = []
+        manager = DownloadManager(
+            staging_dir=self.tmp / "declined",
+            confirmer=lambda **kw: seen.append(kw) or False,
+        )
+        manager.note_user_gesture()
+        try:
+            events: list[dict] = []
+            manager.downloadChanged.connect(events.append)
+            request = FakeDownloadRequest(filename="../../pack.zip", total=2048)
+            self.assertIsNone(manager.register(request, pack_id="neon-cursor"))
+            self.assertFalse(request.accepted, "declined downloads must never be accepted")
+            self.assertTrue(request.cancelled)
+            self.assertEqual(events[-1]["error"], ERR_DECLINED)
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(seen[0]["filename"], "pack.zip", "the dialog shows the sanitised name")
+            self.assertEqual(seen[0]["suffix"], ".zip")
+            self.assertEqual(seen[0]["total_bytes"], 2048)
+            self.assertEqual(seen[0]["source_host"], self.WORKER)
+        finally:
+            manager.shutdown()
+            manager.deleteLater()
+
+    def test_missing_confirmer_fails_closed(self) -> None:
+        manager = DownloadManager(staging_dir=self.tmp / "noconfirmer")
+        manager.note_user_gesture()
+        try:
+            request = FakeDownloadRequest(filename="pack.zip")
+            self.assertIsNone(manager.register(request, pack_id="neon-cursor"))
+            self.assertFalse(request.accepted)
+            self.assertTrue(request.cancelled)
+        finally:
+            manager.shutdown()
+            manager.deleteLater()
 
 
 if __name__ == "__main__":  # pragma: no cover

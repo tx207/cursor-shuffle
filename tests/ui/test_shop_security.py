@@ -34,19 +34,22 @@ from cursor_shuffle.ui.shop import config, security  # noqa: E402
 from cursor_shuffle.ui.shop.pages import (  # noqa: E402
     ACTION_ALLOW,
     ACTION_BLOCK,
-    ACTION_NAVIGATE_IN_PLACE,
-    ACTION_OPEN_EXTERNAL,
-    ACTION_OPEN_IN_TAB2,
+    ACTION_FOCUS_SHOP,
+    ACTION_LOAD_IN_TAB,
+    ACTION_OPEN_NEW_TAB,
     BRIDGE_BOOTSTRAP_JS,
     NavigationPolicy,
+    REASON_DOMAIN,
+    REASON_NO_GESTURE,
     REASON_SCHEME,
 )
 from cursor_shuffle.ui.shop.profiles import SHOP_PROFILE_NAME  # noqa: E402
 from cursor_shuffle.ui.shop.window import ShopWindow  # noqa: E402
 
-SHOP_URL = "https://shop.cursorshuffle.app"
-ORIGIN = "https://shop.cursorshuffle.app"
-PACK_URL = "https://downloads.example.com/pack"
+SHOP_URL = "https://cursor-shuffle-api.tx207xa.workers.dev"
+ORIGIN = "https://cursor-shuffle-api.tx207xa.workers.dev"
+SHOP_HOST = "cursor-shuffle-api.tx207xa.workers.dev"
+PACK_URL = f"https://{SHOP_HOST}/pack"
 APP: QApplication | None = None
 
 
@@ -63,7 +66,7 @@ class SchemeBlockingTests(unittest.TestCase):
 
     BLOCKED = (
         "http://example.com/x",
-        "http://shop.cursorshuffle.app/x",
+        "http://cursor-shuffle-api.tx207xa.workers.dev/x",
         "file:///etc/passwd",
         "file:///C:/Windows/System32/config/sam",
         "javascript:alert(1)",
@@ -99,7 +102,7 @@ class SchemeBlockingTests(unittest.TestCase):
                 self.assertEqual(self.policy.decide_external(url).action, ACTION_BLOCK)
 
     def test_control_characters_cannot_smuggle_a_scheme(self) -> None:
-        for url in ("java\nscript:alert(1)", "https://shop.cursorshuffle.app/\x00evil"):
+        for url in ("java\nscript:alert(1)", "https://cursor-shuffle-api.tx207xa.workers.dev/\x00evil"):
             with self.subTest(url=url):
                 self.assertFalse(self.policy.decide_external(url).allowed)
 
@@ -115,19 +118,25 @@ class Tab1OriginTests(unittest.TestCase):
             with self.subTest(url=url):
                 self.assertTrue(self.policy.decide_shop(url).allowed)
 
-    def test_other_https_origin_goes_to_the_system_browser_not_tab1(self) -> None:
+    def test_allowlisted_other_origin_opens_a_new_tab_not_tab1(self) -> None:
+        decision = self.policy.decide_shop(f"https://cdn.{SHOP_HOST}/packs/neon-cursor")
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.action, ACTION_OPEN_NEW_TAB)
+
+    def test_off_allowlist_https_is_blocked_never_sent_outside(self) -> None:
         decision = self.policy.decide_shop("https://x.com/BLZ_pixel")
         self.assertFalse(decision.allowed)
-        self.assertEqual(decision.action, ACTION_OPEN_EXTERNAL)
+        self.assertEqual(decision.action, ACTION_BLOCK)
+        self.assertEqual(decision.reason, REASON_DOMAIN)
 
     def test_lookalike_hosts_are_rejected(self) -> None:
         for url in (
-            "https://shop.cursorshuffle.app.evil.example/",
-            "https://evil.example/?x=https://shop.cursorshuffle.app",
-            "https://shop.cursorshuffle.app@evil.example/",
-            "https://evil.example#shop.cursorshuffle.app",
-            "https://shop.cursorshuffle.app:8443/",
-            "https://SHOP.cursorshuffle.app.evil.example",
+            "https://cursor-shuffle-api.tx207xa.workers.dev.evil.example/",
+            "https://evil.example/?x=https://cursor-shuffle-api.tx207xa.workers.dev",
+            "https://cursor-shuffle-api.tx207xa.workers.dev@evil.example/",
+            "https://evil.example#cursor-shuffle-api.tx207xa.workers.dev",
+            "https://cursor-shuffle-api.tx207xa.workers.dev:8443/",
+            "https://CURSOR-SHUFFLE-API.TX207XA.WORKERS.DEV.evil.example",
         ):
             with self.subTest(url=url):
                 decision = self.policy.decide_shop(url)
@@ -135,7 +144,11 @@ class Tab1OriginTests(unittest.TestCase):
                                  f"look-alike origin must not be allowed: {url}")
 
     def test_subdomain_is_a_different_origin(self) -> None:
-        self.assertFalse(self.policy.decide_shop("https://cdn.cursorshuffle.app/x").allowed)
+        # A subdomain of the shop host is allowlisted, but it is NOT the shop
+        # origin: it may not navigate the pinned tab in place.
+        decision = self.policy.decide_shop(f"https://cdn.{SHOP_HOST}/x")
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.action, ACTION_OPEN_NEW_TAB)
 
     def test_about_blank_is_allowed_for_internal_reset(self) -> None:
         self.assertTrue(self.policy.decide_shop(security.INTERNAL_BLANK_URL).allowed)
@@ -146,15 +159,54 @@ class Tab1OriginTests(unittest.TestCase):
 
 
 class Tab2PolicyTests(unittest.TestCase):
-    """Tab 2 accepts any https URL and nothing else."""
+    """Download tabs are context-scoped to their initial host (Layer 1)."""
 
     def setUp(self) -> None:
         self.policy = NavigationPolicy(shop_origin=ORIGIN)
 
-    def test_any_https_url_is_allowed(self) -> None:
-        for url in ("https://example.com/", "https://downloads.example.com/a/b.zip", "https://cdn.example:8443/x"):
+    def test_in_scope_hosts_may_navigate(self) -> None:
+        # A download tab scoped to the shop host itself stays on that host.
+        for url in (
+            f"https://{SHOP_HOST}/",
+            f"https://{SHOP_HOST}/packs/neon-cursor.zip",
+            f"https://{SHOP_HOST}:443/x",
+        ):
             with self.subTest(url=url):
-                self.assertTrue(self.policy.decide_external(url).allowed)
+                self.assertTrue(self.policy.decide_external(url, initial_host=SHOP_HOST).allowed)
+        # A tab scoped to the CDN subdomain stays on that subdomain.
+        self.assertTrue(
+            self.policy.decide_external(
+                f"https://cdn.{SHOP_HOST}/a/b.zip", initial_host=f"cdn.{SHOP_HOST}"
+            ).allowed
+        )
+
+    def test_shop_origin_link_from_elsewhere_focuses_the_shop_tab(self) -> None:
+        # Scoped to a subdomain, a shop-origin link does not load here: it
+        # routes back to the pinned tab (FOCUS_SHOP), it is not "allowed".
+        decision = self.policy.decide_external(
+            f"https://{SHOP_HOST}/packs/x", initial_host=f"cdn.{SHOP_HOST}"
+        )
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.action, ACTION_FOCUS_SHOP)
+        # ...except when it names an actual downloadable file.
+        decision = self.policy.decide_external(
+            f"https://{SHOP_HOST}/files/pack.zip", initial_host=f"cdn.{SHOP_HOST}"
+        )
+        self.assertTrue(decision.allowed)
+
+    def test_other_https_hosts_are_blocked(self) -> None:
+        for url in (
+            "https://example.com/",
+            "https://downloads.example.com/a/b.zip",
+            f"https://{SHOP_HOST}:8443/x",
+            f"https://{SHOP_HOST}.evil.example/",
+            "https://192.168.1.1/pack.zip",
+            "https://bit.ly/abc",
+        ):
+            with self.subTest(url=url):
+                decision = self.policy.decide_external(url)
+                self.assertFalse(decision.allowed)
+                self.assertEqual(decision.action, ACTION_BLOCK)
 
     def test_about_blank_is_allowed_so_the_tab_can_be_reset(self) -> None:
         self.assertTrue(self.policy.decide_external(security.INTERNAL_BLANK_URL).allowed)
@@ -178,35 +230,66 @@ class Tab2PolicyTests(unittest.TestCase):
 
 
 class NewWindowPolicyTests(unittest.TestCase):
-    """``newWindowRequested`` must never produce a third tab or a popup."""
+    """New-window requests: gesture-gated, in-app tabs only, never a popup."""
 
     def setUp(self) -> None:
         self.policy = NavigationPolicy(shop_origin=ORIGIN)
 
-    def test_tab1_opens_https_in_the_system_browser(self) -> None:
-        decision = self.policy.decide_shop_new_window("https://x.com/BLZ_pixel")
+    def test_user_clicked_link_opens_a_new_in_app_tab(self) -> None:
+        decision = self.policy.decide_shop_new_window(f"https://{SHOP_HOST}/packs/neon-cursor", user_initiated=True)
         self.assertFalse(decision.allowed)
-        self.assertEqual(decision.action, ACTION_OPEN_EXTERNAL)
+        self.assertEqual(decision.action, ACTION_OPEN_NEW_TAB)
 
-    def test_tab1_routes_a_download_link_to_tab_two(self) -> None:
-        decision = self.policy.decide_shop_new_window("https://downloads.example.com/pack.zip")
+    def test_popup_without_a_gesture_is_blocked(self) -> None:
+        for decide in (self.policy.decide_shop_new_window, self.policy.decide_external_new_window):
+            with self.subTest(decide=decide.__name__):
+                decision = decide(f"https://{SHOP_HOST}/popunder")
+                self.assertFalse(decision.allowed)
+                self.assertEqual(decision.action, ACTION_BLOCK)
+                self.assertEqual(decision.reason, REASON_NO_GESTURE)
+
+    def test_download_link_from_a_click_opens_a_new_tab(self) -> None:
+        decision = self.policy.decide_shop_new_window(f"https://{SHOP_HOST}/pack.zip", user_initiated=True)
         self.assertFalse(decision.allowed)
-        self.assertEqual(decision.action, ACTION_OPEN_IN_TAB2)
+        self.assertEqual(decision.action, ACTION_OPEN_NEW_TAB)
 
-    def test_tab1_never_allows_a_popup(self) -> None:
+    def test_tab1_never_allows_a_popup_to_a_bad_url(self) -> None:
         for url in ("https://example.com/", "http://example.com/", "javascript:alert(1)"):
             with self.subTest(url=url):
-                self.assertFalse(self.policy.decide_shop_new_window(url).allowed)
+                self.assertFalse(self.policy.decide_shop_new_window(url, user_initiated=True).allowed)
 
-    def test_tab2_navigates_in_place(self) -> None:
-        decision = self.policy.decide_external_new_window("https://other.example.com/page")
+    def test_tab2_user_link_loads_in_place_never_a_new_tab(self) -> None:
+        # Asymmetric roles: a download tab NEVER spawns a tab, even for a
+        # genuine user click — an in-scope target loads on the same tab.
+        decision = self.policy.decide_external_new_window(
+            f"https://cdn.{SHOP_HOST}/page", user_initiated=True, initial_host=f"cdn.{SHOP_HOST}"
+        )
         self.assertFalse(decision.allowed)
-        self.assertEqual(decision.action, ACTION_NAVIGATE_IN_PLACE)
+        self.assertEqual(decision.action, ACTION_LOAD_IN_TAB)
+        self.assertNotEqual(decision.action, ACTION_OPEN_NEW_TAB)
+
+    def test_tab2_shop_origin_new_window_focuses_the_shop_tab(self) -> None:
+        decision = self.policy.decide_external_new_window(
+            f"https://{SHOP_HOST}/packs/x", user_initiated=True, initial_host=f"cdn.{SHOP_HOST}"
+        )
+        self.assertEqual(decision.action, ACTION_FOCUS_SHOP)
+        # Scoped to the shop host itself, the same link loads in place.
+        decision = self.policy.decide_external_new_window(
+            f"https://{SHOP_HOST}/packs/x", user_initiated=True, initial_host=SHOP_HOST
+        )
+        self.assertEqual(decision.action, ACTION_LOAD_IN_TAB)
+
+    def test_tab2_third_party_new_window_is_blocked(self) -> None:
+        decision = self.policy.decide_external_new_window(
+            "https://evil.example/page", user_initiated=True, initial_host=f"cdn.{SHOP_HOST}"
+        )
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.action, ACTION_BLOCK)
 
     def test_tab2_blocks_a_new_window_to_a_dangerous_scheme(self) -> None:
         for url in ("http://example.com", "file:///etc/passwd", "javascript:alert(1)"):
             with self.subTest(url=url):
-                self.assertFalse(self.policy.decide_external_new_window(url).allowed)
+                self.assertFalse(self.policy.decide_external_new_window(url, user_initiated=True).allowed)
 
 
 class ProfileIsolationTests(unittest.TestCase):
@@ -238,7 +321,7 @@ class ProfileIsolationTests(unittest.TestCase):
     def test_a_fresh_off_the_record_profile_per_tab_two(self) -> None:
         first = self.window._external_profile
         self.window.close_external_tab()
-        self.window.open_download_page("ocean-pack", "https://example.com/ocean")
+        self.window.open_download_page("ocean-pack", f"https://{SHOP_HOST}/ocean")
         self.assertIsNot(self.window._external_profile, first,
                          "each Tab 2 must start with a clean profile")
 
@@ -291,6 +374,16 @@ class BridgeIsolationTests(unittest.TestCase):
         self.assertEqual(self.window._external_view.page().scripts, [],
                          "no bridge script may be injected into Tab 2")
 
+    def test_download_filter_script_is_on_the_download_profile_only(self) -> None:
+        from cursor_shuffle.ui.shop.profiles import DOWNLOAD_FILTER_SCRIPT_NAME
+
+        self.assertIn(DOWNLOAD_FILTER_SCRIPT_NAME,
+                      self.window._external_profile.script_names(),
+                      "download tabs carry the cosmetic DOM filter")
+        self.assertNotIn(DOWNLOAD_FILTER_SCRIPT_NAME,
+                         self.window._shop_profile.script_names(),
+                         "the pinned shop tab must never carry the download filter")
+
     def test_shop_window_never_registers_a_channel_for_tab2(self) -> None:
         source = Path("cursor_shuffle/ui/shop/window.py").read_text(encoding="utf-8")
         # The only install_bridge_channel call site is inside _build_tabs (Tab 1).
@@ -319,6 +412,21 @@ class PermissionAndTlsPolicyTests(unittest.TestCase):
         self.assertIn('("LocalContentCanAccessRemoteUrls", allow_remote_content_in_local)', source)
         self.assertIn('("LocalContentCanAccessFileUrls", False)', source)
         self.assertIn('("JavascriptCanOpenWindows", False)', source)
+
+    def test_download_filter_script_is_application_world_only(self) -> None:
+        # Layer 3 cosmetic: ApplicationWorld, download profiles only, and it
+        # never carries the bridge bootstrap (MainWorld, shop tab only).
+        source = Path("cursor_shuffle/ui/shop/profiles.py").read_text(encoding="utf-8")
+        self.assertIn("ScriptWorldId.ApplicationWorld", source)
+        self.assertIn("MutationObserver", source)
+        self.assertIn("install_download_filter(modules, profile)", source)
+        self.assertEqual(source.count("install_download_filter(modules, profile)"), 1,
+                         "the filter is installed by create_external_profile only")
+
+    def test_interim_pages_are_deleted_immediately(self) -> None:
+        source = Path("cursor_shuffle/ui/shop/pages.py").read_text(encoding="utf-8")
+        self.assertIn("deleteLater", source)
+        self.assertIn("_is_interim", source)
 
 
 class CookieIsolationTests(unittest.TestCase):
