@@ -131,6 +131,12 @@ The interface is a package so screens stay independently readable:
   widens while collapsed).
 - `components/dialogs.py` — modal/non-modal dialogs (BLZ guide, missing
   import).
+- `shop/` — the Shop tab (Steam build only). One responsibility per module:
+  `config` (URL + every limit), `security` (Qt-free validation), `importer`,
+  `downloads`, `bridge` (the JS↔Python contract), `pages` (navigation policy),
+  `profiles` (the two isolated `QWebEngineProfile`s), `webengine` (guarded
+  QtWebEngine import), `steam_auth`, `host` (glue to `MainWindow`), `window`
+  (`QTabBar` + `QStackedWidget`). See `docs/shop.md` before changing any of it.
 - `views/` — one module per screen (`header`, `sidebar`, `toast`, `library`,
   `auto`, `customization`, `settings`, `about`, `statusbar`); each exposes a `build(window, …)` helper and keeps
   the window-attribute names the tests expect.
@@ -246,6 +252,24 @@ When changing the application name, version, desktop integration, or runtime res
 5. Run relevant checks and the full test suite when practical.
 6. Review the final diff for accidental files, platform regressions, and localization gaps.
 7. Report changed files, checks performed, and remaining limitations.
+
+## Shop Tab (Steam Build)
+
+The Shop tab ships in the Steam build only; the public GitHub build excludes
+`cursor_shuffle.ui.shop` and Steamworks (see `packaging/`). Rules that must not
+be broken — `tests/ui/test_shop_*.py` enforce them:
+
+- QtWebEngine is optional. Never import `QtWebEngineWidgets` outside
+  `ui/shop/webengine.py`; the app must start without it.
+- At most two tabs, ever. Tab 2 is reused, not duplicated.
+- `ShopBridge` is registered on Tab 1 only — Tab 2 must have no `QWebChannel`.
+- Tab 2 uses an off-the-record profile; view and page are destroyed **before**
+  the profile.
+- Every JavaScript parameter is validated; a bad one returns `{ok: false}` and
+  never raises.
+- A downloaded file is untrusted data and is **never executed**.
+
+Full design and rationale: `docs/shop.md`.
 
 ## Safety and Data Handling
 

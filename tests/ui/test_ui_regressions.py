@@ -600,23 +600,44 @@ class UiRegressionTests(unittest.TestCase):
         finally:
             self._close_appearance_window(window)
 
-    def test_editor_placeholder_matches_shop_and_retranslates(self) -> None:
+    def test_editor_placeholder_and_shop_page_titles_retranslate(self) -> None:
+        """The Editor is still a "Coming soon" placeholder; the Shop is a real page.
+
+        Until the Shop tab was implemented both pages were identical
+        placeholders.  The Editor still is, and must keep behaving exactly as
+        before; the Shop now renders the real (or fallback) shop screen, whose
+        title stays in English in both app languages — the Shop UI is
+        English-only by scope.
+        """
         from cursor_shuffle.ui.views.sidebar import PAGE_EDITOR, PAGE_SHOP
 
         window = self._make_appearance_window()
         try:
             window.show()
             self.app.processEvents()
-            pages = (window.views.shop, window.views.editor)
-            titles = [page.findChild(QLabel, "stateTitle") for page in pages]
-            for page, title in zip(pages, titles):
-                self.assertIsNotNone(title)
-                self.assertEqual(page.layout().count(), 1)
-                self.assertEqual(page.layout().alignment(), Qt.AlignmentFlag.AlignCenter)
-                self.assertEqual(page.layout().itemAt(0).alignment(), Qt.AlignmentFlag.AlignCenter)
-                self.assertEqual(title.text(), "Coming soon")
-            self.assertEqual(titles[0].font(), titles[1].font())
-            self.assertEqual(titles[0].palette(), titles[1].palette())
+
+            # --- Editor: unchanged "Coming soon" placeholder ----------------
+            editor_page = window.views.editor
+            editor_title = editor_page.findChild(QLabel, "stateTitle")
+            self.assertIsNotNone(editor_title)
+            self.assertEqual(editor_page.layout().count(), 1)
+            self.assertEqual(editor_page.layout().alignment(), Qt.AlignmentFlag.AlignCenter)
+            self.assertEqual(editor_page.layout().itemAt(0).alignment(), Qt.AlignmentFlag.AlignCenter)
+            self.assertEqual(editor_title.text(), "Coming soon")
+
+            # --- Shop: a real page, not a placeholder ----------------------
+            shop_page = window.views.shop
+            shop_title = shop_page.findChild(QLabel, "stateTitle")
+            self.assertIsNotNone(shop_title)
+            self.assertEqual(shop_page.objectName(), "shopPage")
+            self.assertNotEqual(shop_title.text(), "Coming soon",
+                                "the Shop tab is implemented and is no longer a placeholder")
+            self.assertTrue(shop_title.text())
+            # Both screens still share the app's heading typography.
+            shop_title.ensurePolished()
+            editor_title.ensurePolished()
+            self.assertEqual(editor_title.font(), shop_title.font())
+            self.assertEqual(editor_title.palette(), shop_title.palette())
             self.assertNotEqual(window.view_tab_buttons[PAGE_SHOP].icon().cacheKey(),
                                 window.view_tab_buttons[PAGE_EDITOR].icon().cacheKey())
 
@@ -624,8 +645,8 @@ class UiRegressionTests(unittest.TestCase):
                 window.view_tab_buttons[PAGE_EDITOR].click()
                 self.assertIs(window.pages.currentWidget(), window.views.editor)
                 self.assertEqual(window.views.header.title_lbl.text(), "Editor")
-                self.assertLessEqual(abs(titles[1].geometry().center().x() - pages[1].rect().center().x()), 1)
-                self.assertLessEqual(abs(titles[1].geometry().center().y() - pages[1].rect().center().y()), 1)
+                self.assertLessEqual(abs(editor_title.geometry().center().x() - editor_page.rect().center().x()), 1)
+                self.assertLessEqual(abs(editor_title.geometry().center().y() - editor_page.rect().center().y()), 1)
                 sync.assert_not_called()
 
             window.i18n.set_language("vi")
@@ -635,7 +656,10 @@ class UiRegressionTests(unittest.TestCase):
             self.assertEqual(window.view_tab_buttons[PAGE_EDITOR].accessibleName(), "Editor")
             self.assertEqual(window.views.header.title_lbl.text(), "Editor")
             self.assertEqual(window.view_tab_buttons[PAGE_SHOP].text(), "Cửa hàng")
-            self.assertEqual([title.text() for title in titles], ["Sắp ra mắt", "Sắp ra mắt"])
+            # The Editor placeholder is localized …
+            self.assertEqual(editor_title.text(), "Sắp ra mắt")
+            # … but the Shop page stays English, which is the agreed scope.
+            self.assertEqual(shop_title.text(), "Cursor Shuffle Shop")
         finally:
             self._close_appearance_window(window)
 
@@ -829,7 +853,10 @@ class UiRegressionTests(unittest.TestCase):
                     editor_title = window.views.editor.findChild(QLabel, "stateTitle")
                     shop_title.ensurePolished()
                     editor_title.ensurePolished()
-                    self.assertEqual(editor_title.text(), shop_title.text())
+                    # The Editor is still the placeholder; the Shop is real now,
+                    # so the two titles differ but share the same typography.
+                    self.assertEqual(editor_title.text(), "Coming soon")
+                    self.assertNotEqual(editor_title.text(), shop_title.text())
                     self.assertEqual(editor_title.font(), shop_title.font())
                     self.assertEqual(editor_title.palette(), shop_title.palette())
                     window.view_tab_buttons[PAGE_LIBRARY].click()

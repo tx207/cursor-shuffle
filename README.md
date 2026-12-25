@@ -427,12 +427,22 @@ cursor_engines/              importable engines (used by the app itself)
     ├── workers.py          background tasks + decode pools
     ├── theme/              tokens, stylesheet, icons, elevation
     ├── components/         widgets, library_list, preview, dialogs
+    ├── shop/               Shop tab — Steam build only (see docs/shop.md)
     └── views/              header, sidebar, toast, library, auto, settings, about, statusbar
 tests/                      unit/ · integration/ · ui/
 packaging/                  linux/ · windows/ · flatpak/
+docs/                       shop.md — Shop tab design, bridge contract, security
 ```
 
 </details>
+
+**Shop tab (Steam build only).** The paid Steam build adds an in-app Shop page:
+two Chrome-style `QWebEngineView` tabs in a `QStackedWidget` — the shop itself,
+plus one reusable, isolated tab for external download pages. The public GitHub
+build ships neither the shop code nor Steamworks; its Shop entry shows the
+author's `@BLZ_pixel` credits and a link to the Steam page instead. Design,
+`ShopBridge` contract, security boundary, limits and packaging notes:
+[docs/shop.md](docs/shop.md).
 
 ---
 

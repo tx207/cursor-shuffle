@@ -15,6 +15,8 @@ a = Analysis(
     binaries=[],
     datas=[(str(ROOT / 'data'), 'data')],
     hiddenimports=[
+        # NOTE: cursor_shuffle.ui.shop is deliberately absent — the Shop tab
+        # and Steamworks are excluded from the public GitHub build.
         'cursor_engines.wincursor',
         'PIL.PngImagePlugin',
         'PySide6.QtCore',
@@ -30,6 +32,25 @@ a = Analysis(
     hooksconfig={},
     runtime_hooks=[],
     excludes=[
+        # --- Shop / Steamworks: excluded from the public GitHub build ---
+        # The Shop tab ships in the Steam build only.  Excluding the whole
+        # package keeps both the shop code and any Steamworks integration out
+        # of the public artefact; MainWindow degrades to the author's credits
+        # plus the Steam link when the package cannot be imported.
+        'cursor_shuffle.ui.shop',
+        'cursor_shuffle.ui.shop.config',
+        'cursor_shuffle.ui.shop.security',
+        'cursor_shuffle.ui.shop.importer',
+        'cursor_shuffle.ui.shop.steam_auth',
+        'cursor_shuffle.ui.shop.downloads',
+        'cursor_shuffle.ui.shop.bridge',
+        'cursor_shuffle.ui.shop.pages',
+        'cursor_shuffle.ui.shop.profiles',
+        'cursor_shuffle.ui.shop.webengine',
+        'cursor_shuffle.ui.shop.window',
+        'cursor_shuffle.ui.shop.host',
+        'steamworks',
+        'steamworks.py',
         # Heavy Qt add-ons the app never imports:
         'PySide6.QtWebEngine',
         'PySide6.QtWebEngineCore',

@@ -174,6 +174,7 @@ from .views.sidebar import (
     PAGE_CUSTOMIZATION,
     PAGE_EDITOR,
     PAGE_LIBRARY,
+    PAGE_SHOP,
     PAGE_SETTINGS,
     SidebarView,
 )
@@ -1354,7 +1355,7 @@ class MainWindow(QMainWindow):
             self.pages.addWidget(page)
             return page
 
-        self.views.shop = coming_soon_page("shopPage")
+        self.views.shop = self._build_shop_page(coming_soon_page)
         self.views.editor = EditorView(self)
         self.pages.addWidget(self.views.editor)
 
@@ -1456,6 +1457,130 @@ class MainWindow(QMainWindow):
             page.show()
         anim.start()
 
+    # --- Shop tab (Steam build) ---------------------------------------------
+    def _build_shop_page(self, coming_soon_page) -> QWidget:
+        """Build the Shop page, or the credits fallback when it is not available.
+
+        The shop package ships in the Steam build only; the public GitHub build
+        excludes it (see ``packaging/``).  Either way this must never raise: a
+        missing package or a missing QtWebEngine degrades to a native screen
+        carrying the author's ``@BLZ_pixel`` credits and the Steam link.
+        """
+        self._shop_window = None
+        self._shop_host = None
+        try:
+            from .shop import config as shop_config
+            from .shop.host import ShopHostAdapter
+            from .shop.steam_auth import FakeAuthProvider
+            from .shop.window import ShopWindow
+        except ImportError:
+            return self._build_shop_fallback_page()
+
+        try:
+            host = ShopHostAdapter(self)
+            window = ShopWindow(
+                self,
+                open_external=self._shop_open_external,
+                confirm=self._shop_confirm,
+                auth=FakeAuthProvider(qt_parent=self),
+                host=host,
+                shop_url=shop_config.shop_base_url(),
+            )
+            host.attach_shop_window(window)
+            self._shop_window = window
+            self._shop_host = host
+            self.pages.addWidget(window)
+            return window
+        except Exception:
+            _LOG.warning("Could not create the Shop tab", exc_info=True)
+            return self._build_shop_fallback_page()
+
+    def _build_shop_fallback_page(self) -> QWidget:
+        """GitHub-build / no-QtWebEngine fallback: credits plus the Steam link."""
+        # From core, not from the shop package: this screen exists precisely for
+        # builds where the shop package is absent.
+        from ..core.links import BLZ_KOFI_URL, BLZ_X_URL, STEAM_STORE_URL
+
+        page = QWidget()
+        page.setObjectName("shopPage")
+        layout = QVBoxLayout(page)
+        layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.setSpacing(12)
+
+        title = self._translated_label("shop_fallback_title")
+        title.setObjectName("stateTitle")
+        layout.addWidget(title, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        detail = self._translated_label("shop_fallback_detail")
+        detail.setObjectName("mutedText")
+        detail.setWordWrap(True)
+        detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(detail)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        steam_button = QPushButton(self.tr_key("shop_open_steam"))
+        steam_button.setObjectName("primaryButton")
+        steam_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        steam_button.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(STEAM_STORE_URL))
+        )
+        row.addWidget(steam_button)
+
+        x_button = QPushButton("@BLZ_pixel")
+        x_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        x_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(BLZ_X_URL)))
+        row.addWidget(x_button)
+
+        kofi_button = QPushButton(self.tr_key("shop_support_kofi"))
+        kofi_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        kofi_button.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(BLZ_KOFI_URL)))
+        row.addWidget(kofi_button)
+        layout.addLayout(row)
+
+        self.pages.addWidget(page)
+        return page
+
+    def _shop_open_external(self, url: str) -> bool:
+        """Open a validated https URL in the system browser."""
+        from PySide6.QtCore import QUrl as _QUrl
+        from PySide6.QtGui import QDesktopServices as _QDesktopServices
+
+        try:
+            return bool(_QDesktopServices.openUrl(_QUrl(url)))
+        except Exception:
+            return False
+
+    def _shop_confirm(self, title: str, text: str) -> bool:
+        box = dep("QMessageBox")
+        answer = box.question(
+            self,
+            title,
+            text,
+            box.StandardButton.Yes | box.StandardButton.No,
+            box.StandardButton.No,
+        )
+        return answer == box.StandardButton.Yes
+
+    def _shop_shutdown(self) -> None:
+        """Release both web views and profiles (called on quit)."""
+        window = getattr(self, "_shop_window", None)
+        if window is not None:
+            try:
+                window.shutdown()
+            except Exception:
+                _LOG.warning("Could not shut the Shop tab down cleanly", exc_info=True)
+        self._shop_window = None
+        self._shop_host = None
+
+    def _shop_notify_installed_changed(self) -> None:
+        window = getattr(self, "_shop_window", None)
+        if window is not None:
+            try:
+                window.notify_installed_changed()
+            except Exception:
+                pass
+
     def _on_view_switched(self, idx: int) -> None:
         previous_idx = self.pages.currentIndex()
         self.pages.setCurrentIndex(idx)
@@ -1480,6 +1605,16 @@ class MainWindow(QMainWindow):
         # and hotkey rows always match what is installed.
         if idx == PAGE_CUSTOMIZATION:
             self.views.customization.refresh()
+        # The Shop tab builds its engine lazily and needs the current library.
+        if idx == PAGE_SHOP:
+            window = getattr(self, "_shop_window", None)
+            if window is not None:
+                try:
+                    window.on_shop_shown()
+                    window.notify_installed_changed()
+                    window.apply_theme()
+                except Exception:
+                    _LOG.warning("Could not refresh the Shop tab", exc_info=True)
 
     # --- 2-Way System Toggle Sync & Handlers ----------------------------------
     def _refresh_desktop_launcher_button(self) -> None:
@@ -2414,6 +2549,9 @@ class MainWindow(QMainWindow):
         if self._quitting:
             self._cancel_background_tasks()
             self._shutdown_preview_workers()
+            # WebEngine objects are freed on quit, not on hide, so the shop
+            # tabs never outlive the QApplication.
+            self._shop_shutdown()
             super().closeEvent(event)
             return
 
