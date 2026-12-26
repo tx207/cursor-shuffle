@@ -1479,6 +1479,7 @@ class MainWindow(QMainWindow):
             auth = FakeAuthProvider(
                 result_status=STATUS_OK,
                 session=AuthSession(token="no-auth", steam_id="", expires_at=0.0, display_name=""),
+                emit_pending_first=False,
                 qt_parent=self,
             )
             window = ShopWindow(

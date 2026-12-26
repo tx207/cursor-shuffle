@@ -37,6 +37,16 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.2.0.1" date="2026-12-26">
+      <description>
+        <p>Bug fixes and stability improvements.</p>
+        <ul>
+          <li>Fixed application crash on Linux (Shiboken segfault with app-wide event filters).</li>
+          <li>Removed Cute elevation effects (shadow/hover lift) causing instability.</li>
+          <li>Removed Steam authentication requirement from the Shop tab.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.2.0.0" date="2026-12-23">
       <description>
         <p>Settings improvements and UI text display.</p>
