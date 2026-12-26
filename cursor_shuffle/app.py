@@ -668,6 +668,15 @@ def main() -> None:
         if sent:
             sys.exit(0)
 
+    # QtWebEngine must be imported before the QApplication exists (see
+    # shop.webengine.prepare_before_application).  The GitHub build has no shop
+    # package at all, so its absence is expected and never fatal.
+    try:
+        from .ui.shop.webengine import prepare_before_application
+    except ImportError:
+        prepare_before_application = None
+    if prepare_before_application is not None:
+        prepare_before_application()
     app = QApplication(sys.argv)
     # Qt has read its search paths by now; programs started from here on
     # (desktop tools, the file manager) must not inherit the bundle's.

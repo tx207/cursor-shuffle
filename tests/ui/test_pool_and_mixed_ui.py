@@ -341,10 +341,15 @@ class MouseClickTests(_WindowTestCase):
         window.trigger_checks["clicks"].setChecked(True)
         window.show()
         shuffle = self._patch_window("randomize")
-        with patch(UI + "main_window.QCursor.pos", return_value=window.mapToGlobal(window.rect().center())):
+        # "Inside the app" is simulated through widgetAt rather than geometry,
+        # because whether a headless platform maps the window is not under test.
+        inside = window.mapToGlobal(window.rect().center())
+        with patch(UI + "main_window.QCursor.pos", return_value=inside), \
+                patch(UI + "main_window.QApplication.widgetAt", return_value=window):
             window._on_global_mouse_click()
         shuffle.assert_not_called()
-        with patch(UI + "main_window.QCursor.pos", return_value=window.mapToGlobal(QPoint(-5000, -5000))):
+        with patch(UI + "main_window.QCursor.pos", return_value=window.mapToGlobal(QPoint(-5000, -5000))), \
+                patch(UI + "main_window.QApplication.widgetAt", return_value=None):
             window._on_global_mouse_click()
         shuffle.assert_called_once_with(trigger="click")
 

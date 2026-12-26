@@ -523,7 +523,11 @@ class NavigationPolicyWiringTests(unittest.TestCase):
             self.assertFalse(window.open_external("https://x.com/BLZ_pixel"),
                              "off-allowlist hosts must not escape to the desktop browser")
             self.assertEqual(opened, [], "the system-browser callable must never be used for shop links")
+            # A shop-origin link navigates the pinned tab in place: no new tab.
             self.assertTrue(window.open_external(PACK_URL))
+            self.assertEqual(window.tab_count(), 1)
+            # A real external download page opens its own in-app tab.
+            self.assertTrue(window.open_download_page("neon-cursor", f"https://{SHOP_HOST}/pack/0"))
             self.assertEqual(window.tab_count(), 2)
             self.assertEqual(opened, [])
         finally:
@@ -569,6 +573,8 @@ class FourTabHardeningTests(unittest.TestCase):
         from PySide6.QtCore import QEvent, Qt
         from PySide6.QtGui import QKeyEvent
 
+        # Ctrl+W acts on the *current* tab, so the pinned tab must be current.
+        self.window._select_tab(TAB_SHOP)
         self.window.keyPressEvent(
             QKeyEvent(QEvent.Type.KeyPress, int(Qt.Key.Key_W), Qt.KeyboardModifier.ControlModifier)
         )
@@ -748,6 +754,40 @@ class RoleAsymmetryTests(unittest.TestCase):
             window.shutdown()
             window.deleteLater()
             QApplication.processEvents()
+
+
+class ShopLanguageTests(unittest.TestCase):
+    """Switching language retranslates the Shop chrome, with no raw i18n keys."""
+
+    def setUp(self) -> None:
+        self.window = _make_window()
+
+    def tearDown(self) -> None:
+        from cursor_shuffle.core.i18n import set_default_language
+
+        set_default_language("en")
+        self.window.shutdown()
+        self.window.deleteLater()
+        QApplication.processEvents()
+
+    def test_home_button_follows_the_language_and_never_shows_the_key(self) -> None:
+        from cursor_shuffle.core.i18n import set_default_language, tr
+
+        set_default_language("vi")
+        self.window.retranslate()
+        label = self.window._control_bar.home_button.text()
+        self.assertEqual(label, tr("shop_home_button"))
+        self.assertNotEqual(label, "shop_home_button")
+        self.assertEqual(self.window._control_bar.home_button.toolTip(), label)
+
+    def test_switching_back_restores_the_english_label(self) -> None:
+        from cursor_shuffle.core.i18n import set_default_language, tr
+
+        set_default_language("vi")
+        self.window.retranslate()
+        set_default_language("en")
+        self.window.retranslate()
+        self.assertEqual(self.window._control_bar.home_button.text(), tr("shop_home_button"))
 
 
 if __name__ == "__main__":  # pragma: no cover

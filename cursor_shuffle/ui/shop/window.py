@@ -782,7 +782,13 @@ class ShopWindow(QWidget):
             try:
                 signal.disconnect(handler)
             except (RuntimeError, TypeError):
-                continue
+                pass
+            # Forget the pair in the window-wide list too, so the final
+            # _drop_connections() does not disconnect it a second time (Qt
+            # warns "Failed to disconnect" for every such double disconnect).
+            self._connections = [
+                pair for pair in self._connections if pair[1] is not handler
+            ]
         record.connections.clear()
 
     # -- tab record helpers --------------------------------------------------

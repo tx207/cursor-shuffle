@@ -64,6 +64,30 @@ def _probe() -> None:
     _REASON = ""
 
 
+def prepare_before_application() -> None:
+    """Import QtWebEngine *before* the ``QApplication`` exists.
+
+    Qt requires either ``QtWebEngineWidgets`` to be imported before a
+    ``QCoreApplication`` is created, or ``Qt.AA_ShareOpenGLContexts`` to be set
+    before that.  The probe is lazy (it runs when the Shop tab is built, which
+    is after the application exists), so without this the import can fail or
+    the engine can be left uninitialised — and then the first web view aborts
+    the whole process.  Call this right before creating ``QApplication``.
+
+    Never raises: a missing or broken engine still degrades to the fallback
+    page through the usual probe.
+    """
+    try:
+        from PySide6 import QtCore
+
+        QtCore.QCoreApplication.setAttribute(
+            QtCore.Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True
+        )
+    except Exception:  # pragma: no cover - PySide6 missing or too old
+        pass
+    _probe()
+
+
 def webengine_available() -> bool:
     """True when ``QWebEngineView`` can actually be created in this process."""
     if _OVERRIDE is not None:

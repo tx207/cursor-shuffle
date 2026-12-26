@@ -663,6 +663,13 @@ class MainWindow(QMainWindow):
             self._populate_themes(self.themes)
         else:
             self._update_status_indicator()
+        shop_window = getattr(self, "_shop_window", None)
+        if shop_window is not None:
+            try:
+                shop_window.retranslate()
+            except RuntimeError:
+                # The Shop tab was torn down during shutdown; nothing to update.
+                pass
         self._tick_countdown()
 
     def save_settings(self) -> None:

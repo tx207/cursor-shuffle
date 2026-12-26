@@ -218,6 +218,8 @@ class DownloadToImportFlowTests(unittest.TestCase):
             confirm=lambda title, text: True,
             auth=FakeAuthProvider(),
             host=self.host,
+            # Test seam: the real QMessageBox.exec would block the run forever.
+            confirm_download=lambda **kw: True,
             shop_url="https://cursor-shuffle-api.tx207xa.workers.dev",
         )
         self.host.attach_shop_window(self.window)
@@ -230,11 +232,20 @@ class DownloadToImportFlowTests(unittest.TestCase):
     def test_window_adopts_the_host_adapter(self) -> None:
         self.assertIs(self.window._host_adapter, self.host)
 
+    def _register_after_gesture(self, pack_id: str):
+        """Register a download the way a real click would: gesture first.
+
+        The download gate refuses requests with no fresh user gesture, so the
+        test must note one (a click in the tab) before the download starts.
+        """
+        self.window._downloads.note_user_gesture()
+        return self.window._downloads.register(_request(), pack_id=pack_id)
+
     def test_apply_is_only_called_after_the_user_chooses_it(self) -> None:
         self.host.import_download = lambda pack_id, path: "neon-cursor"
         self.host.announce_installed = lambda pack_id, theme_id: None
         self.host.ask_after_import = lambda pack_id, theme_id: "apply"
-        record = self.window._downloads.register(_request(), pack_id="neon-cursor")
+        record = self._register_after_gesture(pack_id="neon-cursor")
         with patch.object(self.window._downloads, "get", return_value=record):
             self.window._on_download_importable(record.download_id, "/tmp/x.zip")
         self.assertEqual(self.main.applied, ["neon-cursor"])
@@ -243,7 +254,7 @@ class DownloadToImportFlowTests(unittest.TestCase):
         self.host.import_download = lambda pack_id, path: "ocean-pack"
         self.host.announce_installed = lambda pack_id, theme_id: None
         self.host.ask_after_import = lambda pack_id, theme_id: "bag"
-        record = self.window._downloads.register(_request(), pack_id="ocean-pack")
+        record = self._register_after_gesture(pack_id="ocean-pack")
         with patch.object(self.window._downloads, "get", return_value=record):
             self.window._on_download_importable(record.download_id, "/tmp/x.zip")
         self.assertIn("ocean-pack", self.main.settings["shuffle_bag"])
@@ -253,7 +264,7 @@ class DownloadToImportFlowTests(unittest.TestCase):
         self.host.import_download = lambda pack_id, path: "ocean-pack"
         self.host.announce_installed = lambda pack_id, theme_id: None
         self.host.ask_after_import = lambda pack_id, theme_id: "later"
-        record = self.window._downloads.register(_request(), pack_id="ocean-pack")
+        record = self._register_after_gesture(pack_id="ocean-pack")
         with patch.object(self.window._downloads, "get", return_value=record):
             self.window._on_download_importable(record.download_id, "/tmp/x.zip")
         self.assertEqual(self.main.applied, [], "'Not now' must not change the cursor in use")
@@ -264,7 +275,7 @@ class DownloadToImportFlowTests(unittest.TestCase):
         self.host.announce_installed = lambda pack_id, theme_id: None
         asked: list = []
         self.host.ask_after_import = lambda *a: asked.append(a) or "apply"
-        record = self.window._downloads.register(_request(), pack_id="neon-cursor")
+        record = self._register_after_gesture(pack_id="neon-cursor")
         with patch.object(self.window._downloads, "get", return_value=record):
             self.window._on_download_importable(record.download_id, "/tmp/x.zip")
         self.assertEqual(asked, [], "a refused import must never reach the prompt")
