@@ -5,7 +5,6 @@ The GUI is split into small modules:
 * :mod:`.tokens` — palette/design tokens, dark, light & cute appearances
 * :mod:`.icons` — inline SVG icon set rendered to pixmaps/icons
 * :mod:`.stylesheet` — generated QSS for the whole interface
-* :mod:`.elevation` — Cute box-shadow / hover-lift / offset focus-ring emulation
 * :mod:`.widgets` — shared widgets and button feedback
 * :mod:`.library_list` — theme list widget and item delegate
 * :mod:`.preview` — cursor preview panel
@@ -97,7 +96,6 @@ from .components.preview import (  # noqa: F401 - patched by tests / used by dia
     CURSOR_FRIENDLY_NAMES,
     CURSOR_FRIENDLY_TRANSLATION_KEYS,
 )
-from .theme.elevation import ElevationController, elevation_controller, sync_elevation  # noqa: F401
 from .theme.stylesheet import (  # noqa: F401
     CUTE_STYLESHEET,
     CURSOR_SHUFFLE_STYLESHEET,
@@ -130,15 +128,15 @@ __all__ = [
     "appimage_launcher_entry", "apply_appearance", "apply_stylesheet", "apply_theme",
     "build_cli_command", "build_stylesheet", "build_windows_theme", "can_listen_global_mouse_clicks",
     "check_latest_release", "cleanup_stale_mixed_cursor_themes", "create_preview_cursor_theme", "current_cursor_theme",
-    "ElevationController", "dep", "detect_gnome_tray_support", "download_release_appimage", "download_release_installer",
-    "elevation_controller", "export_theme_zip", "extract_themes_safely", "generate_custom_cursor_theme",
+    "dep", "detect_gnome_tray_support", "download_release_appimage", "download_release_installer",
+    "export_theme_zip", "extract_themes_safely", "generate_custom_cursor_theme",
     "generate_mixed_cursor_theme", "get_system_theme_dirs", "get_user_theme_dirs", "is_autostart_enabled",
     "is_desktop_launcher_installed", "is_flatpak_cursor_override_enabled", "is_flatpak_override_supported", "is_gnome_shortcut_registered",
     "is_windows", "launch_windows_installer", "load_pending_update", "load_settings_file",
     "parse_xcursor", "plan_shuffle", "register_gnome_custom_shortcut", "remove_appimage_launcher", "remove_preview_cursor_themes",
     "reset_to_default", "restore_cursor_theme", "sanitize_appearance", "sanitize_triggers", "save_settings_file",
     "scan_themes", "session_display_info", "set_autostart_enabled", "set_desktop_launcher_installed",
-    "set_flatpak_cursor_override", "supports_desktop_cursor_preview", "supports_global_shortcut", "sync_elevation",
+    "set_flatpak_cursor_override", "supports_desktop_cursor_preview", "supports_global_shortcut",
     "sys", "unregister_gnome_custom_shortcut", "update_checks_supported", "update_ini_section", "validate_internal_symlinks",
 ]
 

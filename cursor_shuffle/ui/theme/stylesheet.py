@@ -895,7 +895,7 @@ QFrame#separator {{
 }}
 """)
 
-    # Cute overrides; shadows, lift and focus rings are handled by elevation.py.
+    # Cute overrides; shadows and focus rings are handled by QSS.
     if p.mode == "cute":
         add("""
 QFrame#card, QFrame#actionBar, QFrame#statePanel, QFrame#toastBar,
@@ -1026,29 +1026,11 @@ def _set_app_sheet(app, resolved: str) -> None:
         app.setStyleSheet(sheet)
 
 
-def _sync_elevation(app) -> None:
-    """Sync Cute elevation emulation with the just-applied appearance.
-
-    Imported lazily so this module stays free of QtWidgets imports (the
-    headless CLI path relies on that); any failure here must never break
-    applying the stylesheet itself.
-    """
-    if app is None:
-        return
-    try:
-        from .elevation import sync_elevation
-
-        sync_elevation(app)
-    except Exception:
-        pass
-
-
 def apply_stylesheet(app, mode: object) -> str:
     """Apply the generated sheet for ``mode`` to ``app``; returns the mode."""
     resolved = normalize_mode(mode)
     set_active_mode(resolved)
     _set_app_sheet(app, resolved)
-    _sync_elevation(app)
     return resolved
 
 
@@ -1061,5 +1043,4 @@ def apply_appearance(app, mode: object) -> str:
     resolved = resolve_appearance(mode)
     set_active_mode(resolved)
     _set_app_sheet(app, resolved)
-    _sync_elevation(app)
     return resolved

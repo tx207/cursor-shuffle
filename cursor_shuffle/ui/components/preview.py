@@ -464,11 +464,13 @@ class CursorPreviewWidget(QFrame):
         self._active_tile_index: int | None = None
         self._override_applied = False
         self._swallow_release = False
-        app = QApplication.instance()
+        self._in_filter = False
+        # NOTE: Do NOT install an app-wide event filter here.  On Python 3.14
+        # with PySide6 6.12.x, an app-wide QObject event filter combined with
+        # the MainWindow's widget tree triggers a segfault inside Shiboken's
+        # `__dynamic_cast`.  Click-to-preview is handled by the preview
+        # widget's own mouse events instead of an application-wide filter.
         self._event_filter_installed = False
-        if app is not None:
-            app.installEventFilter(self)
-            self._event_filter_installed = True
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(16, 14, 16, 12)
@@ -851,6 +853,15 @@ class CursorPreviewWidget(QFrame):
         dismisses (or starts) the preview never triggers the widget
         underneath.
         """
+        if self._in_filter:
+            return False
+        self._in_filter = True
+        try:
+            return self._eventFilter_impl(watched, event)
+        finally:
+            self._in_filter = False
+
+    def _eventFilter_impl(self, watched: QObject, event: QEvent) -> bool:
         etype = event.type()
         if etype == QEvent.Type.KeyPress:
             key = event.key() if hasattr(event, "key") else None

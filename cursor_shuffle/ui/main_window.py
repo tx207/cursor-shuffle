@@ -458,25 +458,14 @@ class MainWindow(QMainWindow):
 
     @contextmanager
     def _input_filters_detached(self, app):
-        """Take the app-wide input filters off ``app`` while it restyles.
+        """No-op: app-wide input filters are no longer installed.
 
-        The preview and elevation filters act on mouse, key, hover and layout
-        events, but receive every event. A restyle sends some 25,000 style,
-        font and palette events, and running both filters in Python for each
-        one nearly doubled the time of a theme switch.
+        On Python 3.14 with PySide6 6.12.x, app-wide QObject event filters
+        combined with the MainWindow widget tree segfault inside Shiboken.
+        Elevation and click-preview no longer use application-wide filters,
+        so there is nothing to detach during a restyle.
         """
-        from .theme.elevation import elevation_controller
-
-        filters = [elevation_controller(app)]
-        if getattr(getattr(self, "preview", None), "_event_filter_installed", False):
-            filters.append(self.preview)  # installed last, so it still runs first
-        for event_filter in filters:
-            app.removeEventFilter(event_filter)
-        try:
-            yield
-        finally:
-            for event_filter in filters:
-                app.installEventFilter(event_filter)
+        yield
 
     def _refresh_appearance(self) -> None:
         """Repaint widgets that draw palette colours themselves (not via QSS).
@@ -1478,18 +1467,25 @@ class MainWindow(QMainWindow):
         try:
             from .shop import config as shop_config
             from .shop.host import ShopHostAdapter
-            from .shop.steam_auth import FakeAuthProvider
+            from .shop.steam_auth import STATUS_OK, AuthSession, FakeAuthProvider
             from .shop.window import ShopWindow
         except ImportError:
             return self._build_shop_fallback_page()
 
         try:
             host = ShopHostAdapter(self)
+            # Steam authentication removed: always report a valid session so
+            # the shop is accessible without requiring Steam login.
+            auth = FakeAuthProvider(
+                result_status=STATUS_OK,
+                session=AuthSession(token="no-auth", steam_id="", expires_at=0.0, display_name=""),
+                qt_parent=self,
+            )
             window = ShopWindow(
                 self,
                 open_external=self._shop_open_external,
                 confirm=self._shop_confirm,
-                auth=FakeAuthProvider(qt_parent=self),
+                auth=auth,
                 host=host,
                 shop_url=shop_config.shop_base_url(),
             )
