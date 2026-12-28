@@ -350,6 +350,9 @@ class MainWindow(QMainWindow):
         self.preview.set_suspended(not self.isVisible())
         self.setup_ipc_server()
         self.setup_tray()
+        # Repair before the first toggle read.  This also runs for --background,
+        # where showEvent is never delivered.
+        self._repair_autostart_on_startup()
         self._apply_local_toggles()
         # Per-pack hotkey / per-app state must exist before refresh() rebuilds
         # the library (which refreshes the pack shortcuts).
@@ -1628,6 +1631,17 @@ class MainWindow(QMainWindow):
         self.btn_desktop_launcher.setText(
             self.tr_key("btn_remove_desktop" if installed else "btn_install_desktop")
         )
+
+    def _repair_autostart_on_startup(self) -> None:
+        try:
+            _, msg = dep("ensure_autostart_functional")()
+        except Exception:
+            # Autostart is an integration convenience; a repair error must not
+            # prevent the main window (or the tray-only agent) from starting.
+            _LOG.warning("Could not repair the autostart entry", exc_info=True)
+            return
+        if msg:
+            self.statusBar().showMessage(msg, 6000)
 
     def _apply_local_toggles(self) -> None:
         self._syncing_toggles = True
