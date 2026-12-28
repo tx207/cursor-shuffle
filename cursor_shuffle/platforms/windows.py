@@ -11,6 +11,7 @@ import ctypes.wintypes
 import getpass
 import os
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -398,16 +399,72 @@ class WindowsBackend(PlatformBackend):
         except OSError as e:
             return False, str(e)
 
+    @staticmethod
+    def _autostart_executable(command: str) -> str:
+        """Return the first executable in a Windows command line.
+
+        Non-POSIX ``shlex`` preserves backslashes in unquoted paths; remove
+        the outer quotes that it deliberately keeps for quoted paths.
+        """
+        try:
+            words = shlex.split(command, posix=False)
+        except ValueError:
+            return ""
+        if not words:
+            return ""
+        word = words[0]
+        if len(word) >= 2 and word[0] == word[-1] == '"':
+            word = word[1:-1].replace('\\"', '"')
+        return word
+
+    def _autostart_target_executable(self) -> str:
+        return self._autostart_executable(self.build_cli_command("--background"))
+
+    def _autostart_command_status(self, command: str) -> tuple[bool, bool]:
+        """Return ``(functional, executable_exists)`` for a Run value."""
+        target = self._autostart_executable(command)
+        current = self._autostart_target_executable()
+        if not target or not current:
+            return False, False
+        try:
+            target_path = Path(target).expanduser()
+            if not target_path.is_file():
+                return False, False
+            return target_path.resolve() == Path(current).expanduser().resolve(), True
+        except (OSError, RuntimeError, ValueError):
+            return False, True
+
     def is_autostart_enabled(self) -> bool:
-        """Check if autostart is enabled."""
+        """Check that the Run value still launches this app."""
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, USER_RUN_KEY) as key:
-                winreg.QueryValueEx(key, APP_ID)
-                return True
+                command = winreg.QueryValueEx(key, APP_ID)[0]
+        except (FileNotFoundError, OSError):
+            return False
+        return isinstance(command, str) and self._autostart_command_status(command)[0]
+
+    def ensure_autostart_functional(self) -> tuple[bool, str]:
+        """Repair a missing/stale Run value, but preserve a valid custom one."""
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, USER_RUN_KEY) as key:
+                command = winreg.QueryValueEx(key, APP_ID)[0]
         except FileNotFoundError:
-            return False
-        except OSError:
-            return False
+            return True, ""
+        except OSError as exc:
+            return False, str(exc)
+        if not isinstance(command, str):
+            return False, tr("autostart_read_error", path=USER_RUN_KEY)
+        functional, target_exists = self._autostart_command_status(command)
+        if functional:
+            return True, ""
+        if target_exists:
+            # The value names another working program; do not overwrite a
+            # possible deliberate user customization without being asked.
+            return True, ""
+        ok, msg = self.set_autostart_enabled(True)
+        if not ok:
+            return False, msg
+        return True, tr("autostart_repaired", path=f"{USER_RUN_KEY}\\{APP_ID}")
 
     # -----------------------------------------------------------------------
     # Desktop Launcher (Start Menu shortcut)

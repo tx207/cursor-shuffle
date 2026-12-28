@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import getpass
+import logging
 import os
 import re
 import shlex
@@ -17,6 +18,8 @@ import tempfile
 import threading
 from pathlib import Path
 from typing import Any
+
+_LOGGER = logging.getLogger(__name__)
 
 from .. import APP_ID, APP_NAME, APP_SLUG
 from ..core.host_env import frozen_executable, host_env, user_dir
@@ -963,7 +966,121 @@ class LinuxBackend(PlatformBackend):
         return True, tr("autostart_portal_sent")
 
     def is_autostart_enabled(self) -> bool:
-        return self.AUTOSTART_FILE.is_file()
+        # A present ``.desktop`` is not enough: a stale ``Exec`` path (an
+        # AppImage that moved, or a now-gone ``/tmp`` mount) means autostart is
+        # effectively off, so report the truth the UI can act on.
+        if IS_FLATPAK:
+            return self.AUTOSTART_FILE.is_file()
+        return self._is_autostart_functional(self._read_autostart_entry())
+
+    def _read_autostart_entry(self) -> dict[str, str] | None:
+        """Parse ``[Desktop Entry]``, or return None if it cannot be read."""
+        entry: dict[str, str] = {}
+        try:
+            lines = _read_lines(self.AUTOSTART_FILE)
+        except OSError:
+            return None
+        in_section = False
+        for raw_line in lines:
+            line = raw_line.strip()
+            if not line or line.startswith(("#", ";")):
+                continue
+            if line.startswith("["):
+                in_section = line == "[Desktop Entry]"
+                continue
+            if not in_section or "=" not in line:
+                continue
+            name, value = line.split("=", 1)
+            entry[name.strip()] = value.strip()
+        return entry
+
+    @staticmethod
+    def _split_desktop_exec(value: str) -> list[str]:
+        """Split a desktop ``Exec`` value after decoding its escapes.
+
+        ``_desktop_exec`` writes a shell-style command into the desktop-file
+        escaping layer.  Decode that layer first, then let ``shlex`` handle
+        the quotes around paths containing spaces.
+        """
+        escapes = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
+
+        def unescape(match: re.Match[str]) -> str:
+            char = match.group(1)
+            return escapes.get(char, match.group(0))
+
+        decoded = re.sub(r"\\(.)", unescape, value, flags=re.DOTALL)
+        return shlex.split(decoded.replace("%%", "%"))
+
+    def _autostart_target_executable(self) -> str:
+        """The executable this app would launch from autostart today."""
+        try:
+            tokens = shlex.split(self.build_cli_command("--background"))
+        except ValueError:
+            return ""
+        return tokens[0] if tokens else ""
+
+    def _autostart_entry_target(self, entry: dict[str, str]) -> Path | None:
+        try:
+            tokens = self._split_desktop_exec(entry.get("Exec", ""))
+            return Path(tokens[0]).expanduser() if tokens else None
+        except (OSError, RuntimeError, ValueError):
+            return None
+
+    def _is_autostart_functional(self, entry: dict[str, str] | None) -> bool:
+        """Whether the present entry launches the executable we would write now."""
+        if entry is None:
+            return False
+        if entry.get("X-GNOME-Autostart-enabled", "true").lower() == "false":
+            return False
+        if entry.get("Hidden", "false").lower() == "true":
+            return False
+        target = self._autostart_entry_target(entry)
+        current = self._autostart_target_executable()
+        if target is None or not current:
+            return False
+        try:
+            return target.is_file() and target.resolve() == Path(current).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError):
+            return False
+
+    @staticmethod
+    def _autostart_entry_is_ours(entry: dict[str, str]) -> bool:
+        """Recognize entries written by this app, including older versions."""
+        return entry.get("Icon") == APP_ID or entry.get("Name") == APP_NAME
+
+    def ensure_autostart_functional(self) -> tuple[bool, str]:
+        """Repair an enabled but stale entry without creating a new preference.
+
+        A missing file means autostart was never enabled (or was deliberately
+        removed), so it is left alone.  An explicitly disabled/Hidden entry is
+        also left alone.  If an existing executable is a valid but different
+        command, we do not overwrite that possible user customization.
+        """
+        if IS_FLATPAK or not self.AUTOSTART_FILE.is_file():
+            return True, ""
+        entry = self._read_autostart_entry()
+        if entry is None:
+            return False, tr("autostart_read_error", path=self.AUTOSTART_FILE)
+        if entry.get("X-GNOME-Autostart-enabled", "true").lower() == "false":
+            return True, ""
+        if entry.get("Hidden", "false").lower() == "true":
+            return True, ""
+        if self._is_autostart_functional(entry):
+            return True, ""
+        target = self._autostart_entry_target(entry)
+        if target is not None:
+            try:
+                target_exists = target.is_file()
+            except (OSError, RuntimeError, ValueError):
+                target_exists = False
+            if target_exists and not self._autostart_entry_is_ours(entry):
+                return True, ""
+        # Broken but meant to be on: rebuild the file with the correct Exec.
+        ok, msg = self.set_autostart_enabled(True)
+        if not ok:
+            return False, msg
+        _LOGGER.info("Repaired stale autostart entry at %s", self.AUTOSTART_FILE)
+        return True, tr("autostart_repaired", path=self.AUTOSTART_FILE)
 
     def set_autostart_enabled(self, enabled: bool, entry_script: Path | None = None) -> tuple[bool, str]:
         if IS_FLATPAK:
@@ -1548,6 +1665,10 @@ def remove_pack_shortcut(theme_id: str) -> tuple[bool, str]:
 
 def is_autostart_enabled() -> bool:
     return _backend().is_autostart_enabled()
+
+
+def ensure_autostart_functional() -> tuple[bool, str]:
+    return _backend().ensure_autostart_functional()
 
 
 def set_autostart_enabled(enabled: bool, entry_script: Path | None = None) -> tuple[bool, str]:
