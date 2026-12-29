@@ -1093,13 +1093,7 @@ class MainWindow(QMainWindow):
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
-        if hasattr(self, "_typing_cursor_hider"):
-            self._typing_cursor_hider.restore()
-        if hasattr(self, "_shake_cursor_enlarger"):
-            self._shake_cursor_enlarger.stop_polling()
-            self._shake_cursor_enlarger.shrink()
-        if hasattr(self, "_cursor_overrides"):
-            self._cursor_overrides.release_all()
+        self._release_cursor_gestures()
         self._flush_settings()
         self._stop_toast_animation()
         self._stop_page_fade()
@@ -1737,6 +1731,22 @@ class MainWindow(QMainWindow):
         task.failed.connect(lambda _msg: _finish(None))
         task.cancelled.connect(lambda: _finish(None))
         task.start()
+
+    def _release_cursor_gestures(self) -> None:
+        """Undo every pointer gesture; safe to call repeatedly.
+
+        Runs when the window hides (tray/minimize — the Rust agent may then
+        own the tray, or this process may quit for it) and when quitting
+        from the tray menu, so no blank/enlarged override or polling timer
+        is left behind in a window nobody can see.
+        """
+        if hasattr(self, "_typing_cursor_hider"):
+            self._typing_cursor_hider.restore()
+        if hasattr(self, "_shake_cursor_enlarger"):
+            self._shake_cursor_enlarger.stop_polling()
+            self._shake_cursor_enlarger.shrink()
+        if hasattr(self, "_cursor_overrides"):
+            self._cursor_overrides.release_all()
 
     def _on_hide_cursor_typing_toggled(self, checked: bool) -> None:
         self._change_setting("hide_cursor_while_typing", bool(checked))
@@ -2640,6 +2650,7 @@ class MainWindow(QMainWindow):
             return
         self._quitting = True
         self._flush_settings()
+        self._release_cursor_gestures()
         self._cancel_background_tasks()
         self._shutdown_preview_workers()
         if self.tray:

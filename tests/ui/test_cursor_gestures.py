@@ -208,6 +208,23 @@ class ShakeCursorEnlargerTests(_GestureCase):
             enlarger._poll_cursor()
         self.assertFalse(manager.shake_enlarged)
 
+    def test_polling_ignores_a_minimized_window(self) -> None:
+        # The --background fallback starts minimized behind the tray, and a
+        # minimized window still reports isVisible(); polling must not watch
+        # pointer moves that belong to other applications.
+        host = QWidget()
+        host.resize(200, 100)
+        host.showMinimized()
+        self.app.processEvents()
+        self.addCleanup(host.close)
+        manager = CursorOverrideManager(host, big_cursor_provider=lambda: _big_cursor())
+        self.addCleanup(manager.release_all)
+        enlarger = ShakeCursorEnlarger(manager, host, window=host, hold_ms=150)
+        for _ in range(5):
+            enlarger._poll_cursor()
+        self.assertEqual(len(enlarger.detector), 0)
+        self.assertFalse(manager.shake_enlarged)
+
     def test_disabled_enlarger_ignores_shakes_and_shrinks_at_once(self) -> None:
         manager, enlarger = self._make_enlarger()
         self.assertTrue(self._shake(enlarger))
@@ -239,6 +256,96 @@ class EnlargedCursorTests(_GestureCase):
 
     def test_missing_theme_falls_back_to_none(self) -> None:
         self.assertIsNone(enlarged_cursor_for_theme("/definitely/not/a/theme"))
+
+
+class TrayGestureStabilityTests(_GestureCase):
+    """Hide to the tray (where the Rust agent takes over) and back again."""
+
+    def _make_window(self) -> MainWindow:
+        from cursor_shuffle.core.randomizer import default_settings
+
+        settings = default_settings()
+        settings.update(
+            {
+                "language": "en",
+                "appearance": "dark",
+                "random_included_initialized": True,
+                "blz_guide_seen": True,
+                "close_behavior": "tray",
+            }
+        )
+        patchers = (
+            patch("cursor_shuffle.ui.load_settings_file", return_value=settings),
+            patch("cursor_shuffle.ui.save_settings_file"),
+            patch.object(MainWindow, "refresh"),
+            patch.object(QApplication, "quit"),
+        )
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        window = MainWindow(start_hidden=True)
+
+        def close() -> None:
+            window._hand_over_timer.stop()
+            window._quitting = True
+            window.close()
+            window.deleteLater()
+
+        self.addCleanup(close)
+        window._background_tasks.clear()
+        window._update_check_task = None
+        window._startup_work_due = 0.0
+        return window
+
+    @staticmethod
+    def _shake(window: MainWindow) -> None:
+        for index in range(10):
+            window._shake_cursor_enlarger.feed_position(200 if index % 2 else 0, 0)
+
+    def test_hide_to_tray_and_back_leaves_no_stuck_cursor_or_timer(self) -> None:
+        window = self._make_window()
+        window.show()
+        self.app.processEvents()
+        enlarger = window._shake_cursor_enlarger
+        self.assertTrue(enlarger._poll_timer.isActive())
+
+        window._typing_cursor_hider.note_typing()
+        self._shake(window)
+        self.assertTrue(window._cursor_overrides.typing_hidden)
+        self.assertTrue(window._cursor_overrides.shake_enlarged)
+        self.assertIsNotNone(QApplication.overrideCursor())
+
+        # Closing to the tray hands the tray to the Rust agent; nothing of
+        # the gestures may survive into the hidden (or handed-over) process.
+        window.hide()
+        self.app.processEvents()
+        self.assertIsNone(QApplication.overrideCursor())
+        self.assertFalse(window._cursor_overrides.typing_hidden)
+        self.assertFalse(window._cursor_overrides.shake_enlarged)
+        self.assertFalse(enlarger._poll_timer.isActive())
+
+        # Taking the window back from the tray restarts both gestures.
+        window.show()
+        self.app.processEvents()
+        self.assertTrue(enlarger._poll_timer.isActive())
+        window._typing_cursor_hider.note_typing()
+        self.assertTrue(window._cursor_overrides.typing_hidden)
+        self._shake(window)
+        self.assertTrue(window._cursor_overrides.shake_enlarged)
+
+    def test_quit_from_the_tray_releases_the_gestures(self) -> None:
+        window = self._make_window()
+        window.show()
+        self.app.processEvents()
+        window._typing_cursor_hider.note_typing()
+        self._shake(window)
+        self.assertIsNotNone(QApplication.overrideCursor())
+
+        window._quit_application()
+        self.assertIsNone(QApplication.overrideCursor())
+        self.assertFalse(window._cursor_overrides.typing_hidden)
+        self.assertFalse(window._cursor_overrides.shake_enlarged)
+        self.assertFalse(window._shake_cursor_enlarger._poll_timer.isActive())
 
 
 class MainWindowGestureSettingsTests(_GestureCase):

@@ -476,7 +476,12 @@ class ShakeCursorEnlarger(QObject):
         self.detector.clear()
 
     def _poll_cursor(self) -> None:
-        if self._window is not None and not self._window.isVisible():
+        if self._window is not None and (
+            not self._window.isVisible() or self._window.isMinimized()
+        ):
+            # Minimized windows still report isVisible() (e.g. the
+            # --background fallback that starts minimized behind the tray),
+            # but the pointer over other apps is not ours to watch.
             return
         pos = QCursor.pos()
         current = (pos.x(), pos.y())
