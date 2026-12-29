@@ -180,6 +180,13 @@ from .views.sidebar import (
 )
 from .views.statusbar import StatusBarView
 from .views.toast import ToastOverlay
+from .components.cursor_overrides import (
+    CursorOverrideManager,
+    ShakeCursorEnlarger,
+    TypingCursorHider,
+    default_enlarged_arrow_cursor,
+    enlarged_cursor_for_theme,
+)
 from .components.widgets import ButtonFeedbackController
 from .workers import (
     _ACTIVE_UPDATE_TASKS,
@@ -338,6 +345,27 @@ class MainWindow(QMainWindow):
         self.countdown_ticker.timeout.connect(self._tick_countdown)
         self.countdown_ticker.start()
 
+        # Pointer gestures (preview / shake-to-locate / hide while typing)
+        # share the one override-cursor push owned by the manager.
+        self._enlarged_cursor_cache: dict[tuple, QCursor] = {}
+        self._cursor_overrides = CursorOverrideManager(
+            self, big_cursor_provider=self._enlarged_pointer_cursor
+        )
+        self._typing_cursor_hider = TypingCursorHider(
+            self._cursor_overrides,
+            self,
+            enabled=bool(self.settings.get("hide_cursor_while_typing", True)),
+            delay_ms=dep("sanitize_typing_cursor_delay_ms")(
+                self.settings.get("typing_cursor_delay_ms", 1500)
+            ),
+        )
+        self._shake_cursor_enlarger = ShakeCursorEnlarger(
+            self._cursor_overrides,
+            self,
+            enabled=bool(self.settings.get("shake_cursor_enlarge", True)),
+            window=self,
+        )
+
         self.build_ui()
         # A crash or force-quit during a desktop preview would otherwise leave
         # the throwaway theme applied; clean that up before anything else.
@@ -348,6 +376,7 @@ class MainWindow(QMainWindow):
         # The window is not visible during construction.  Defer all image
         # decoding until showEvent; automation can still rotate in the tray.
         self.preview.set_suspended(not self.isVisible())
+        self.preview.set_override_handler(self._cursor_overrides.set_preview_cursor)
         self.setup_ipc_server()
         self.setup_tray()
         # Repair before the first toggle read.  This also runs for --background,
@@ -1047,6 +1076,8 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        if hasattr(self, "_shake_cursor_enlarger"):
+            self._shake_cursor_enlarger.start_polling()
         if hasattr(self, "_hand_over_timer"):
             self._hand_over_timer.stop()
             self._keep_resident = False
@@ -1062,6 +1093,13 @@ class MainWindow(QMainWindow):
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
+        if hasattr(self, "_typing_cursor_hider"):
+            self._typing_cursor_hider.restore()
+        if hasattr(self, "_shake_cursor_enlarger"):
+            self._shake_cursor_enlarger.stop_polling()
+            self._shake_cursor_enlarger.shrink()
+        if hasattr(self, "_cursor_overrides"):
+            self._cursor_overrides.release_all()
         self._flush_settings()
         self._stop_toast_animation()
         self._stop_page_fade()
@@ -1699,6 +1737,52 @@ class MainWindow(QMainWindow):
         task.failed.connect(lambda _msg: _finish(None))
         task.cancelled.connect(lambda: _finish(None))
         task.start()
+
+    def _on_hide_cursor_typing_toggled(self, checked: bool) -> None:
+        self._change_setting("hide_cursor_while_typing", bool(checked))
+        hider = getattr(self, "_typing_cursor_hider", None)
+        if hider is not None:
+            hider.set_enabled(bool(checked))
+        spin = getattr(self, "typing_cursor_delay_spin", None)
+        if spin is not None:
+            spin.setEnabled(bool(checked))
+
+    def _on_typing_cursor_delay_changed(self, value: int) -> None:
+        delay = dep("sanitize_typing_cursor_delay_ms")(value)
+        self._change_setting("typing_cursor_delay_ms", delay)
+        hider = getattr(self, "_typing_cursor_hider", None)
+        if hider is not None:
+            hider.set_delay_ms(delay)
+
+    def _on_shake_cursor_enlarge_toggled(self, checked: bool) -> None:
+        self._change_setting("shake_cursor_enlarge", bool(checked))
+        enlarger = getattr(self, "_shake_cursor_enlarger", None)
+        if enlarger is not None:
+            enlarger.set_enabled(bool(checked))
+
+    def _enlarged_pointer_cursor(self) -> QCursor:
+        """Cursor shown by shake-to-locate: the applied theme's, enlarged.
+
+        Falls back to a plain enlarged arrow in Default mode, before any
+        theme is applied, or when the theme's cursor cannot be decoded.
+        Cached per theme and size so shaking never re-decodes a file.
+        """
+        key = (self.current_id, self._default_mode, int(self.settings.get("size", 24)))
+        cursor = self._enlarged_cursor_cache.get(key)
+        if cursor is not None:
+            return cursor
+        cursor = None
+        if self.current_id and not self._default_mode:
+            theme = next(
+                (item for item in self.themes if item.get("id") == self.current_id), None
+            )
+            cursors_dir = theme.get("cursors_dir") if theme else None
+            if cursors_dir:
+                cursor = enlarged_cursor_for_theme(Path(cursors_dir))
+        if cursor is None:
+            cursor = default_enlarged_arrow_cursor()
+        self._enlarged_cursor_cache[key] = cursor
+        return cursor
 
     def _on_autostart_toggled(self, checked: bool) -> None:
         if self._syncing_toggles:
@@ -4450,6 +4534,12 @@ class MainWindow(QMainWindow):
             self._on_gnome_accel_captured(readable_shortcut(defaults["gnome_shortcut"]))
             for combo, key in ((self.close_behavior_combo, "close_behavior"), (self.lang_combo, "language")):
                 combo.setCurrentIndex(combo.findData(defaults[key]))
+            if hasattr(self, "hide_cursor_typing_toggle"):
+                self.hide_cursor_typing_toggle.setChecked(bool(defaults["hide_cursor_while_typing"]))
+            if hasattr(self, "typing_cursor_delay_spin"):
+                self.typing_cursor_delay_spin.setValue(int(defaults["typing_cursor_delay_ms"]))
+            if hasattr(self, "shake_cursor_enlarge_toggle"):
+                self.shake_cursor_enlarge_toggle.setChecked(bool(defaults["shake_cursor_enlarge"]))
         self.show_toast(self.tr_key("toast_default_settings"), kind="success")
 
     # --- Drag & drop import ----------------------------------------------------

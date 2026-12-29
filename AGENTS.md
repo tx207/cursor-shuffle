@@ -131,6 +131,15 @@ The interface is a package so screens stay independently readable:
   widens while collapsed).
 - `components/dialogs.py` — modal/non-modal dialogs (BLZ guide, missing
   import).
+- `components/cursor_overrides.py` — the one owner of the application
+  override-cursor push, shared by the click preview (via
+  `CursorPreviewWidget.set_override_handler`), hide-while-typing
+  (`TypingCursorHider`, attached to the focused text widget via
+  `focusChanged`, pointer back `typing_cursor_delay_ms` after the last
+  keypress) and shake-to-locate (`ShakeCursorEnlarger` polls `QCursor.pos()`
+  while shown; `ShakeDetector` is pure). Priority: preview > shake > hidden.
+  Never install an application-wide event filter for these (see the note in
+  `preview.py`).
 - `shop/` — the Shop tab (Steam build only). One responsibility per module:
   `config` (URL + every limit), `security` (Qt-free validation), `importer`,
   `downloads`, `bridge` (the JS↔Python contract), `pages` (navigation policy),

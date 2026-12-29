@@ -58,6 +58,7 @@ PORTABLE_SETTINGS_KEYS = {
     "size", "interval_seconds", "random_pool_mode", "random_included",
     "reset_timer_on_manual", "hotkey", "gnome_shortcut", "close_behavior",
     "preview_inherit_parent", "instant_size_apply",
+    "hide_cursor_while_typing", "typing_cursor_delay_ms", "shake_cursor_enlarge",
     "language", "appearance", "shuffle_triggers", "clicks_per_shuffle",
     "schedule_times", "idle_minutes", "per_role_random_percent",
     "per_role_avoid_last", "auto_cooldown_seconds", "pinned_roles",

@@ -57,6 +57,7 @@ from cursor_shuffle.core.randomizer import (
     plan_shuffle,
     sanitize_appearance,
     sanitize_triggers,
+    sanitize_typing_cursor_delay_ms,
     save_settings_file,
 )
 from ..services.update_checker import (
@@ -123,6 +124,7 @@ __all__ = [
     "restore_cursor_theme",
     "sanitize_appearance",
     "sanitize_triggers",
+    "sanitize_typing_cursor_delay_ms",
     "save_settings_file",
     "scan_themes",
     "session_display_info",
