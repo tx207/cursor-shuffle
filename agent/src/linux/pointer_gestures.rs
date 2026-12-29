@@ -171,16 +171,8 @@ impl XGestures {
             let fixes = XFixes {
                 library: fixes_library,
                 query_extension: symbol!(fixes_library, c"XFixesQueryExtension", QueryExtension),
-                get_cursor_image: symbol!(
-                    fixes_library,
-                    c"XFixesGetCursorImage",
-                    GetCursorImage
-                ),
-                set_cursor_image: symbol!(
-                    fixes_library,
-                    c"XFixesSetCursorImage",
-                    SetCursorImage
-                ),
+                get_cursor_image: symbol!(fixes_library, c"XFixesGetCursorImage", GetCursorImage),
+                set_cursor_image: symbol!(fixes_library, c"XFixesSetCursorImage", SetCursorImage),
                 destroy_cursor_image: symbol!(
                     fixes_library,
                     c"XFixesDestroyCursorImage",

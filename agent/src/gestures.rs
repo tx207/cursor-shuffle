@@ -352,9 +352,8 @@ mod tests {
     #[test]
     fn slow_back_and_forth_is_not_a_shake() {
         let mut detector = ShakeDetector::new();
-        let any = (0..10).any(|i| {
-            detector.feed(if i % 2 == 0 { 0.0 } else { 150.0 }, 0.0, i * 150)
-        });
+        let any =
+            (0..10).any(|i| detector.feed(if i % 2 == 0 { 0.0 } else { 150.0 }, 0.0, i * 150));
         assert!(!any);
     }
 
