@@ -27,13 +27,18 @@
 //! platform's focused-app report) and global hotkeys (`hotkeys.rs`, via
 //! `RegisterHotKey` on Windows; Linux keeps the desktop's own keybindings,
 //! which run the app's CLI). Each only starts the app's CLI, like the
-//! schedule does, so the window stays the only writer of settings.
+//! schedule does, so the window stays the only writer of settings. The
+//! pointer gestures the window offers its own widgets (hide while typing,
+//! enlarge on shake) also run here, system-wide, while the window is
+//! closed: on Windows and on X11 (via XFixes). Wayland exposes neither a
+//! global pointer position nor the cursor image, so they stay off there.
 
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod app_cursor;
 #[cfg(unix)]
 mod dbus;
+mod gestures;
 mod hotkeys;
 mod i18n;
 mod icon;
@@ -48,11 +53,14 @@ mod scheduler;
 mod settings;
 #[cfg(windows)]
 mod windows_clicks;
+#[cfg(windows)]
+mod windows_gestures;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::hotkeys::{HotkeyAction, HotkeyBinding};
@@ -291,6 +299,11 @@ struct Agent {
     installed_state: Option<(SystemTime, u64)>,
     /// The hotkeys last handed to the desktop, so unchanged ones stay put.
     hotkeys_synced: Vec<HotkeyBinding>,
+    /// Live switches for the system-wide pointer gestures thread.
+    gesture_config: Arc<crate::gestures::GestureConfig>,
+    /// The pointer gestures thread; stopped and joined before exit so the
+    /// system cursor is restored first.
+    gesture_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 enum Flow {
@@ -334,6 +347,7 @@ impl Agent {
 
     fn reload(&mut self) {
         if let Some(settings) = self.read_if_changed() {
+            self.gesture_config.update(&settings);
             self.scheduler.reload(settings, now());
         }
         let state = stat(&self.themes_path());
@@ -728,6 +742,7 @@ fn main() -> ExitCode {
             ..Settings::default()
         }
     });
+    let gesture_config = Arc::new(gestures::GestureConfig::from_settings(&settings));
     let mut scheduler = Scheduler::new(settings, now());
     if options.resume {
         scheduler.resume(options.next, now(), platform::local_time());
@@ -754,11 +769,21 @@ fn main() -> ExitCode {
         log,
         events,
         options,
+        gesture_config: gesture_config.clone(),
+        gesture_thread: None,
     };
     agent.file_state = stat(&agent.settings_path());
     agent.reload();
+    // The window carries the same gestures for its widgets while it is open
+    // (the agent is stopped then); alone, the agent carries them system-wide.
+    agent.gesture_thread = platform::spawn_gestures(agent.gesture_config.clone());
 
     agent.run(&receiver);
+    // Restore the system cursor before the process goes away.
+    agent.gesture_config.request_stop();
+    if let Some(thread) = agent.gesture_thread.take() {
+        let _ = thread.join();
+    }
     // Nobody answers commands from here on.
     drop(receiver);
     endpoint.close();

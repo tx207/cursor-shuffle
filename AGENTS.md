@@ -10,9 +10,10 @@ The project targets Python 3.10 or later and is licensed under GPL-3.0-only.
 
 ```text
 main.py                  source entry point (stays at the root)
-agent/                   Rust tray agent: tray icon, schedule, per-app cursor rules
-                         and global hotkeys while the window is closed; Linux over
-                         D-Bus, Windows over Win32, no crates
+agent/                   Rust tray agent: tray icon, schedule, per-app cursor rules,
+                         global hotkeys and the typing/shake pointer gestures while
+                         the window is closed; Linux over D-Bus, Windows over Win32,
+                         no crates
 cursor_shuffle/
   app.py                 CLI and GUI bootstrap (headless flags, IPC probes)
   core/                  randomizer (Shuffle Bag, triggers, pins, settings), i18n,
@@ -89,7 +90,14 @@ site/                    GitHub Pages website; `python site/build.py` writes sit
   (ids only, written by `core/agent.py:write_tray_themes` next to
   `tray_themes.json`), falling back to the Quick Apply list when absent.
   Per-app rules stay dormant on Wayland desktops without a focused-window
-  API (only Hyprland and X11 report one).
+  API (only Hyprland and X11 report one). The pointer gestures are mirrored
+  too, system-wide, for when only the agent runs (`gestures.rs` pure
+  detector/controller/settings mirror vs `components/cursor_overrides.py`;
+  `linux/pointer_gestures.rs` dlopens X11/XFixes and polls `XQueryPointer`/
+  `XQueryKeymap`, `windows_gestures.rs` polls `GetCursorPos`/
+  `GetAsyncKeyState` and replaces the system cursor). They stay dormant on
+  Wayland, which exposes neither. The thread restores the system cursor
+  before exit (stop flag + join in `main.rs`).
 - Website copy: `site/content.py`, in both languages; layout: `site/template.html`
   and `site/assets/`. Use only the cursor art rendered by `site/tools/cursors3d/`
   (`models.py`, `render.mjs`, then `export.py`), never third-party packs. `.github/workflows/pages.yml` deploys it from `main`.

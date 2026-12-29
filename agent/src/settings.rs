@@ -30,6 +30,12 @@ pub struct Settings {
     pub pack_hotkeys: Vec<(String, String)>,
     /// Per-app cursor rules: normalized app id to theme id.
     pub app_cursor_mappings: Vec<(String, String)>,
+    /// Hide the pointer while typing, as in the window.
+    pub hide_cursor_while_typing: bool,
+    /// Milliseconds after the last keypress before the pointer returns.
+    pub typing_cursor_delay_ms: u64,
+    /// Enlarge the pointer briefly after a vigorous shake.
+    pub shake_cursor_enlarge: bool,
 }
 
 impl Default for Settings {
@@ -191,6 +197,10 @@ impl Settings {
                 .to_owned(),
             pack_hotkeys: string_map(get("pack_hotkeys")),
             app_cursor_mappings: app_cursor_mappings(get("app_cursor_mappings")),
+            hide_cursor_while_typing: flag(get("hide_cursor_while_typing"), true),
+            typing_cursor_delay_ms: int_in(get("typing_cursor_delay_ms"), 250, 10_000, 1500)
+                as u64,
+            shake_cursor_enlarge: flag(get("shake_cursor_enlarge"), true),
         }
     }
 }
@@ -319,6 +329,22 @@ mod tests {
         assert_eq!(s.interval_secs, 1800.0);
         assert_eq!(s.schedule_times, [(8, 0), (12, 0), (18, 0)]);
         assert!(s.reset_timer_on_manual);
+        // Both pointer gestures default on, like the window's defaults.
+        assert!(s.hide_cursor_while_typing && s.shake_cursor_enlarge);
+        assert_eq!(s.typing_cursor_delay_ms, 1500);
+    }
+
+    #[test]
+    fn pointer_gestures_are_read_like_python_sanitizes_them() {
+        let s = settings(
+            r#"{"hide_cursor_while_typing": false, "shake_cursor_enlarge": 0,
+                "typing_cursor_delay_ms": 99999}"#,
+        );
+        assert!(!s.hide_cursor_while_typing && !s.shake_cursor_enlarge);
+        assert_eq!(s.typing_cursor_delay_ms, 10_000);
+        let s = settings(r#"{"typing_cursor_delay_ms": "soon", "hide_cursor_while_typing": "no"}"#);
+        assert_eq!(s.typing_cursor_delay_ms, 1500);
+        assert!(s.hide_cursor_while_typing);
     }
 
     #[test]
