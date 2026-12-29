@@ -2,6 +2,7 @@
 
 mod clicks;
 mod foreground;
+mod pointer_gestures;
 mod tray;
 
 use std::ffi::{c_char, c_int, c_long};
@@ -105,6 +106,15 @@ pub fn kill_tree(child: &mut Child) {
 }
 
 pub fn allow_foreground() {}
+
+/// Start the system-wide pointer gestures (hide while typing, enlarge on
+/// shake) on their own thread; `None` where they cannot work (Wayland, or
+/// no X11/XFixes), leaving the window's own gestures in charge.
+pub fn spawn_gestures(
+    config: std::sync::Arc<crate::gestures::GestureConfig>,
+) -> Option<std::thread::JoinHandle<()>> {
+    pointer_gestures::spawn(config)
+}
 
 /// The command socket; holding it makes this the only agent of the session.
 pub struct Endpoint {

@@ -56,6 +56,7 @@ from .deps import (  # noqa: F401 - re-exported for patching
     restore_cursor_theme,
     sanitize_appearance,
     sanitize_triggers,
+    sanitize_typing_cursor_delay_ms,
     save_settings_file,
     scan_themes,
     session_display_info,
@@ -91,6 +92,12 @@ from .components.dialogs import (  # noqa: F401
 )
 from .components.library_list import ThemeItemDelegate, ThemeLibraryList  # noqa: F401
 from .main_window import MainWindow  # noqa: F401
+from .components.cursor_overrides import (  # noqa: F401
+    CursorOverrideManager,
+    ShakeCursorEnlarger,
+    ShakeDetector,
+    TypingCursorHider,
+)
 from .components.preview import CursorPreviewWidget  # noqa: F401
 from .components.preview import CheckerboardCanvas  # noqa: F401
 from .components.preview import (  # noqa: F401 - patched by tests / used by dialogs
@@ -120,7 +127,7 @@ import sys  # noqa: E402,F401
 # are the single source of truth.
 __all__ = [
     "BLZ_DOWNLOAD_LINKS", "BLZ_KOFI_LINK_KEYS", "BLZ_KOFI_SHOP_URL", "BLZ_OFFICIAL_LINK_KEYS",
-    "BLZ_VSTHEMES_LINK_KEYS", "BlzGuideDialog", "ButtonFeedbackController",
+    "BLZ_VSTHEMES_LINK_KEYS", "BlzGuideDialog", "ButtonFeedbackController", "CursorOverrideManager",
     "CURSOR_FRIENDLY_NAMES", "CURSOR_FRIENDLY_TRANSLATION_KEYS", "CURSOR_SHUFFLE_STYLESHEET", "CheckerboardCanvas",
     "CUTE_STYLESHEET", "CursorPreviewWidget", "DARK_STYLESHEET", "GlobalMouseClickListener",
     "IPC_SERVER_NAME", "LIGHT_STYLESHEET", "MainWindow", "MissingCursorImportDialog", "RETRO_STYLESHEET",
@@ -135,8 +142,8 @@ __all__ = [
     "is_desktop_launcher_installed", "is_flatpak_cursor_override_enabled", "is_flatpak_override_supported", "is_gnome_shortcut_registered",
     "is_windows", "launch_windows_installer", "load_pending_update", "load_settings_file",
     "parse_xcursor", "plan_shuffle", "register_gnome_custom_shortcut", "remove_appimage_launcher", "remove_preview_cursor_themes",
-    "reset_to_default", "restore_cursor_theme", "sanitize_appearance", "sanitize_triggers", "save_settings_file",
-    "scan_themes", "session_display_info", "set_autostart_enabled", "set_desktop_launcher_installed",
+    "reset_to_default", "restore_cursor_theme", "sanitize_appearance", "sanitize_triggers", "sanitize_typing_cursor_delay_ms", "save_settings_file",
+    "scan_themes", "session_display_info", "set_autostart_enabled", "set_desktop_launcher_installed", "ShakeCursorEnlarger", "ShakeDetector", "TypingCursorHider",
     "set_flatpak_cursor_override", "supports_desktop_cursor_preview", "supports_global_shortcut",
     "sys", "unregister_gnome_custom_shortcut", "update_checks_supported", "update_ini_section", "validate_internal_symlinks",
 ]

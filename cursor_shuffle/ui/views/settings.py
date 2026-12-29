@@ -14,10 +14,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ...core.randomizer import TYPING_CURSOR_DELAY_MAX_MS, TYPING_CURSOR_DELAY_MIN_MS
 from ...platforms.linux import readable_shortcut
 from ..deps import dep
 from ..theme.tokens import AUTO_VIEW_MAX_WIDTH
-from ..components.widgets import HotkeyEdit, SettingsComboBox, make_card
+from ..components.widgets import HotkeyEdit, SettingsComboBox, SettingsSpinBox, make_card
 
 
 class SettingsView:
@@ -165,10 +166,45 @@ class SettingsView:
             window.lang_combo.setCurrentIndex(l_idx)
         window.lang_combo.currentIndexChanged.connect(lambda _i: window._on_language_selected())
 
+        window.hide_cursor_typing_toggle = window._translated_checkbox("chk_hide_cursor_typing")
+        window.hide_cursor_typing_toggle.setChecked(
+            bool(window.settings.get("hide_cursor_while_typing", True))
+        )
+        window.hide_cursor_typing_toggle.toggled.connect(window._on_hide_cursor_typing_toggled)
+
+        window.typing_cursor_delay_spin = SettingsSpinBox()
+        window.typing_cursor_delay_spin.setRange(
+            TYPING_CURSOR_DELAY_MIN_MS, TYPING_CURSOR_DELAY_MAX_MS
+        )
+        window.typing_cursor_delay_spin.setSingleStep(250)
+        window.typing_cursor_delay_spin.setSuffix(" ms")
+        window.typing_cursor_delay_spin.setFixedWidth(120)
+        window.typing_cursor_delay_spin.setValue(
+            dep("sanitize_typing_cursor_delay_ms")(
+                window.settings.get("typing_cursor_delay_ms", 1500)
+            )
+        )
+        window.typing_cursor_delay_spin.setEnabled(window.hide_cursor_typing_toggle.isChecked())
+        window.typing_cursor_delay_spin.valueChanged.connect(window._on_typing_cursor_delay_changed)
+
+        window.shake_cursor_enlarge_toggle = window._translated_checkbox("chk_shake_cursor_enlarge")
+        window.shake_cursor_enlarge_toggle.setChecked(
+            bool(window.settings.get("shake_cursor_enlarge", True))
+        )
+        window.shake_cursor_enlarge_toggle.toggled.connect(window._on_shake_cursor_enlarge_toggled)
+
+        self.cursor_gestures_hint = window._translated_label("lbl_cursor_gestures_hint")
+        self.cursor_gestures_hint.setObjectName("mutedText")
+        self.cursor_gestures_hint.setWordWrap(True)
+
         form.addRow(window.autostart_toggle)
         form.addRow(window.tray_info_lbl)
         window._add_translated_form_row(form, "lbl_close_action", window.close_behavior_combo)
         window._add_translated_form_row(form, "lbl_language", window.lang_combo)
+        form.addRow(window.hide_cursor_typing_toggle)
+        window._add_translated_form_row(form, "lbl_typing_cursor_delay", window.typing_cursor_delay_spin)
+        form.addRow(window.shake_cursor_enlarge_toggle)
+        form.addRow(self.cursor_gestures_hint)
         self.column.addWidget(card)
 
 

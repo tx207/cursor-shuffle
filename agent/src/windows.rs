@@ -353,6 +353,12 @@ pub fn kill_tree(child: &mut Child) {
 }
 
 /// Let the window we are about to start come to the front.
+/// Start the system-wide pointer gestures (hide while typing, enlarge on
+/// shake) on their own thread.
+pub fn spawn_gestures(config: Arc<crate::gestures::GestureConfig>) -> Option<JoinHandle<()>> {
+    crate::windows_gestures::spawn(config)
+}
+
 pub fn allow_foreground() {
     // SAFETY: takes no pointers; -1 is ASFW_ANY.
     unsafe {

@@ -463,6 +463,10 @@ class CursorPreviewWidget(QFrame):
         self._preview_cursor_active = False
         self._active_tile_index: int | None = None
         self._override_applied = False
+        # Optional CursorOverrideManager.set_preview_cursor: when set, pushes
+        # and pops go through it so the preview shares the one override stack
+        # with the typing/shake gestures instead of popping their cursor.
+        self._override_handler = None
         self._swallow_release = False
         self._in_filter = False
         # NOTE: Do NOT install an app-wide event filter here.  On Python 3.14
@@ -759,7 +763,15 @@ class CursorPreviewWidget(QFrame):
             node = node.parentWidget()
         return None
 
+    def set_override_handler(self, handler) -> None:
+        """Route override pushes through ``handler(cursor_or_None)`` if given."""
+        self._override_handler = handler
+
     def _apply_override_cursor(self, cursor: QCursor) -> None:
+        if self._override_handler is not None:
+            self._override_handler(cursor)
+            self._override_applied = True
+            return
         if self._override_applied:
             QApplication.changeOverrideCursor(cursor)
             return
@@ -821,7 +833,10 @@ class CursorPreviewWidget(QFrame):
         self._swallow_release = False
         if self._override_applied:
             self._override_applied = False
-            QApplication.restoreOverrideCursor()
+            if self._override_handler is not None:
+                self._override_handler(None)
+            else:
+                QApplication.restoreOverrideCursor()
         if hasattr(self, "hint_lbl"):
             self._update_hint()
         if was_active:

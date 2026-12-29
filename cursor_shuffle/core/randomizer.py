@@ -44,6 +44,13 @@ DEFAULT_TRIGGERS: tuple[str, ...] = ("timer", "per_role")
 # Manual presses bypass the cooldown between automatic rotations.
 AUTO_TRIGGER_COOLDOWN_SECONDS = 20.0
 
+# While typing in a text field the pointer hides; this is how long after the
+# last keypress it takes to come back (a short wait, so it does not flicker
+# between keystrokes).
+TYPING_CURSOR_DELAY_MIN_MS = 250
+TYPING_CURSOR_DELAY_MAX_MS = 10_000
+TYPING_CURSOR_DELAY_DEFAULT_MS = 1500
+
 # Generated Mixed packs are never shuffle sources.
 MIXED_THEME_ID = "CursorShuffleMixed"
 MIXED_THEME_NAME = "Cursor Shuffle - Mixed"
@@ -152,6 +159,9 @@ def default_settings() -> dict:
         "close_behavior": "auto",
         "preview_inherit_parent": True,
         "instant_size_apply": True,
+        "hide_cursor_while_typing": True,
+        "typing_cursor_delay_ms": TYPING_CURSOR_DELAY_DEFAULT_MS,
+        "shake_cursor_enlarge": True,
         "cursor_mappings": {},
         "custom_cursor_base_id": "",
         "language": "auto",
@@ -358,6 +368,9 @@ def sanitize_settings(settings: dict) -> None:
     for key in ("pinned_roles", "active_role_assignments", "per_role_last_assignments"):
         settings[key] = canonical_role_assignments(settings[key])
     settings["appearance"] = sanitize_appearance(settings["appearance"])
+    settings["typing_cursor_delay_ms"] = sanitize_typing_cursor_delay_ms(
+        settings["typing_cursor_delay_ms"]
+    )
     if not isinstance(settings["sidebar_compact"], bool):
         settings["sidebar_compact"] = None
     for key in ("random_included", "shuffle_bag", "shuffle_history"):
@@ -466,6 +479,17 @@ def sanitize_appearance(mode: object) -> str:
     """Normalize the persisted ``appearance`` setting to dark/light/cute/retro/system."""
     value = str(mode or "").strip().lower()
     return value if value in APPEARANCE_MODES else "dark"
+
+
+def sanitize_typing_cursor_delay_ms(value: object) -> int:
+    """Clamp the wait before the pointer returns after typing stops."""
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return TYPING_CURSOR_DELAY_DEFAULT_MS
+    if not math.isfinite(number):
+        return TYPING_CURSOR_DELAY_DEFAULT_MS
+    return max(TYPING_CURSOR_DELAY_MIN_MS, min(TYPING_CURSOR_DELAY_MAX_MS, int(round(number))))
 
 
 def sanitize_triggers(triggers: object) -> list[str]:
