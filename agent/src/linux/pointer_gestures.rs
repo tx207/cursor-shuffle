@@ -152,11 +152,7 @@ impl XGestures {
                 root_window: symbol!(x11_library, c"XRootWindow", RootWindowFn),
                 query_pointer: symbol!(x11_library, c"XQueryPointer", QueryPointer),
                 query_keymap: symbol!(x11_library, c"XQueryKeymap", QueryKeymap),
-                keysym_to_keycode: symbol!(
-                    x11_library,
-                    c"XKeysymToKeycode",
-                    KeysymToKeycode
-                ),
+                keysym_to_keycode: symbol!(x11_library, c"XKeysymToKeycode", KeysymToKeycode),
             };
             let fixes_library = dlopen(c"libXfixes.so.3".as_ptr(), RTLD_NOW);
             let fixes_library = if fixes_library.is_null() {
