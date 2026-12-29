@@ -481,7 +481,10 @@ mod tests {
             controller.sample(None, true, 1000, on),
             DesiredCursor::Hidden
         );
-        let no_hide = GestureSettings { hide_while_typing: false, ..on };
+        let no_hide = GestureSettings {
+            hide_while_typing: false,
+            ..on
+        };
         assert_eq!(
             controller.sample(None, false, 1016, no_hide),
             DesiredCursor::Normal
@@ -495,9 +498,14 @@ mod tests {
                 on,
             );
         }
-        let no_shake = GestureSettings { shake_enlarge: false, ..on };
+        let no_shake = GestureSettings {
+            shake_enlarge: false,
+            ..on
+        };
+        // Past the typing delay too (last keypress at 1000), so the
+        // pointer returns fully instead of falling back to hidden.
         assert_eq!(
-            controller.sample(Some((200.0, 0.0)), false, 2200, no_shake),
+            controller.sample(Some((200.0, 0.0)), false, 2600, no_shake),
             DesiredCursor::Normal
         );
     }
