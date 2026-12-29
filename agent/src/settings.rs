@@ -198,8 +198,7 @@ impl Settings {
             pack_hotkeys: string_map(get("pack_hotkeys")),
             app_cursor_mappings: app_cursor_mappings(get("app_cursor_mappings")),
             hide_cursor_while_typing: flag(get("hide_cursor_while_typing"), true),
-            typing_cursor_delay_ms: int_in(get("typing_cursor_delay_ms"), 250, 10_000, 1500)
-                as u64,
+            typing_cursor_delay_ms: int_in(get("typing_cursor_delay_ms"), 250, 10_000, 1500) as u64,
             shake_cursor_enlarge: flag(get("shake_cursor_enlarge"), true),
         }
     }

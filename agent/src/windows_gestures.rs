@@ -330,11 +330,7 @@ impl WinGestures {
                 }
                 return std::ptr::null_mut();
             }
-            std::ptr::copy_nonoverlapping(
-                scaled.as_ptr(),
-                scaled_bits.cast::<u32>(),
-                scaled.len(),
-            );
+            std::ptr::copy_nonoverlapping(scaled.as_ptr(), scaled_bits.cast::<u32>(), scaled.len());
             let zeros = vec![0u8; (scaled_w as usize).div_ceil(16) * 2 * scaled_h as usize];
             let mask = CreateBitmap(
                 scaled_w as i32,

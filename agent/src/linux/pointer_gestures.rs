@@ -288,8 +288,12 @@ impl XGestures {
         let Some(original) = self.original.clone() else {
             return;
         };
-        let (pixels, width, height) =
-            scale_argb_nearest(&original.pixels, original.width, original.height, SHAKE_TARGET_PX);
+        let (pixels, width, height) = scale_argb_nearest(
+            &original.pixels,
+            original.width,
+            original.height,
+            SHAKE_TARGET_PX,
+        );
         if pixels.is_empty() {
             return;
         }
