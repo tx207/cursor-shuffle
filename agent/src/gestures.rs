@@ -473,6 +473,36 @@ mod tests {
     }
 
     #[test]
+    fn turning_gestures_off_mid_effect_restores_the_pointer() {
+        let mut controller = GestureController::new();
+        let on = settings();
+        // Hidden by typing, then the setting goes off: back at once.
+        assert_eq!(
+            controller.sample(None, true, 1000, on),
+            DesiredCursor::Hidden
+        );
+        let no_hide = GestureSettings { hide_while_typing: false, ..on };
+        assert_eq!(
+            controller.sample(None, false, 1016, no_hide),
+            DesiredCursor::Normal
+        );
+        // Enlarged by a shake, then shake goes off: back at once.
+        for i in 0..10 {
+            controller.sample(
+                Some((if i % 2 == 0 { 0.0 } else { 200.0 }, 0.0)),
+                false,
+                2000 + i * 16,
+                on,
+            );
+        }
+        let no_shake = GestureSettings { shake_enlarge: false, ..on };
+        assert_eq!(
+            controller.sample(Some((200.0, 0.0)), false, 2200, no_shake),
+            DesiredCursor::Normal
+        );
+    }
+
+    #[test]
     fn scale_up_reaches_the_target_longest_side() {
         let src = vec![0xAABB_CCDD; 16 * 16];
         let (dst, w, h) = scale_argb_nearest(&src, 16, 16, 112);

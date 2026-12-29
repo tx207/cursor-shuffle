@@ -336,7 +336,13 @@ impl Agent {
         }
         self.file_state = state;
         match settings::load(&self.settings_path()) {
-            Ok(settings) => Some(settings),
+            Ok(settings) => {
+                // Every path that adopts fresh settings goes through here
+                // (the reload loop and finished jobs alike), so the live
+                // gesture switches cannot miss a change.
+                self.gesture_config.update(&settings);
+                Some(settings)
+            }
             Err(e) => {
                 // Keep going on what we had; the next write is picked up.
                 self.log.line(&format!("cannot read settings: {e}"));
@@ -347,7 +353,6 @@ impl Agent {
 
     fn reload(&mut self) {
         if let Some(settings) = self.read_if_changed() {
-            self.gesture_config.update(&settings);
             self.scheduler.reload(settings, now());
         }
         let state = stat(&self.themes_path());

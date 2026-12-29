@@ -217,6 +217,12 @@ impl WinGestures {
     }
 
     fn apply_enlarged(&mut self) {
+        if self.applied == DesiredCursor::Hidden {
+            // The cursor on screen is our blank one; capturing it would
+            // enlarge nothing. Put the user's scheme back first so the
+            // enlarged copy is drawn from their real cursor.
+            self.restore_system();
+        }
         let icon = self.build_enlarged();
         if icon.is_null() {
             return;
@@ -353,6 +359,14 @@ impl WinGestures {
         }
     }
 
+    /// Whether a restore is (still) owed: a hidden/enlarged cursor showing,
+    /// or our handles left over from an earlier failed restore.
+    fn needs_restore(&self) -> bool {
+        self.applied != DesiredCursor::Normal
+            || !self.blank_cursor.is_null()
+            || !self.enlarged_icon.is_null()
+    }
+
     fn restore_system(&mut self) {
         // SAFETY: SPI_SETCURSORS reloads the cursor scheme (pvParam is
         // ignored for it); our handles are only dropped once it succeeded.
@@ -405,7 +419,7 @@ impl GesturePlatform for WinGestures {
     }
 
     fn restore(&mut self) {
-        if self.applied != DesiredCursor::Normal {
+        if self.needs_restore() {
             self.apply(DesiredCursor::Normal);
         }
     }
@@ -413,7 +427,7 @@ impl GesturePlatform for WinGestures {
 
 impl Drop for WinGestures {
     fn drop(&mut self) {
-        if self.applied != DesiredCursor::Normal {
+        if self.needs_restore() {
             self.apply(DesiredCursor::Normal);
         }
     }

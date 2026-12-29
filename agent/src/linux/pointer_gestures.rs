@@ -50,15 +50,24 @@ type SetCursorImage = unsafe extern "C" fn(Display, *const CursorImage);
 type DestroyCursorImage = unsafe extern "C" fn(Display, *mut CursorImage);
 type HideShowCursor = unsafe extern "C" fn(Display, Window);
 
+/// The `XFixesCursorImage` from <X11/extensions/Xfixes.h>: `x`/`y` are the
+/// cursor position in a fetched image (the hotspot for one being set),
+/// `xhot`/`yhot` the hotspot, and `pixels` one `unsigned long` per pixel —
+/// 32-bit ARGB in the low half on LP64, as libXfixes reads and writes them
+/// with `Data32`/`_XRead32`. The trailing fields are the version >= 2 ones.
 #[repr(C)]
-#[allow(dead_code)] // the XFixes layout; xdisplay is write-only for the server
+#[allow(dead_code)] // full libXfixes layout; only some fields are read back
 struct CursorImage {
     x: i16,
     y: i16,
     width: u16,
     height: u16,
-    xdisplay: usize,
-    pixels: *mut u32,
+    xhot: u16,
+    yhot: u16,
+    cursor_serial: std::ffi::c_ulong,
+    pixels: *mut std::ffi::c_ulong,
+    atom: std::ffi::c_ulong,
+    name: *const c_char,
 }
 
 struct X11 {
@@ -237,16 +246,20 @@ impl XGestures {
             let width = u32::from(image.width);
             let height = u32::from(image.height);
             let count = width as usize * height as usize;
+            // One `unsigned long` per pixel, ARGB in the low 32 bits.
             let pixels = if count == 0 || image.pixels.is_null() {
                 Vec::new()
             } else {
-                std::slice::from_raw_parts(image.pixels, count).to_vec()
+                std::slice::from_raw_parts(image.pixels, count)
+                    .iter()
+                    .map(|&pixel| pixel as u32)
+                    .collect()
             };
             let owned = OwnedImage {
                 width,
                 height,
-                hotspot_x: image.x,
-                hotspot_y: image.y,
+                hotspot_x: image.xhot as i16,
+                hotspot_y: image.yhot as i16,
                 pixels,
             };
             (self.fixes.destroy_cursor_image)(self.display, ptr);
@@ -255,21 +268,41 @@ impl XGestures {
     }
 
     fn set_image(&self, image: &OwnedImage) {
+        // libXfixes sends the pixels with Data32, one `unsigned long` each.
+        let pixels: Vec<std::ffi::c_ulong> = image
+            .pixels
+            .iter()
+            .map(|&pixel| std::ffi::c_ulong::from(pixel))
+            .collect();
         let cursor = CursorImage {
             x: image.hotspot_x,
             y: image.hotspot_y,
             width: u16::try_from(image.width).unwrap_or(u16::MAX),
             height: u16::try_from(image.height).unwrap_or(u16::MAX),
-            xdisplay: self.display as usize,
-            pixels: image.pixels.as_ptr().cast_mut(),
+            xhot: image.hotspot_x.max(0) as u16,
+            yhot: image.hotspot_y.max(0) as u16,
+            cursor_serial: 0,
+            pixels: pixels.as_ptr().cast_mut(),
+            atom: 0,
+            name: std::ptr::null(),
         };
-        // SAFETY: the pixel buffer outlives the call; XFixes copies it.
+        // SAFETY: the pixel buffer outlives the call; XFixes copies it
+        // into the request before returning.
         unsafe {
             (self.fixes.set_cursor_image)(self.display, &cursor);
         }
     }
 
     fn apply_enlarged(&mut self) {
+        if self.applied == DesiredCursor::Hidden {
+            // Fetching while hidden would capture the hidden (blank) image
+            // and scaling that would enlarge nothing; show the pointer
+            // first so the real cursor is what gets read.
+            // SAFETY: the display and root window are open.
+            unsafe {
+                (self.fixes.show_cursor)(self.display, self.root);
+            }
+        }
         if self.original.is_none() {
             self.original = self.fetch_image();
         }
@@ -380,6 +413,11 @@ impl GesturePlatform for XGestures {
 
 impl Drop for XGestures {
     fn drop(&mut self) {
+        // The poll loop restores before stopping, but put the pointer back
+        // here too so no exit path can leave it hidden or enlarged.
+        if self.applied != DesiredCursor::Normal {
+            self.restore_image();
+        }
         // SAFETY: function pointers and the display are used for the last
         // time here, before the libraries are unloaded.
         unsafe {
