@@ -3,6 +3,7 @@
 mod clicks;
 mod foreground;
 mod pointer_gestures;
+mod wayland_gestures;
 mod tray;
 
 use std::ffi::{c_char, c_int, c_long};
@@ -107,13 +108,25 @@ pub fn kill_tree(child: &mut Child) {
 
 pub fn allow_foreground() {}
 
-/// Start the system-wide pointer gestures (hide while typing, enlarge on
-/// shake) on their own thread; `None` where they cannot work (Wayland, or
-/// no X11/XFixes), leaving the window's own gestures in charge.
+/// Start system-wide pointer gestures. X11 keeps its native XFixes
+/// backend; GNOME Wayland uses AT-SPI for typing events and the Shell bridge
+/// for pointer visibility. Other Wayland compositors remain unsupported.
 pub fn spawn_gestures(
     config: std::sync::Arc<crate::gestures::GestureConfig>,
 ) -> Option<std::thread::JoinHandle<()>> {
-    pointer_gestures::spawn(config)
+    let wayland = env_lower("XDG_SESSION_TYPE") == "wayland"
+        || !env_lower("WAYLAND_DISPLAY").is_empty();
+    if !wayland {
+        return pointer_gestures::spawn(config);
+    }
+
+    let desktop = env_lower("XDG_CURRENT_DESKTOP") + " " + &env_lower("DESKTOP_SESSION");
+    if desktop.contains("gnome") {
+        wayland_gestures::spawn(config)
+    } else {
+        eprintln!("system-wide typing gestures are not supported on this Wayland compositor");
+        None
+    }
 }
 
 /// The command socket; holding it makes this the only agent of the session.
