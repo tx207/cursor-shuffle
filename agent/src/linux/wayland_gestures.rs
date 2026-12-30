@@ -164,42 +164,41 @@ impl WaylandGestures {
     }
 
     fn handle_event(&mut self, message: Message) -> bool {
-        match message.member.as_deref() {
-            Some("StateChanged") => {
-                // AT-SPI StateChanged metadata is (state, detail1, detail2,
-                // any_data, properties). Only the focused flag is read.
-                let Some(path) = message.path else {
-                    return false;
-                };
-                let focused_state = match message.body.as_slice() {
-                    [Value::Str(state), Value::I32(value), ..] if state == "focused" => {
-                        Some(*value != 0)
-                    }
-                    [Value::Str(state), Value::Bool(value), ..] if state == "focused" => {
-                        Some(*value)
-                    }
-                    _ => None,
-                };
-                if let Some(focused) = focused_state {
-                    if focused {
-                        self.focused_path = Some(path);
-                    } else if self.focused_path.as_deref() == Some(path.as_str()) {
-                        self.focused_path = None;
-                    }
+        handle_atspi_event(&mut self.focused_path, message)
+    }
+
+}
+
+/// Process only the accessibility event metadata needed by the gesture state
+/// machine. TextChanged bodies are deliberately never inspected.
+fn handle_atspi_event(focused_path: &mut Option<String>, message: Message) -> bool {
+    match message.member.as_deref() {
+        Some("StateChanged") => {
+            let Some(path) = message.path else {
+                return false;
+            };
+            let focused_state = match message.body.as_slice() {
+                [Value::Str(state), Value::I32(value), ..] if state == "focused" => {
+                    Some(*value != 0)
                 }
-                false
+                [Value::Str(state), Value::Bool(value), ..] if state == "focused" => {
+                    Some(*value)
+                }
+                _ => None,
+            };
+            if let Some(focused) = focused_state {
+                if focused {
+                    *focused_path = Some(path);
+                } else if focused_path.as_deref() == Some(path.as_str()) {
+                    *focused_path = None;
+                }
             }
-            Some("TextChanged") => {
-                // Intentionally do not read message.body: it can contain the
-                // actual inserted/deleted characters. Match the focused
-                // accessible object when AT-SPI has reported one; if a
-                // toolkit omits focus state, retain the event as a fallback.
-                self.focused_path
-                    .as_deref()
-                    .is_none_or(|focused| message.path.as_deref() == Some(focused))
-            }
-            _ => false,
+            false
         }
+        Some("TextChanged") => focused_path
+            .as_deref()
+            .is_none_or(|focused| message.path.as_deref() == Some(focused)),
+        _ => false,
     }
 }
 
@@ -262,37 +261,65 @@ pub fn spawn(config: Arc<GestureConfig>) -> Option<JoinHandle<()>> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn text_change_events_do_not_require_reading_text_payloads() {
-        let (tx, rx) = mpsc::channel();
-        let mut gestures = WaylandGestures {
-            // These tests exercise only the event filter; a live session bus
-            // is not needed. No Bus constructor is exposed for fake objects.
-            shell_bus: unavailable_bus(),
-            a11y_bus: unavailable_bus(),
-            events: rx,
-            focused_path: Some("/org/example/editor/input".into()),
-            hidden: false,
-            text_registered: false,
-            focus_registered: false,
-        };
-        let event = Message {
+    fn event(member: &str, path: &str, body: Vec<Value>) -> Message {
+        Message {
             kind: wire::SIGNAL,
-            path: Some("/org/example/editor/input".into()),
+            path: Some(path.into()),
             interface: Some("org.a11y.atspi.Event.Object".into()),
-            member: Some("TextChanged".into()),
-            // The payload is deliberately empty in this unit test. Runtime
-            // handling never examines TextChanged bodies.
-            body: Vec::new(),
+            member: Some(member.into()),
+            body,
             ..Message::default()
-        };
-        tx.send(event).unwrap();
-        assert!(matches!(gestures.events.try_recv(), Ok(_)));
+        }
     }
 
-    // Bus deliberately has no public fake constructor. Keeping signal parsing
-    // tests at the pure helper level avoids opening a real user's session bus.
-    fn unavailable_bus() -> Bus {
-        panic!("not used by unit tests")
+    #[test]
+    fn focused_text_change_is_detected_without_reading_its_body() {
+        let mut focused = Some("/org/example/editor/input".to_owned());
+        let text_changed = event(
+            "TextChanged",
+            "/org/example/editor/input",
+            Vec::new(),
+        );
+        assert!(handle_atspi_event(&mut focused, text_changed));
+    }
+
+    #[test]
+    fn text_changes_from_background_widgets_are_ignored_when_focus_is_known() {
+        let mut focused = Some("/org/example/editor/input".to_owned());
+        let background_change = event(
+            "TextChanged",
+            "/org/example/background/notification",
+            Vec::new(),
+        );
+        assert!(!handle_atspi_event(&mut focused, background_change));
+    }
+
+    #[test]
+    fn focused_state_events_track_the_active_accessible_object() {
+        let mut focused = None;
+        let focus_event = event(
+            "StateChanged",
+            "/org/example/editor/input",
+            vec![Value::str("focused"), Value::I32(1), Value::I32(0)],
+        );
+        assert!(!handle_atspi_event(&mut focused, focus_event));
+        assert_eq!(
+            focused.as_deref(),
+            Some("/org/example/editor/input")
+        );
+
+        let text_changed = event(
+            "TextChanged",
+            "/org/example/editor/input",
+            Vec::new(),
+        );
+        assert!(handle_atspi_event(&mut focused, text_changed));
+    }
+
+    #[test]
+    fn text_events_are_used_as_a_fallback_when_focus_events_are_unavailable() {
+        let mut focused = None;
+        let text_changed = event("TextChanged", "/org/example/editor/input", Vec::new());
+        assert!(handle_atspi_event(&mut focused, text_changed));
     }
 }
