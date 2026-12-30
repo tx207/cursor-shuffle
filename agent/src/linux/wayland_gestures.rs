@@ -6,7 +6,7 @@
 //! hide the compositor's pointer.
 
 use std::io;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -47,13 +47,7 @@ fn registry_call(bus: &mut Bus, member: &str, event: &str) -> io::Result<()> {
 }
 
 fn shell_call(bus: &mut Bus, member: &str, body: Vec<Value>) -> io::Result<Vec<Value>> {
-    bus.call(Message::call(
-        SHELL_BUS_NAME,
-        SHELL_OBJECT_PATH,
-        SHELL_INTERFACE,
-        member,
-    )
-    .with(body))
+    bus.call(Message::call(SHELL_BUS_NAME, SHELL_OBJECT_PATH, SHELL_INTERFACE, member).with(body))
 }
 
 struct WaylandGestures {
@@ -123,8 +117,7 @@ impl WaylandGestures {
                 // Do not log or forward event bodies to the app. The consumer
                 // only checks signal headers and the focused object's path.
                 let relevant = message.kind == wire::SIGNAL
-                    && message.interface.as_deref()
-                        == Some("org.a11y.atspi.Event.Object")
+                    && message.interface.as_deref() == Some("org.a11y.atspi.Event.Object")
                     && matches!(
                         message.member.as_deref(),
                         Some("TextChanged") | Some("StateChanged")
@@ -181,9 +174,7 @@ fn handle_atspi_event(focused_path: &mut Option<String>, message: Message) -> bo
                 [Value::Str(state), Value::I32(value), ..] if state == "focused" => {
                     Some(*value != 0)
                 }
-                [Value::Str(state), Value::Bool(value), ..] if state == "focused" => {
-                    Some(*value)
-                }
+                [Value::Str(state), Value::Bool(value), ..] if state == "focused" => Some(*value),
                 _ => None,
             };
             if let Some(focused) = focused_state {
@@ -223,11 +214,8 @@ impl GesturePlatform for WaylandGestures {
 
     fn typing_edge(&mut self) -> bool {
         let mut typing = false;
-        loop {
-            match self.events.try_recv() {
-                Ok(message) => typing |= self.handle_event(message),
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
-            }
+        while let Ok(message) = self.events.try_recv() {
+            typing |= self.handle_event(message);
         }
         typing
     }
@@ -287,11 +275,7 @@ mod tests {
     #[test]
     fn focused_text_change_is_detected_without_reading_its_body() {
         let mut focused = Some("/org/example/editor/input".to_owned());
-        let text_changed = event(
-            "TextChanged",
-            "/org/example/editor/input",
-            Vec::new(),
-        );
+        let text_changed = event("TextChanged", "/org/example/editor/input", Vec::new());
         assert!(handle_atspi_event(&mut focused, text_changed));
     }
 
@@ -315,10 +299,7 @@ mod tests {
             vec![Value::str("focused"), Value::I32(1), Value::I32(0)],
         );
         assert!(!handle_atspi_event(&mut focused, focus_event));
-        assert_eq!(
-            focused.as_deref(),
-            Some("/org/example/editor/input")
-        );
+        assert_eq!(focused.as_deref(), Some("/org/example/editor/input"));
 
         let text_changed = event(
             "TextChanged",
