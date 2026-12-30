@@ -1,7 +1,8 @@
 //! GNOME Wayland typing detection through AT-SPI and a tiny Shell bridge.
 //!
-//! AT-SPI runs on its own D-Bus. We subscribe only to event metadata and never
-//! inspect, store, or log the text payload carried by TextChanged signals.
+//! AT-SPI runs on its own D-Bus. The shared wire decoder transiently parses
+//! incoming signal bodies, but TextChanged contents are discarded in the callback
+//! before queueing; gesture logic never examines or retains typed characters.
 //! GNOME Shell owns cursor visibility because ordinary Wayland clients cannot
 //! hide the compositor's pointer.
 
@@ -114,8 +115,8 @@ impl WaylandGestures {
         let (event_tx, events) = mpsc::channel();
         let mut a11y_bus = Bus::connect(&address, super::uid(), move |message| {
             if let Some(message) = message {
-                // Do not log or forward event bodies to the app. The consumer
-                // only checks signal headers and the focused object's path.
+                // TextChanged carries text, so retain only its source path.
+                // StateChanged keeps just the state name and its boolean detail.
                 let relevant = message.kind == wire::SIGNAL
                     && message.interface.as_deref() == Some("org.a11y.atspi.Event.Object")
                     && matches!(
