@@ -26,7 +26,6 @@ On Wayland, log out and back in if GNOME Shell does not load a newly copied
 extension in the current session. The AppImage launcher installs and enables
 the bundled copy automatically on GNOME Wayland.
 
-The extension uses Mutter's `inhibit_cursor_visibility()` /
-`uninhibit_cursor_visibility()` API where available. Older GNOME releases use
-the legacy `set_pointer_visible()` compatibility path. Other Wayland
-compositors are not supported by this bridge.
+The extension requires GNOME Shell 49 or newer and uses Mutter's
+`inhibit_cursor_visibility()` / `uninhibit_cursor_visibility()` API. Other
+Wayland compositors and older GNOME releases are not supported by this bridge.
