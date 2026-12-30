@@ -159,7 +159,6 @@ impl WaylandGestures {
     fn handle_event(&mut self, message: Message) -> bool {
         handle_atspi_event(&mut self.focused_path, message)
     }
-
 }
 
 /// Process only the accessibility event metadata needed by the gesture state
@@ -301,11 +300,7 @@ mod tests {
         assert!(!handle_atspi_event(&mut focused, focus_event));
         assert_eq!(focused.as_deref(), Some("/org/example/editor/input"));
 
-        let text_changed = event(
-            "TextChanged",
-            "/org/example/editor/input",
-            Vec::new(),
-        );
+        let text_changed = event("TextChanged", "/org/example/editor/input", Vec::new());
         assert!(handle_atspi_event(&mut focused, text_changed));
     }
 
