@@ -4,14 +4,9 @@
   "description": "Provides the GNOME Shell cursor-visibility bridge for Cursor Shuffle's typing gesture.",
   "version": 1,
   "shell-version": [
-    "45",
-    "46",
-    "47",
-    "48",
     "49",
     "50",
-    "51",
-    "52"
+    "51"
   ],
   "url": "https://github.com/tx207/cursor-shuffle"
 }
