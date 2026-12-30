@@ -1,4 +1,5 @@
 import Gio from 'gi://Gio';
+import Meta from 'gi://Meta';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const EXTENSION_BUS_NAME = 'io.github.tx207.CursorShuffle.Extension';
@@ -20,8 +21,8 @@ const DBUS_INTERFACE = `
 export default class CursorShuffleExtension extends Extension {
     enable() {
         this._hidden = false;
-        this._usingInhibitor = false;
-        this._tracker = global.backend.get_cursor_tracker();
+        this._tracker = global.backend.get_cursor_tracker?.() ??
+            Meta.CursorTracker.get_for_display(global.display);
 
         this._exported = Gio.DBusExportedObject.wrapJSObject(DBUS_INTERFACE, this);
         this._ownerId = Gio.bus_own_name(
@@ -75,10 +76,9 @@ export default class CursorShuffleExtension extends Extension {
     }
 
     _supportsVisibilityControl() {
-        return Boolean(this._tracker) && (
-            typeof this._tracker.inhibit_cursor_visibility === 'function' ||
-            typeof this._tracker.set_pointer_visible === 'function'
-        );
+        return Boolean(this._tracker) &&
+            typeof this._tracker.inhibit_cursor_visibility === 'function' &&
+            typeof this._tracker.uninhibit_cursor_visibility === 'function';
     }
 
     _setHidden(hidden) {
@@ -88,23 +88,10 @@ export default class CursorShuffleExtension extends Extension {
         if (!this._supportsVisibilityControl())
             throw new Error('This Mutter version has no cursor visibility API');
 
-        if (hidden) {
-            if (typeof this._tracker.inhibit_cursor_visibility === 'function') {
-                // GNOME 49+: reference-counted, compositor-level inhibition
-                // remains effective when the pointer moves.
-                this._tracker.inhibit_cursor_visibility();
-                this._usingInhibitor = true;
-            } else {
-                // Compatibility path for older GNOME Shell releases.
-                this._tracker.set_pointer_visible(false);
-                this._usingInhibitor = false;
-            }
-        } else if (this._usingInhibitor) {
+        if (hidden)
+            this._tracker.inhibit_cursor_visibility();
+        else
             this._tracker.uninhibit_cursor_visibility();
-            this._usingInhibitor = false;
-        } else if (typeof this._tracker.set_pointer_visible === 'function') {
-            this._tracker.set_pointer_visible(true);
-        }
 
         this._hidden = hidden;
     }
