@@ -167,6 +167,17 @@ jobs:
             gh pr comment "$PR_NUMBER" --body-file report.md || true
           fi
 
+  gnome-shell-extension:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Validate GNOME extension metadata
+        run: python -m json.tool packaging/gnome-shell-extension/metadata.json >/dev/null
+      - name: Check GNOME extension JavaScript syntax
+        run: node --input-type=module --check < packaging/gnome-shell-extension/extension.js
+      - name: Check AppImage build script syntax
+        run: bash -n packaging/linux/build-appimage.sh
+
   metadata:
     runs-on: ubuntu-24.04
     steps:

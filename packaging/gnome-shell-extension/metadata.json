@@ -1,0 +1,12 @@
+{
+  "uuid": "cursor-shuffle@tx207.github.io",
+  "name": "Cursor Shuffle",
+  "description": "Provides the GNOME Shell cursor-visibility bridge for Cursor Shuffle's typing gesture.",
+  "version": 1,
+  "shell-version": [
+    "49",
+    "50",
+    "51"
+  ],
+  "url": "https://github.com/tx207/cursor-shuffle"
+}

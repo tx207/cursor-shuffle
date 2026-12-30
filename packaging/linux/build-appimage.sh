@@ -60,7 +60,8 @@ mkdir -p \
     "$APPDIR/usr/bin" \
     "$APPDIR/usr/share/applications" \
     "$APPDIR/usr/share/icons/hicolor/scalable/apps" \
-    "$APPDIR/usr/share/metainfo"
+    "$APPDIR/usr/share/metainfo" \
+    "$APPDIR/usr/share/cursor-shuffle/gnome-shell-extension"
 
 cp -a "$DIST_DIR/." "$APPDIR/usr/bin/"
 cp "$ROOT/data/$APP_ID.desktop" "$APPDIR/$APP_ID.desktop"
@@ -73,6 +74,8 @@ cp "$ROOT/data/icons/hicolor/scalable/apps/$APP_ID.svg" \
     "$APPDIR/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
 cp "$ROOT/data/$APP_ID.metainfo.xml" \
     "$APPDIR/usr/share/metainfo/$APP_ID.metainfo.xml"
+cp -a "$ROOT/packaging/gnome-shell-extension/." \
+    "$APPDIR/usr/share/cursor-shuffle/gnome-shell-extension/"
 
 # ---------------------------------------------------------------------------
 # Slim the AppDir: drop everything the app does not use at runtime.
@@ -137,6 +140,28 @@ export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-xcb}"
 
 APP_ID="io.github.tx207.cursor-shuffle"
 APPIMAGE_PATH="${APPIMAGE:-}"
+# Install the bundled GNOME bridge per-user on GNOME Wayland. It is a
+# Shell extension, not a system service; no root permission is needed.
+if [ "${CURSOR_SHUFFLE_FROM_AGENT:-}" != "1" ] && \
+    [[ "${XDG_CURRENT_DESKTOP:-} ${DESKTOP_SESSION:-}" =~ [Gg][Nn][Oo][Mm][Ee] ]] && \
+    { [ "${XDG_SESSION_TYPE:-}" = "wayland" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
+    EXTENSION_UUID="cursor-shuffle@tx207.github.io"
+    EXTENSION_SOURCE="$HERE/usr/share/cursor-shuffle/gnome-shell-extension"
+    EXTENSIONS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions"
+    EXTENSION_DEST="$EXTENSIONS_DIR/$EXTENSION_UUID"
+    if [ -d "$EXTENSION_SOURCE" ] && command -v gnome-extensions >/dev/null 2>&1; then
+        if mkdir -p "$EXTENSION_DEST" && cp -a "$EXTENSION_SOURCE/." "$EXTENSION_DEST/"; then
+            if ! gnome-extensions enable "$EXTENSION_UUID"; then
+                echo "Warning: GNOME Shell could not enable the Cursor Shuffle bridge." >&2
+                echo "Enable it with: gnome-extensions enable $EXTENSION_UUID" >&2
+            fi
+        else
+            echo "Warning: could not install the per-user GNOME Shell bridge." >&2
+        fi
+    else
+        echo "Warning: gnome-extensions was not found; the Wayland typing gesture is unavailable." >&2
+    fi
+fi
 # The tray agent's background commands leave the menu entry alone.
 if [ -z "${CURSOR_SHUFFLE_FROM_AGENT:-}" ] && \
     [ -n "$APPIMAGE_PATH" ] && [ -f "$APPIMAGE_PATH" ] && [ -x "$APPIMAGE_PATH" ]; then

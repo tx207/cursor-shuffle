@@ -89,7 +89,7 @@ It is built for people who love custom cursors (especially pixel-art / anime cur
 | ❤️ Love pixel-art / anime cursor packs (e.g. BLZ) | Download a pack once, import it, and keep it in a library you can shuffle through |
 | 🔀 Want your cursor to change on its own | Rotate themes or individual cursor roles automatically with 5 triggers + a no-repeat Shuffle Bag |
 | 🪟 Use Windows `.cur` / `.ani` packs | Import ZIPs, folders, or single files natively — no conversion needed |
-| 🐧 Use Linux (X11 or Wayland) | Import Xcursor themes natively, and convert `.cur` / `.ani` packs to Xcursor with the built-in converter |
+| 🐧 Use Linux (X11 or Wayland) | Import Xcursor themes natively, convert Windows cursor packs, and hide the pointer while typing on supported GNOME Wayland sessions |
 | 🛠️ Want control, not just randomness | Pin any of 15 cursor roles, mix roles across packs, preview at the real hotspot, and restore the OS default anytime |
 
 ### What makes it different?
@@ -147,7 +147,7 @@ Automation separates **when** a switch happens from **what** changes:
 | **Per cursor function** | `per_role` | Mixes individual roles across enabled packs | Eligible share (`10–100%`), avoid previous source |
 | **When idle** | `idle` | Rotates once after *N* minutes of inactivity (on Linux: GNOME, or X11 with `xprintidle`) | Idle threshold (`1–480 min`) |
 
-> **Global-click support:** Windows uses Win32, and Linux uses X11. Native Wayland—including sessions that only expose XWayland—does not give ordinary clients a global input stream, so the `clicks` trigger is disabled there. A Flatpak running in an X11 session can use the listener when its sandbox grants X11 socket access. Manual shuffle requests (button, hotkey, tray or CLI) never count as mouse clicks on any platform. macOS and BSD do not currently have a Cursor Shuffle backend, so click detection is not advertised for them.
+> **Linux input support:** X11 provides global clicks and system-wide pointer gestures. On GNOME 49+ Wayland, **hide cursor while typing** is available through AT-SPI plus the bundled GNOME Shell bridge; it requires accessible text widgets and the extension enabled by the AppImage launcher. Wayland still does not expose global clicks or pointer coordinates to ordinary clients, so click-trigger shuffling and shake-to-enlarge remain unavailable there. Other Wayland compositors are not supported by the typing bridge. A Flatpak running in an X11 session can use the click listener when its sandbox grants X11 socket access. Manual shuffle requests never count as mouse clicks.
 
 ### Live Previews, Backups & Localization
 - **Async live previews** with animation playback, hotspot overlay, and LRU caching. Linux alias names that point at the same image/role (`left_ptr`, `arrow`, `X_cursor`, hash-named files…) are grouped into a single tile (aliases are listed in its tooltip and remapped together), and cursors can be **dragged into collapsible folders** — right-click a tile for “Move to folder” if you prefer the menu. The preview header's collapse toggle shrinks the panel to a one-row strip of the main cursors, leaving the space to the pack library.
@@ -237,7 +237,7 @@ The role and alias definitions live in `cursor_engines/windows_pack.py`.
 | Capability | Linux | Windows |
 |---|---|---|
 | **Desktop integration** | See [Linux desktops](#linux-desktops) | Registry (`HKCU\Control Panel\Cursors`) + Win32 integration |
-| **Display server / global clicks** | X11: available; Wayland (including XWayland-only sessions): unavailable | Global mouse clicks through Win32 |
+| **Display server / input** | X11: global clicks + system-wide gestures; GNOME 49+ Wayland: typing-hide only (AT-SPI + Shell extension); other Wayland: unavailable | Global mouse clicks + system-wide gestures through Win32 |
 | **Pack formats** | Xcursor natively; `.cur`/`.ani` converted with the built-in converter | `.cur`/`.ani` natively (no conversion needed) |
 | **Packaging** | AppImage (`zstd`, FUSE 3 runtime) · Source (`./run.sh`) · Flatpak-aware paths | NSIS installer (per-user) · Portable ZIP (no admin) · Source |
 | **Global hotkey** | GNOME, Budgie, Pantheon (enable in Settings tab) + in-app `Ctrl+Alt+R` | In-app `Ctrl+Alt+R` only |
