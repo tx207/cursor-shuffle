@@ -3,8 +3,8 @@
 mod clicks;
 mod foreground;
 mod pointer_gestures;
-mod wayland_gestures;
 mod tray;
+mod wayland_gestures;
 
 use std::ffi::{c_char, c_int, c_long};
 use std::fs::File;
@@ -114,8 +114,8 @@ pub fn allow_foreground() {}
 pub fn spawn_gestures(
     config: std::sync::Arc<crate::gestures::GestureConfig>,
 ) -> Option<std::thread::JoinHandle<()>> {
-    let wayland = env_lower("XDG_SESSION_TYPE") == "wayland"
-        || !env_lower("WAYLAND_DISPLAY").is_empty();
+    let wayland =
+        env_lower("XDG_SESSION_TYPE") == "wayland" || !env_lower("WAYLAND_DISPLAY").is_empty();
     if !wayland {
         return pointer_gestures::spawn(config);
     }
