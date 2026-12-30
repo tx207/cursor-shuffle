@@ -123,7 +123,7 @@ impl WaylandGestures {
                         Some("TextChanged") | Some("StateChanged")
                     );
                 if relevant {
-                    let _ = event_tx.send(message);
+                    let _ = event_tx.send(sanitize_atspi_event(message));
                 }
             }
         })?;
@@ -159,6 +159,18 @@ impl WaylandGestures {
     fn handle_event(&mut self, message: Message) -> bool {
         handle_atspi_event(&mut self.focused_path, message)
     }
+}
+
+/// Drop text-change contents before an event can enter the gesture queue.
+/// The generic D-Bus decoder has already decoded the wire message, but this
+/// prevents text values from being retained or passed to gesture logic.
+fn sanitize_atspi_event(mut message: Message) -> Message {
+    match message.member.as_deref() {
+        Some("TextChanged") => message.body.clear(),
+        Some("StateChanged") => message.body.truncate(2),
+        _ => message.body.clear(),
+    }
+    message
 }
 
 /// Process only the accessibility event metadata needed by the gesture state
@@ -269,6 +281,33 @@ mod tests {
             body,
             ..Message::default()
         }
+    }
+
+    #[test]
+    fn text_changed_payload_is_discarded_before_queueing() {
+        let message = event(
+            "TextChanged",
+            "/org/example/editor/input",
+            vec![Value::str("typed text"), Value::I32(42)],
+        );
+        assert!(sanitize_atspi_event(message).body.is_empty());
+    }
+
+    #[test]
+    fn state_changed_keeps_only_the_focus_metadata() {
+        let message = event(
+            "StateChanged",
+            "/org/example/editor/input",
+            vec![
+                Value::str("focused"),
+                Value::I32(1),
+                Value::str("unneeded event data"),
+            ],
+        );
+        assert_eq!(
+            sanitize_atspi_event(message).body,
+            vec![Value::str("focused"), Value::I32(1)]
+        );
     }
 
     #[test]
