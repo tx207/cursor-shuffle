@@ -195,9 +195,21 @@ fn handle_atspi_event(focused_path: &mut Option<String>, message: Message) -> bo
             }
             false
         }
-        Some("TextChanged") => focused_path
-            .as_deref()
-            .is_none_or(|focused| message.path.as_deref() == Some(focused)),
+        Some("TextChanged") => {
+            let Some(source) = message.path else {
+                return false;
+            };
+            match focused_path.as_deref() {
+                Some(focused) => source == focused,
+                None => {
+                    // On startup the currently focused widget may not emit
+                    // a focus transition after registration. The first text
+                    // event is therefore the best available focus hint.
+                    *focused_path = Some(source);
+                    true
+                }
+            }
+        }
         _ => false,
     }
 }
